@@ -140,6 +140,7 @@ static void checkPacing(void) {
     assert(bm_video_present(CACurrentMediaTime() - 0.01) == 0);
     assert(bm_video_present(0) == 0);
     assert(sink.count == 1 && sink.received == first && bm_video_frames() == 1);
+    assert(bm_video_dimensions().width == 128 && bm_video_dimensions().height == 128);
     sink.ready = NO;
     assert(!bm_video_queue_image(first, false));
     bm_video_present(0);
@@ -156,6 +157,7 @@ static void checkPacing(void) {
     assert(bm_video_dropped() == 1); // Detachment is not a presentation drop.
     bm_video_attach((id)sink);
     assert(!bm_video_dropped() && !bm_video_decoded() && !bm_video_decode_ms());
+    assert(!bm_video_dimensions().width && !bm_video_dimensions().height);
     bm_video_attach(nil);
     assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
     CFRelease(first);

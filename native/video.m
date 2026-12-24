@@ -10,6 +10,7 @@
 static AVSampleBufferVideoRenderer *renderer;
 static uint64_t submitted;
 static bool showingHDR;
+static CMVideoDimensions dimensions;
 static double firstSubmission, lastSubmission, totalWait;
 static _Atomic(CMSampleBufferRef) pending;
 static _Atomic uint64_t decoded, dropped;
@@ -33,6 +34,7 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer) {
         submitted = 0;
         firstSubmission = lastSubmission = totalWait = 0;
         showingHDR = false;
+        dimensions = (CMVideoDimensions){0};
         atomic_store(&decoded, 0);
         atomic_store(&dropped, 0);
         atomic_store(&meanDecodeMs, 0);
@@ -47,6 +49,7 @@ uint64_t bm_video_dropped(void) { return atomic_load(&dropped); }
 double bm_video_decode_ms(void) { return atomic_load(&meanDecodeMs); }
 int bm_video_format(void) { return atomic_load(&negotiated); }
 bool bm_video_hdr(void) { return showingHDR; }
+CMVideoDimensions bm_video_dimensions(void) { return dimensions; }
 
 double bm_video_average_fps(void) {
     double duration = lastSubmission - firstSubmission;
@@ -85,6 +88,7 @@ uint32_t bm_video_present(double deadline) {
         [renderer flush];
     } else {
         CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(frame);
+        dimensions = CMVideoFormatDescriptionGetDimensions(format);
         CFTypeRef transfer = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_TransferFunction);
         showingHDR = transfer && CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
         lastSubmission = CACurrentMediaTime();

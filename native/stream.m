@@ -126,6 +126,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 @implementation BMPlayer {
     BOOL _recovering;
+    uint32_t _lastRTT;
     BOOL _didStart; // Accessed only on the session queue.
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
@@ -203,7 +204,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     NSString *codec = (format & VIDEO_FORMAT_MASK_AV1) ? @"AV1" :
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
-    return [NSString stringWithFormat:@"%dx%d %@%@", _config.width, _config.height, codec, range];
+    CMVideoDimensions size = bm_video_dimensions();
+    return [NSString stringWithFormat:@"%dx%d %@%@", size.width, size.height, codec, range];
 }
 
 - (void)updateTitle {
@@ -226,6 +228,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     // Moonlight permits this call only between successful start and stop.
     uint32_t rtt = 0;
     if (!LiGetEstimatedRttInfo(&rtt, NULL)) rtt = 0;
+    if (rtt) _lastRTT = rtt;
     [_statistics update:(BMStatistics){
         .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
         .decodeMs = bm_video_decode_ms(),
@@ -305,8 +308,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
         [self updateStatistics];
-        fprintf(stderr, "Playing %s. Requested %d fps at %d Mbps. Command-W disconnects.\n",
-                self.videoDescription.UTF8String, _config.fps, _config.bitrate / 1000);
+        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %d Mbps. Command-W disconnects.\n",
+                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     } else if (event == bloodmoon_PlaybackEvent_Rate) {
@@ -349,6 +352,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                             "Skipped %llu after decode. Mean display wait %.2f ms.\n",
                     delivered, atomic_load(&skipped), bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
                     bm_video_decoded() - bm_video_frames(), bm_video_average_wait_ms());
+            if (self.showStatistics && bm_video_frames()) {
+                fprintf(stderr, "Mean decode %.2f ms. Renderer drops %llu. ", bm_video_decode_ms(), bm_video_dropped());
+                if (self->_lastRTT) fprintf(stderr, "Last network RTT %u ms.\n", self->_lastRTT);
+                else fprintf(stderr, "Network RTT unavailable.\n");
+            }
             fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
             self.completion(self.result);
             self.completion = nil;

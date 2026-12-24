@@ -11,6 +11,7 @@
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 // Main thread only. Attach before starting Moonlight, detach after it stops.
 void bm_video_attach(AVSampleBufferDisplayLayer *layer);
+CMVideoDimensions bm_video_dimensions(void);
 CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;
 #endif
 // Returns a single retry delay in nanoseconds after an empty display tick.
