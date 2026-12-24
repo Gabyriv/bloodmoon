@@ -7,6 +7,8 @@
 #ifdef __OBJC__
 #import <CoreMedia/CoreMedia.h>
 @class AVSampleBufferDisplayLayer;
+// Decoder completion borrows this surface and publishes the newest frame.
+int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 // Main thread only. Attach before starting Moonlight, detach after it stops.
 void bm_video_attach(AVSampleBufferDisplayLayer *layer);
 CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;

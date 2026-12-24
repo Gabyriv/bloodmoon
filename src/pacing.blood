@@ -1,0 +1,123 @@
+namespace bloodmoon
+
+// The display link drives normal presentation. A suspended link (for
+// example, when hidden) gets a chance to present on the 100 ms timer.
+@repr(C) @derive(Copy)
+pub struct RefreshRange { minimum: i32, preferred: i32 }
+
+@export("bm_refresh_range")
+pub fn refresh_range(requested: i32, peak: i32) -> RefreshRange {
+    let rate = if peak > 0 { std.num.min(peak, requested) } else { requested }
+    RefreshRange { minimum: std.num.min(60, rate), preferred: rate }
+}
+
+@export("bm_refresh_due")
+pub fn refresh_due(now: f64, last_refresh: f64) -> i32 {
+    if now - last_refresh > 0.1 { 1 } else { 0 }
+}
+
+// Only take the most recent pending frame if the renderer can consume it.
+// Recheck readiness after a flush, without entering a retry loop.
+@repr(C, i32) @derive(Copy, Eq)
+pub enum FrameAction { Hold, Flush, Submit }
+
+@export("bm_frame_action")
+pub fn frame_action(failed: i32, needs_flush: i32, ready: i32) -> FrameAction {
+    if failed != 0 || needs_flush != 0 { return .Flush }
+    if ready == 0 { return .Hold }
+    .Submit
+}
+
+@export("bm_sequence_gap")
+pub fn sequence_gap(previous: u32, current: u32) -> u32 {
+    let distance = current.wrapping_sub(previous)
+    if distance > 1 && distance <= 2147483647 { distance - 1 } else { 0 }
+}
+
+@repr(C) @derive(Copy)
+pub struct PlaybackClock {
+    progress: f64
+    report: f64
+    first: f64 = 0.0
+    fps: f64 = 0.0
+    decoded: u64 = 0
+    submitted: u64 = 0
+    reported: u64 = 0
+}
+
+@repr(C, i32) @derive(Copy, Eq)
+pub enum PlaybackEvent { Wait, Start, Rate, Timeout, Done }
+
+// Called from the main thread's timer. Start a timed run only once a frame
+// is displayable. A visible player needs actual renderer progress, while
+// decoded frames alone count as progress if macOS has obscured the window.
+@export("bm_tick")
+pub fn tick(mut clock: PlaybackClock, now: f64, frames: u64, decoded: u64, seconds: i32,
+            ready: i32, visible: i32, minimized: i32) -> PlaybackEvent {
+    if frames != clock.submitted || (visible == 0 && decoded != clock.decoded) {
+        clock.progress = now
+    }
+    clock.submitted = frames
+    clock.decoded = decoded
+    if clock.first == 0.0 {
+        if frames > 0 && ready != 0 {
+            clock.first = now
+            clock.report = now
+            clock.progress = now
+            clock.reported = frames
+            return .Start
+        }
+        if minimized != 0 { clock.report = now }
+        if now - clock.report > 12.0 { return .Timeout }
+    }
+    if now - clock.progress > 12.0 { return .Timeout }
+    if clock.first == 0.0 { return .Wait }
+    if seconds > 0 && now - clock.first >= seconds.to_f64() { return .Done }
+    let elapsed = now - clock.report
+    if elapsed < 1.0 { return .Wait }
+    clock.fps = if frames < clock.reported { 0.0 } else { (frames - clock.reported).to_f64() / elapsed }
+    clock.reported = frames
+    clock.report = now
+    .Rate
+}
+
+test "limit refresh to the stream and screen and keep pending frames under backpressure" {
+    assert refresh_range(120, 0).preferred == 120
+    assert refresh_range(120, 48).minimum == 48
+    assert refresh_range(120, 60).preferred == 60 && refresh_range(60, 120).preferred == 60
+    assert refresh_due(10.09, 10.0) == 0 && refresh_due(10.11, 10.0) == 1
+    assert frame_action(0, 0, 0) == .Hold
+    assert frame_action(0, 1, 1) == .Flush && frame_action(1, 0, 0) == .Flush
+    assert frame_action(0, 0, 1) == .Submit
+}
+
+test "delivery gaps handle sequence wrap, duplicates and reordering" {
+    assert sequence_gap(0xfffffffe, 1) == 2
+    assert sequence_gap(0xffffffff, 0) == 0
+    assert sequence_gap(92, 92) == 0 && sequence_gap(92, 91) == 0
+    assert sequence_gap(0, 0x80000000) == 0
+}
+
+test "timing starts at the first playable frame and samples only new submissions" {
+    let c = PlaybackClock { progress: 1.0, report: 1.0 }
+    assert tick(mut c, 1.2, 0, 0, 3, 1, 1, 0) == .Wait
+    assert tick(mut c, 4.0, 10, 20, 3, 0, 1, 0) == .Wait
+    assert tick(mut c, 5.0, 10, 21, 3, 1, 1, 0) == .Start
+    assert tick(mut c, 5.2, 12, 22, 3, 1, 1, 0) == .Wait
+    assert tick(mut c, 6.0, 70, 100, 3, 1, 1, 0) == .Rate
+    assert c.fps == 60.0
+    assert tick(mut c, 8.0, 180, 211, 3, 1, 1, 0) == .Done
+}
+
+test "hidden playback can make decoder progress but a visible stall times out" {
+    let c = PlaybackClock { progress: 1.0, report: 1.0 }
+    assert tick(mut c, 1.5, 1, 1, 0, 1, 1, 0) == .Start
+    let hidden = c
+    assert tick(mut c, 14.0, 1, 80, 0, 1, 1, 0) == .Timeout
+    assert tick(mut hidden, 14.0, 1, 80, 0, 1, 0, 0) == .Rate
+    assert tick(mut hidden, 27.0, 1, 80, 0, 1, 0, 0) == .Timeout
+    let waiting = PlaybackClock { progress: 1.0, report: 1.0 }
+    let mini = waiting
+    assert tick(mut waiting, 14.0, 50, 60, 0, 0, 1, 0) == .Timeout
+    assert tick(mut mini, 14.0, 50, 60, 0, 0, 0, 1) == .Wait
+}

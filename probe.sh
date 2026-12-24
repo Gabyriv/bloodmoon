@@ -49,7 +49,7 @@ ln -sfn "$dav1d/lib/libdav1d.dylib" .build/libbm-dav1d.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -Inative)
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=()
 for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
@@ -84,8 +84,10 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .b
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
 .build/discovery-test
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/format.o .build/libbm-dav1d.dylib \
-    -framework Foundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -o .build/format-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format}.o \
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/libbm-dav1d.dylib -framework AVFoundation \
+    -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
+    -framework CoreMedia -framework CoreVideo -o .build/format-test
 .build/format-test
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \

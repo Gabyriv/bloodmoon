@@ -23,8 +23,8 @@
 @property NSMenu *libraryMenu;
 @property id monitor;
 @property (copy) void (^completion)(int result);
-@property double lastProgress, lastReport, firstFrame, fps, lastRefresh;
-@property uint64_t lastDecoded, lastSubmitted, reportedFrames;
+@property double lastRefresh;
+@property bloodmoon_PlaybackClock playback;
 - (void)finish:(int)result;
 @end
 
@@ -42,7 +42,7 @@ static void terminated(int error) {
     dispatch_async(dispatch_get_main_queue(), ^{
         BMPlayer *player = currentPlayer;
         if (error) fprintf(stderr, "Sunshine disconnected (%d).\n", error);
-        [player finish:error || !player.firstFrame ? 1 : 0];
+        [player finish:error || !player.playback.first ? 1 : 0];
     });
 }
 
@@ -57,8 +57,7 @@ static uint32_t previousFrame;
 
 static int receive_frame(PDECODE_UNIT unit) {
     uint32_t number = (uint32_t)unit->frameNumber;
-    uint32_t distance = number - previousFrame;
-    if (delivered && distance > 1 && distance <= INT32_MAX) skipped += distance - 1;
+    if (delivered) skipped += bm_sequence_gap(previousFrame, number);
     previousFrame = number;
     delivered++;
     return bm_submit_decode_unit(unit);
@@ -130,9 +129,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (void)updateRefreshRate {
-    float peak = _window.screen.maximumFramesPerSecond ?: _config.fps;
-    float rate = fminf(peak, _config.fps);
-    _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(fminf(60, rate), rate, rate);
+    bloodmoon_RefreshRange range = bm_refresh_range(_config.fps, (int)_window.screen.maximumFramesPerSecond);
+    _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(range.minimum, range.preferred, range.preferred);
 }
 
 - (void)windowDidChangeScreen:(NSNotification *)note {
@@ -154,11 +152,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (void)updateTitle {
-    if (!_firstFrame || _stopping) return;
+    if (!_playback.first || _stopping) return;
     NSString *controls = _viewOnly ? @"View only" : @"Click video to take control";
     if (_input.controlling) controls = _input.relative ? @"Relative mouse  ·  ⌘I to release" :
                                                        @"⌘I to release  ·  ⌘G for relative mouse";
-    NSString *rate = _fps ? [NSString stringWithFormat:@"  ·  %.0f fps", _fps] : @"";
+    NSString *rate = _playback.fps ? [NSString stringWithFormat:@"  ·  %.0f fps", _playback.fps] : @"";
     _window.title = [NSString stringWithFormat:@"Bloodmoon — %@%@  ·  %@", self.videoDescription, rate, controls];
 }
 
@@ -203,44 +201,27 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     double now = CACurrentMediaTime();
-    // AppKit suspends the display link for an offscreen window. Keep the
-    // first-frame handshake and timed runs alive without an unbounded queue.
-    if (now - _lastRefresh > 0.1) bm_video_present();
-    uint64_t frames = bm_video_frames();
-    uint64_t decoded = bm_video_decoded();
-    // While visible, a stuck renderer must time out even if the decoder is
-    // healthy. An obscured window may stop receiving refresh callbacks.
+    if (bm_refresh_due(now, _lastRefresh)) bm_video_present();
     BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
-    if (frames != _lastSubmitted || (!visible && decoded != _lastDecoded)) {
-        _lastProgress = now;
-    }
-    _lastSubmitted = frames;
-    _lastDecoded = decoded;
-    if (!_firstFrame && frames && _layer.readyForDisplay) {
+    bloodmoon_PlaybackEvent event = bm_tick(&_playback, now, bm_video_frames(), bm_video_decoded(),
+        _seconds, _layer.readyForDisplay, visible, _window.miniaturized);
+    if (event == bloodmoon_PlaybackEvent_Start) {
         [_spinner stopAnimation:nil];
         [_spinner removeFromSuperview];
-        _firstFrame = _lastReport = now;
-        _reportedFrames = frames;
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
         fprintf(stderr, "Playing %s. Requested %d fps at %d Mbps. Command-W disconnects.\n",
                 self.videoDescription.UTF8String, _config.fps, _config.bitrate / 1000);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
-    }
-    if (!_firstFrame && _window.miniaturized) _lastReport = now;
-    if (now - _lastProgress > 12 || (!_firstFrame && now - _lastReport > 12)) {
+    } else if (event == bloodmoon_PlaybackEvent_Rate) {
+        [self updateTitle];
+    } else if (event == bloodmoon_PlaybackEvent_Timeout) {
         fprintf(stderr, "No playable video for 12 seconds.\n");
         [self finish:1];
-        return;
+    } else if (event == bloodmoon_PlaybackEvent_Done) {
+        [self finish:0];
     }
-    if (_firstFrame && now - _lastReport >= 1) {
-        _fps = (frames - _reportedFrames) / (now - _lastReport);
-        [self updateTitle];
-        _reportedFrames = frames;
-        _lastReport = now;
-    }
-    if (_seconds && _firstFrame && now - _firstFrame >= _seconds) [self finish:0];
 }
 
 - (void)finish:(int)result {
@@ -289,7 +270,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                 return;
             }
             self.connected = YES;
-            self.lastProgress = self.lastReport = CACurrentMediaTime();
+            double now = CACurrentMediaTime();
+            self.playback = (bloodmoon_PlaybackClock){.progress = now, .report = now};
             self.timer = [NSTimer timerWithTimeInterval:0.1 target:self selector:@selector(tick:)
                                                    userInfo:nil repeats:YES];
             [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];

@@ -53,14 +53,19 @@ CMSampleBufferRef bm_video_take(void) {
     return atomic_exchange(&pending, NULL);
 }
 
+static bloodmoon_FrameAction frameAction(void) {
+    return bm_frame_action(renderer.status == AVQueuedSampleBufferRenderingStatusFailed,
+                          renderer.requiresFlushToResumeDecoding, renderer.readyForMoreMediaData);
+}
+
 void bm_video_present(void) {
     if (!atomic_load(&pending)) return;
-    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed || renderer.requiresFlushToResumeDecoding) {
+    bloodmoon_FrameAction action = frameAction();
+    if (action == bloodmoon_FrameAction_Flush) {
         [renderer flush];
+        action = frameAction();
     }
-    // Leave the frame pending during backpressure. The decoder can still
-    // replace it, and a paused stream gets another chance on the next tick.
-    if (!renderer.readyForMoreMediaData) return;
+    if (action != bloodmoon_FrameAction_Submit) return;
     CMSampleBufferRef frame = bm_video_take();
     if (!frame) return;
     [renderer enqueueSampleBuffer:frame];
@@ -122,7 +127,7 @@ static int configure(CMVideoFormatDescriptionRef next) {
     return status;
 }
 
-static int queueImage(CVPixelBufferRef image, bool hdr) {
+int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
     SS_HDR_METADATA metadata;
     bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
     if (!outputFormat || !CMVideoFormatDescriptionMatchesImageBuffer(outputFormat, image)) {
@@ -161,7 +166,7 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
                                    __unused CMTime pts, __unused CMTime duration) {
             @autoreleasepool {
                 if (error) result = error;
-                else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = queueImage(image, hdr);
+                else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = bm_video_queue_image(image, hdr);
             }
         });
     CFRelease(frame);
