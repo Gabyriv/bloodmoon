@@ -5,13 +5,14 @@ Package {
     src: "src"
     ffi: Ffi {
         symbols: [
+            "bm_pair", "bm_list", "bm_stream",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
-            "bm_run_callback", "bm_submit", "bm_probe_media"
+            "bm_run_callback", "bm_submit", "bm_probe_media", "bm_video_decode"
         ]
         macos: Link {
             lib_dirs: [".build", ".build/moonlight-build", ".build/moonlight-build/enet"]
-            libs: ["bridge", "moonlight-common-c", "enet"]
-            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal"]
+            libs: ["bridge", "moonlight-common-c", "enet", "bm-curl", "bm-ssl", "bm-crypto", "expat"]
+            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "AVFoundation", "QuartzCore", "AppKit"]
         }
     }
 }
