@@ -4,11 +4,7 @@
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include <Limelight.h>
 
-// Implemented in src/input.blood.
-typedef struct { int16_t x, y; } HostPoint;
-extern HostPoint bm_host_point(double x, double y, double width, double height,
-                               int16_t videoWidth, int16_t videoHeight, int32_t dragging);
-extern uint16_t bm_virtual_key(uint16_t code);
+#include "bloodmoon.h"
 
 static const int mouseButtons[] = {BUTTON_LEFT, BUTTON_RIGHT, BUTTON_MIDDLE, BUTTON_X1, BUTTON_X2};
 
@@ -193,7 +189,7 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
         default: break;
     }
 
-    HostPoint pos = {0};
+    bloodmoon_HostPoint pos = {0};
     if (!_relative) {
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];

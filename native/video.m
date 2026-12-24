@@ -1,4 +1,5 @@
 #import "video.h"
+#include "bloodmoon.h"
 #import "format.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -81,8 +82,8 @@ void bm_video_present(void) {
 int bm_video_setup(int format, int w, int h, int fps, void *context, int flags) {
     (void)flags;
     const STREAM_CONFIGURATION *requested = context;
-    if (!requested || format <= 0 || (format & (format - 1)) || !(format & requested->supportedVideoFormats) ||
-        w != requested->width || h != requested->height || fps != requested->fps) return -1;
+    if (!requested || !bm_accept_video(requested->supportedVideoFormats, requested->width,
+        requested->height, requested->fps, format, w, h, fps)) return -1;
     width = w;
     height = h;
     atomic_store(&negotiated, format);

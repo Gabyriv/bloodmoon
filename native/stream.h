@@ -3,9 +3,7 @@
 #import <AppKit/AppKit.h>
 #import "host.h"
 
-// Mirrors VideoProfile in src/quality.blood. Formats use VIDEO_FORMAT_* bits.
-typedef struct { int32_t height, fps, kbps, formats; } BMVideoProfile;
-BMVideoProfile bm_profile(int height, int fps, int codec, int hdr, int mbps);
+typedef bloodmoon_VideoProfile BMVideoProfile;
 int bm_hardware_formats(void);
 
 // Prepare on the serial host queue. Start and disconnect on the main thread.

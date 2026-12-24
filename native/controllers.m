@@ -2,8 +2,7 @@
 #import <GameController/GameController.h>
 #include <Limelight.h>
 
-extern int16_t bm_stick(float value);
-extern uint8_t bm_trigger(float value);
+#include "bloodmoon.h"
 
 static uint32_t buttons(GCExtendedGamepad *pad, bool supported) {
     uint32_t flags = 0;

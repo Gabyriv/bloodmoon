@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern int bm_submit(const uint8_t *data, size_t length, int idr, int format, int hdr);
+#include "bloodmoon.h"
 
 int bm_submit_decode_unit(PDECODE_UNIT unit) {
     int format = bm_video_format();

@@ -42,7 +42,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
                     xml = xml.replace("Desktop", "Different App")
         elif url.path == "/serverinfo":
             game = self.server.running
-            state = "BUSY" if game else "FREE"
+            state = getattr(self.server, "state", "BUSY" if game else "FREE")
             xml = (f"<state>SUNSHINE_SERVER_{state}</state><currentgame>{game}</currentgame>"
                    f"<PairStatus>1</PairStatus><HttpsPort>{self.server.https_port}</HttpsPort>"
                    "<appversion>7.1.431.0</appversion>"
@@ -117,6 +117,20 @@ def run(state, server, plain):
     assert "Refusing to overwrite" in cli("pair").stderr
     assert not server.seen and not plain.seen
     assert "42\tDesktop" in cli("list", success=True).stdout
+    server.library = True
+    assert "Ambiguous" in cli("stream", "42").stderr
+    assert [path for path, _ in server.seen] == ["/applist"]
+    server.library = False
+    server.running = 0
+    for invalid in ("BUSY", "UNKNOWN"):
+        server.state = invalid
+        assert "Unknown Sunshine session" in cli("stream", "Desktop").stderr
+        assert [path for path, _ in server.seen] == ["/applist", "/serverinfo"]
+    del server.state
+    server.codecs = "0001"
+    assert "valid video capabilities" in cli("stream").stderr
+    assert [path for path, _ in server.seen] == ["/applist", "/serverinfo"]
+    server.codecs = 1
     server.running = 11
     cli("stream", "Desktop")
     assert [path for path, _ in server.seen] == ["/applist", "/serverinfo"]

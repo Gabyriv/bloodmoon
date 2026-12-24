@@ -86,3 +86,60 @@ test "session policy respects running apps and a stale resume button" {
     assert session_action(0, 42, 1) == 0
     assert session_action(11, 42, 0) == -1 && session_action(-1, 42, 1) == -1
 }
+
+// Sunshine XML numbers and numeric app selections use canonical decimal.
+// Reject partial parses, implicit signs, leading zeroes and i32 overflow.
+@export("bm_number")
+pub fn number(value: [u8]) -> i32 {
+    if value.len() == 0 || value.len() > 10 || (value.len() > 1 && value[0] == 48) { return -1 }
+    let n: i64 = 0
+    for c in value {
+        if !std.text.is_ascii_digit(c) { return -1 }
+        n = n * 10 + (c - 48).to_i64()
+    }
+    if n > 2147483647 { return -1 }
+    n.to_i32()
+}
+
+fn has_suffix(value: [u8], suffix: [u8]) -> bool {
+    if suffix.len() > value.len() { return false }
+    std.bytes.common_prefix_len(value[value.len() - suffix.len()..], suffix) == suffix.len()
+}
+
+// Ignore a stale currentgame value on a free host. Unknown states cannot launch.
+@export("bm_running_app")
+pub fn running_app(state: [u8], game: i32) -> i32 {
+    if has_suffix(state, b"_SERVER_FREE") { return 0 }
+    if has_suffix(state, b"_SERVER_BUSY") && game > 0 { return game }
+    -1
+}
+
+// Fold over the fresh app list. A GUI selection requires both the title and
+// original ID. A CLI name or ID that selects two different apps is ambiguous.
+@export("bm_select_app")
+pub fn select_app(chosen: i32, id: i32, same_title: i32, numeric: i32, gui_id: i32) -> i32 {
+    let matches = if gui_id != 0 { gui_id == id && same_title != 0 }
+                  else { same_title != 0 || numeric == id }
+    if !matches { return chosen }
+    if chosen != 0 { return -1 }
+    id
+}
+
+test "host numbers must be canonical non-negative signed integers" {
+    assert number(b"0") == 0 && number(b"2147483647") == 2147483647
+    assert number(b"2147483648") == -1 && number(b"9999999999") == -1
+    assert number(b"01") == -1 && number(b"+1") == -1 && number(b"1 ") == -1
+    assert number(b"") == -1 && number(b"1\x002") == -1
+}
+
+test "require an unambiguous app and a known host state" {
+    assert running_app(b"SUNSHINE_SERVER_BUSY", 42) == 42
+    assert running_app(b"SUNSHINE_SERVER_FREE", 42) == 0
+    assert running_app(b"SUNSHINE_SERVER_BUSY", 0) == -1
+    assert running_app(b"_SERVER_FREE ", 0) == -1 && running_app(b"", 0) == -1
+    assert select_app(0, 42, 0, 42, 0) == 42
+    assert select_app(42, 99, 1, 42, 0) == -1
+    assert select_app(0, 42, 0, -1, 42) == 0
+    assert select_app(0, 99, 1, 42, 42) == 0
+    assert select_app(0, 42, 1, 42, 42) == 42
+}

@@ -71,7 +71,11 @@ if ! .build/audio-test 2>.build/audio-test.log; then
 fi
 # Exercise the actual Blood exports and native bridge with local Moonlight
 # send functions. The test window stays off screen.
-"$blood" build --release --emit cdylib -o .build/input-test.dylib
+"$blood" build --release --emit cdylib --emit-header .build/bloodmoon.h -o .build/input-test.dylib
+if ! cmp native/bloodmoon.h .build/bloodmoon.h; then
+    echo "Blood exports changed. Review .build/bloodmoon.h and update native/bloodmoon.h." >&2
+    exit 1
+fi
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .build/controllers.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test

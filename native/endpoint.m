@@ -2,9 +2,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef struct { uint32_t nameLength; int port; } Endpoint;
-extern Endpoint bm_endpoint(const uint8_t *address, size_t length);
-
 NSString *BMStateDirectory(void) {
     return NSProcessInfo.processInfo.environment[@"BLOODMOON_STATE_DIR"] ?:
         [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Bloodmoon"];
@@ -21,10 +18,10 @@ BOOL BMPrivateDirectory(NSString *path) {
     if (!text.length || text.length > 246) return nil;
     NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
     if (!bytes.length) return nil;
-    Endpoint parsed = bm_endpoint(bytes.bytes, bytes.length);
+    bloodmoon_Endpoint parsed = bm_endpoint(bytes.bytes, bytes.length);
     if (!parsed.port) return nil;
     BMEndpoint *endpoint = [self new];
-    endpoint->_name = [text substringToIndex:parsed.nameLength].lowercaseString;
+    endpoint->_name = [text substringToIndex:parsed.name_len].lowercaseString;
     endpoint->_port = parsed.port;
     endpoint->_address = parsed.port == 47989 ? endpoint.name :
         [NSString stringWithFormat:@"%@:%d", endpoint.name, endpoint.port];

@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #include <Limelight.h>
+#include "bloodmoon.h"
 
 NSString *BMStateDirectory(void);
 BOOL BMPrivateDirectory(NSString *path);
@@ -34,7 +35,6 @@ BOOL BMPrivateDirectory(NSString *path);
 @end
 
 typedef enum { BMHostBusy = -1, BMNoSession = 0, BMLaunch = 1, BMResume = 2 } BMSessionAction;
-extern BMSessionAction bm_session_action(int running, int selected, int resumeOnly);
 BMEndpoint *BMCLIEndpoint(const char *host, int port);
 int bm_pair(const char *host, int http_port);
 int bm_list(const char *host, int http_port);

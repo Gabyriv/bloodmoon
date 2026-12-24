@@ -24,20 +24,8 @@ static NSString *field(NSXMLElement *node, NSString *key) {
 }
 
 static int number(NSString *value) {
-    NSInteger n = value.integerValue;
-    if (n < 0 || n > INT_MAX || ![value isEqualToString:@(n).stringValue]) return -1;
-    return (int)n;
-}
-
-// The host capability bits differ from the client's VIDEO_FORMAT bits for AV1.
-static int serverFormats(int codecs) {
-    int formats = 0;
-    if (codecs & SCM_H264) formats |= VIDEO_FORMAT_H264;
-    if (codecs & SCM_HEVC) formats |= VIDEO_FORMAT_H265;
-    if (codecs & SCM_HEVC_MAIN10) formats |= VIDEO_FORMAT_H265_MAIN10;
-    if (codecs & SCM_AV1_MAIN8) formats |= VIDEO_FORMAT_AV1_MAIN8;
-    if (codecs & SCM_AV1_MAIN10) formats |= VIDEO_FORMAT_AV1_MAIN10;
-    return formats;
+    NSData *bytes = [value dataUsingEncoding:NSUTF8StringEncoding];
+    return bm_number(bytes.bytes, bytes.length);
 }
 
 static size_t receiveBody(char *bytes, size_t size, size_t count, void *context) {
@@ -326,10 +314,9 @@ done:
         [self fail:@"Sunshine does not recognize this client."];
         return nil;
     }
-    NSString *state = field(info, @"state");
-    BOOL busy = [state hasSuffix:@"_SERVER_BUSY"];
-    _runningID = busy ? number(field(info, @"currentgame")) : 0;
-    if ((busy && _runningID <= 0) || (!busy && ![state hasSuffix:@"_SERVER_FREE"])) {
+    NSData *state = [field(info, @"state") dataUsingEncoding:NSUTF8StringEncoding];
+    _runningID = bm_running_app(state.bytes, state.length, number(field(info, @"currentgame")));
+    if (_runningID < 0) {
         [self fail:@"Unknown Sunshine session state."];
         return nil;
     }
@@ -348,15 +335,11 @@ done:
     if (![self prepare:endpoint pairing:NO]) return -1;
     NSArray *apps = [self apps];
     if (!apps) return -1;
-    // The GUI checks both fields in case an ID was reassigned after refresh.
-    // The CLI accepts either an ID or an unambiguous title.
+    int numeric = number(selection);
     int chosen = 0;
     for (BMApp *app in apps) {
-        if (appID ? (app.identifier == appID && [selection isEqual:app.name]) :
-            ([selection isEqual:app.name] || number(selection) == app.identifier)) {
-            if (chosen) return [self fail:@"Ambiguous app name or ID."];
-            chosen = app.identifier;
-        }
+        chosen = bm_select_app(chosen, app.identifier, [selection isEqual:app.name], numeric, appID);
+        if (chosen < 0) return [self fail:@"Ambiguous app name or ID."];
     }
     if (!chosen) return [self fail:@"No matching Sunshine app. Check the app list."];
     NSXMLElement *info = [self serverInfo];
@@ -370,15 +353,11 @@ done:
     int codecs = number(field(info, @"ServerCodecModeSupport"));
     if (!version.length || codecs < 0) return [self fail:@"Sunshine did not report valid video capabilities."];
     BOOL hdr = (config->supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0;
-    config->supportedVideoFormats &= serverFormats(codecs);
+    config->supportedVideoFormats = bm_host_formats(config->supportedVideoFormats, codecs,
+                                                     config->height, config->fps);
     if (!config->supportedVideoFormats) {
         return [self fail:hdr ? @"Sunshine cannot stream HDR with this codec. Check the host or turn off HDR." :
             @"Sunshine and this Mac have no shared codec for this setting. Try Automatic."];
-    }
-    // Preserve the original default. For other automatic modes, the core
-    // negotiates AV1, then HEVC, then H.264 from the mutually supported set.
-    if (config->height == 1080 && config->fps == 60 && (config->supportedVideoFormats & VIDEO_FORMAT_H264)) {
-        config->supportedVideoFormats = VIDEO_FORMAT_H264;
     }
 
     arc4random_buf(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));

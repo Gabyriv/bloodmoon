@@ -7,6 +7,8 @@ Package {
         symbols: [
             "bm_pair", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
             "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
+            "bm_local_formats", "bm_host_formats", "bm_accept_video",
+            "bm_number", "bm_running_app", "bm_select_app",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
             "bm_run_callback", "bm_submit", "bm_video_decode"
         ]

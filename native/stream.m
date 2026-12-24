@@ -313,9 +313,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (NSString *)configureVideo:(BMVideoProfile)profile screen:(NSScreen *)screen {
-    int formats = profile.formats & bm_hardware_formats();
+    int formats = bm_local_formats(profile.formats, bm_hardware_formats(),
+                                   screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1);
     if (!formats) return @"This Mac cannot decode the selected codec in hardware. Choose Automatic or another codec.";
-    if ((formats & VIDEO_FORMAT_MASK_10BIT) && screen.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1) {
+    if (formats < 0) {
         return @"HDR needs a compatible display. Enable HDR in Displays settings or select SDR.";
     }
     LiInitializeStreamConfiguration(&_config);
