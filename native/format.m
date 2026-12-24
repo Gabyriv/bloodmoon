@@ -84,13 +84,8 @@ void bm_tag_image(CVPixelBufferRef image, bool hdr, const SS_HDR_METADATA *metad
         CVBufferSetAttachment(image, kCVImageBufferCGColorSpaceKey, space, kCVAttachmentMode_ShouldPropagate);
         CGColorSpaceRelease(space);
     }
-    if (!hdr) {
-        CVBufferRemoveAttachment(image, kCVImageBufferMasteringDisplayColorVolumeKey);
-        CVBufferRemoveAttachment(image, kCVImageBufferContentLightLevelInfoKey);
-        return;
-    }
-    if (!metadata) return;
-    if (metadata->maxDisplayLuminance) {
+    // Pooled surfaces may carry either optional block from an earlier frame.
+    if (hdr && metadata && metadata->maxDisplayLuminance) {
         // ST 2086 uses GBR order, big endian, luminance in 1/10000 nit.
         uint16_t values[12];
         for (int i = 0; i < 3; i++) {
@@ -104,10 +99,14 @@ void bm_tag_image(CVPixelBufferRef image, bool hdr, const SS_HDR_METADATA *metad
                                 CFSwapInt32HostToBig(metadata->minDisplayLuminance)};
         memcpy(values + 8, luminance, sizeof(luminance));
         attach(image, kCVImageBufferMasteringDisplayColorVolumeKey, values, sizeof(values));
+    } else {
+        CVBufferRemoveAttachment(image, kCVImageBufferMasteringDisplayColorVolumeKey);
     }
-    if (metadata->maxContentLightLevel || metadata->maxFrameAverageLightLevel) {
+    if (hdr && metadata && (metadata->maxContentLightLevel || metadata->maxFrameAverageLightLevel)) {
         uint16_t levels[] = {CFSwapInt16HostToBig(metadata->maxContentLightLevel),
                              CFSwapInt16HostToBig(metadata->maxFrameAverageLightLevel)};
         attach(image, kCVImageBufferContentLightLevelInfoKey, levels, sizeof(levels));
+    } else {
+        CVBufferRemoveAttachment(image, kCVImageBufferContentLightLevelInfoKey);
     }
 }

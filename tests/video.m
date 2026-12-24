@@ -30,6 +30,24 @@ static void checkHDR(void) {
     assert([attachment(image, kCVImageBufferTransferFunctionKey) isEqual:(__bridge id)kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ]);
     CMVideoFormatDescriptionRef hdr = NULL;
     assert(!CMVideoFormatDescriptionCreateForImageBuffer(NULL, image, &hdr));
+    // A decoder can reuse the same surface across HDR frames with missing
+    // or partial metadata. Each optional block belongs to the current frame.
+    bm_tag_image(image, true, NULL);
+    assert(!CMVideoFormatDescriptionMatchesImageBuffer(hdr, image));
+    assert(!attachment(image, kCVImageBufferMasteringDisplayColorVolumeKey));
+    assert(!attachment(image, kCVImageBufferContentLightLevelInfoKey));
+    assert([attachment(image, kCVImageBufferTransferFunctionKey) isEqual:(__bridge id)kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ]);
+    bm_tag_image(image, true, &metadata);
+    SS_HDR_METADATA partial = {.maxContentLightLevel = 900};
+    bm_tag_image(image, true, &partial);
+    assert(!attachment(image, kCVImageBufferMasteringDisplayColorVolumeKey));
+    assert(attachment(image, kCVImageBufferContentLightLevelInfoKey));
+    partial = metadata;
+    partial.maxContentLightLevel = partial.maxFrameAverageLightLevel = 0;
+    bm_tag_image(image, true, &partial);
+    assert(attachment(image, kCVImageBufferMasteringDisplayColorVolumeKey));
+    assert(!attachment(image, kCVImageBufferContentLightLevelInfoKey));
+    bm_tag_image(image, true, &metadata);
     bm_tag_image(image, false, NULL);
     assert(CFEqual(CGColorSpaceGetName(CVImageBufferGetColorSpace(image)), kCGColorSpaceITUR_709));
     assert(!CMVideoFormatDescriptionMatchesImageBuffer(hdr, image));

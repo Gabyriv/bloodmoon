@@ -53,25 +53,27 @@ CMSampleBufferRef bm_video_take(void) {
 }
 
 void bm_video_present(void) {
-    CMSampleBufferRef frame = bm_video_take();
-    if (!frame) return;
+    if (!atomic_load(&pending)) return;
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed || renderer.requiresFlushToResumeDecoding) {
         [renderer flush];
     }
-    if (renderer.readyForMoreMediaData) {
-        [renderer enqueueSampleBuffer:frame];
-        if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-            fprintf(stderr, "Video renderer failed: %s\n", renderer.error.localizedDescription.UTF8String ?: "unknown");
-            [renderer flush];
-        } else {
-            CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(frame);
-            CFTypeRef transfer = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_TransferFunction);
-            showingHDR = transfer && CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
-            lastSubmission = CACurrentMediaTime();
-            totalWait += lastSubmission - CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(frame));
-            if (!submitted) firstSubmission = lastSubmission;
-            submitted++;
-        }
+    // Leave the frame pending during backpressure. The decoder can still
+    // replace it, and a paused stream gets another chance on the next tick.
+    if (!renderer.readyForMoreMediaData) return;
+    CMSampleBufferRef frame = bm_video_take();
+    if (!frame) return;
+    [renderer enqueueSampleBuffer:frame];
+    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+        fprintf(stderr, "Video renderer failed: %s\n", renderer.error.localizedDescription.UTF8String ?: "unknown");
+        [renderer flush];
+    } else {
+        CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(frame);
+        CFTypeRef transfer = CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_TransferFunction);
+        showingHDR = transfer && CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ);
+        lastSubmission = CACurrentMediaTime();
+        totalWait += lastSubmission - CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(frame));
+        if (!submitted) firstSubmission = lastSubmission;
+        submitted++;
     }
     CFRelease(frame);
 }
