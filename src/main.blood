@@ -3,7 +3,7 @@ namespace bloodmoon
 extern service Native {
     fn pair(host: std.ffi.CStr, port: i32) -> i32 = "bm_pair";
     fn list(host: std.ffi.CStr, port: i32) -> i32 = "bm_list";
-    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32) -> i32 = "bm_stream";
+    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32) -> i32 = "bm_stream";
     fn port(index: i32) -> u16 = "LiGetPortFromPortFlagIndex";
     fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported";
     fn run_callback() -> i32 = "bm_run_callback";
@@ -30,7 +30,7 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-const usage: str = "Usage\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n"
+const usage: str = "Usage\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n--mute keeps audio on the host. --view-only disables input forwarding.\n"
 
 struct Request {
     command: str
@@ -38,6 +38,8 @@ struct Request {
     port: i32 = 47989
     app: str = "Desktop"
     seconds: i32 = 0
+    mute: bool = false
+    view_only: bool = false
 }
 
 fn positive(value: str, limit: i32) -> Option<i32> {
@@ -64,10 +66,18 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
             request.app = args[at].clone()
             at += 1
         }
-        if at < args.len() {
-            if args.len() != at + 2 || args[at] != "--seconds" { return .None }
-            let .Some(duration) = positive(args[at + 1], 86400) else { return .None }
-            request.seconds = duration
+        while at < args.len() {
+            match args[at] {
+                "--seconds" if request.seconds == 0 && at + 1 < args.len() => {
+                    at += 1
+                    let .Some(duration) = positive(args[at], 86400) else { return .None }
+                    request.seconds = duration
+                },
+                "--mute" if !request.mute => request.mute = true,
+                "--view-only" if !request.view_only => request.view_only = true,
+                _ => return .None,
+            }
+            at += 1
         }
     } else if args.len() != 2 || (request.command != "pair" && request.command != "list") {
         return .None
@@ -84,7 +94,9 @@ fn execute(request: Request) -> i32 needs { Native, std.mem.Arena, std.sys.Stdio
         return -1
     }
     let app = std.ffi.CStr.from_str(request.app)?
-    Native.stream(host, request.port, app, request.seconds, if request.command == "resume" { 1 } else { 0 })
+    Native.stream(host, request.port, app, request.seconds,
+        if request.command == "resume" { 1 } else { 0 },
+        if request.mute { 1 } else { 0 }, if request.view_only { 1 } else { 0 })
 }
 
 fn run(args: Vec<str>) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
@@ -112,12 +124,25 @@ test "stream defaults and explicit app, port and duration" {
     assert default_request.is_some()
     if default_request is .Some(r) {
         assert r.host == "studio.local" && r.port == 47989 && r.app == "Desktop" && r.seconds == 0
+        assert !r.mute && !r.view_only
     }
     let custom = parse_request(["stream", "127.0.0.1:48989", "Big Picture", "--seconds", "10"])
     assert custom.is_some()
     if custom is .Some(r) {
         assert r.host == "127.0.0.1" && r.port == 48989 && r.app == "Big Picture" && r.seconds == 10
     }
+}
+
+test "playback switches compose and reject duplicates" {
+    let r = parse_request(["resume", "host", "--view-only", "--seconds", "15", "--mute"])
+    assert r.is_some()
+    if r is .Some(request) {
+        assert request.view_only && request.mute && request.seconds == 15 && request.app == "Desktop"
+    }
+    assert parse_request(["stream", "host", "--seconds", "5", "--seconds", "10"]).is_none()
+    assert parse_request(["resume", "host", "--mute", "--mute"]).is_none()
+    assert parse_request(["stream", "host", "--view-only", "--view-only"]).is_none()
+    assert parse_request(["pair", "host", "--mute"]).is_none()
 }
 
 test "reject unknown commands, bad ports and incomplete flags" {

@@ -1,0 +1,243 @@
+// Exercise the native event bridge in a hidden window with Moonlight sends
+// captured locally. No global event monitors, network or real gamepad needed.
+#import "controls.h"
+#import <Carbon/Carbon.h>
+#import <GameController/GameController.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
+#include <Limelight.h>
+#include <assert.h>
+
+@interface TestApplication : NSApplication @end
+@implementation TestApplication
+- (BOOL)isActive { return YES; }
+@end
+@interface TestWindow : NSWindow
+@property BOOL focused;
+@end
+@implementation TestWindow
+- (BOOL)isKeyWindow { return self.focused; }
+@end
+
+@interface TestInput : BMInput
+@property BOOL locked;
+@end
+@implementation TestInput
+- (BOOL)lockCursor { assert(!self.locked); self.locked = YES; return YES; }
+- (void)unlockCursor { assert(self.locked); self.locked = NO; }
+@end
+
+@interface Motion : NSEvent
+@property NSWindow *target;
+@property NSEventType kind;
+@end
+@implementation Motion
+- (NSWindow *)window { return self.target; }
+- (NSEventType)type { return self.kind; }
+- (NSPoint)locationInWindow { return NSMakePoint(480, 360); }
+- (CGFloat)deltaX { return 0.5; }
+- (CGFloat)deltaY { return -1.5; }
+- (BOOL)hasPreciseScrollingDeltas { return NO; }
+- (CGFloat)scrollingDeltaX { return -1; }
+- (CGFloat)scrollingDeltaY { return -2; }
+@end
+
+static int lastKey, action, mods, keyEvents, button, buttonEvents, x, y;
+static uint16_t mask;
+static int slot, arrivals, flags, trigger, stickX, stickY;
+
+int LiSendKeyboardEvent(short key, char event, char modifiers) {
+    lastKey = key; action = event; mods = modifiers; keyEvents++;
+    return 0;
+}
+int LiSendMousePositionEvent(short px, short py, short w, short h) {
+    assert(w == 1920 && h == 1080);
+    x = px; y = py;
+    return 0;
+}
+int LiSendMouseButtonEvent(char event, int index) {
+    button = index; action = event; buttonEvents++;
+    return 0;
+}
+int LiSendMouseMoveEvent(short dx, short dy) { x = dx; y = dy; return 0; }
+int LiSendHighResScrollEvent(short amount) { y = amount; return 0; }
+int LiSendHighResHScrollEvent(short amount) { x = amount; return 0; }
+
+int LiSendControllerArrivalEvent(uint8_t number, uint16_t active, uint8_t type,
+                                 uint32_t buttons, uint16_t capabilities) {
+    (void)type;
+    assert((active & (1 << number)) && (buttons & A_FLAG) && (capabilities & LI_CCAP_ANALOG_TRIGGERS));
+    slot = number; mask = active; arrivals++;
+    return 0;
+}
+int LiSendMultiControllerEvent(uint8_t number, uint16_t active, int pressed,
+                               uint8_t lt, uint8_t rt, short lx, short ly, short rx, short ry) {
+    (void)rt; (void)rx; (void)ry;
+    slot = number; mask = active; flags = pressed; trigger = lt; stickX = lx; stickY = ly;
+    return 0;
+}
+
+static void checkControllers(void) {
+    GCController *a = [GCController controllerWithExtendedGamepad];
+    GCController *b = [GCController controllerWithExtendedGamepad];
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    int before = arrivals;
+    uint16_t original = mask;
+    [center postNotificationName:GCControllerDidConnectNotification object:a];
+    int first = slot;
+    [center postNotificationName:GCControllerDidConnectNotification object:a];
+    [center postNotificationName:GCControllerDidConnectNotification object:b];
+    int second = slot;
+    assert(first != second && arrivals == before + 2);
+    assert(mask == (original | (1 << first) | (1 << second)));
+    GCExtendedGamepad *pad = a.extendedGamepad;
+    [pad.buttonA setValue:1];
+    [pad.leftTrigger setValue:0.5];
+    [pad.leftThumbstick setValueForXAxis:0.75 yAxis:-1];
+    GCExtendedGamepadValueChangedHandler stale = pad.valueChangedHandler;
+    assert(stale);
+    stale(pad, pad.buttonA);
+    assert(slot == first && flags == A_FLAG && trigger == 128 && stickX == 24575 && stickY == -32768);
+    [center postNotificationName:GCControllerDidDisconnectNotification object:a];
+    assert(!pad.valueChangedHandler && !flags && mask == (original | (1 << second)));
+    [b.extendedGamepad.buttonY setValue:1];
+    b.extendedGamepad.valueChangedHandler(b.extendedGamepad, b.extendedGamepad.buttonY);
+    stale(pad, pad.buttonA);
+    assert(slot == second && flags == Y_FLAG);
+    // Leave B connected to exercise forced removal on release.
+}
+
+int main(void) {
+    @autoreleasepool {
+        [TestApplication sharedApplication];
+        TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        TestInput *input = [[TestInput alloc] initWithWindow:window];
+        __block NSUInteger clickFlags = 0;
+        BOOL (^mouse)(NSEventType, double, double) = ^BOOL(NSEventType type, double px, double py) {
+            return [input handleEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(px, py)
+                modifierFlags:clickFlags timestamp:0 windowNumber:window.windowNumber context:nil
+                eventNumber:0 clickCount:1 pressure:1]];
+        };
+        BOOL (^key)(NSEventType, int, NSUInteger) = ^BOOL(NSEventType type, int code, NSUInteger modifiers) {
+            return [input handleEvent:[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:modifiers
+                timestamp:0 windowNumber:window.windowNumber context:nil characters:@""
+                charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code]];
+        };
+        assert(!mouse(NSEventTypeLeftMouseDown, 480, 360)); // Background.
+        window.focused = YES;
+        assert(!mouse(NSEventTypeLeftMouseDown, 480, 40)); // Outside the picture.
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_A, 0) && !keyEvents);
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360) && input.controlling);
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360) && !buttonEvents);
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360) && button == BUTTON_LEFT);
+        assert(x == 960 && y == 540 && action == BUTTON_ACTION_PRESS);
+        assert(mouse(NSEventTypeLeftMouseUp, 980, 0) && action == BUTTON_ACTION_RELEASE);
+        assert(x == 1919 && y == 1079);
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360) && button == BUTTON_RIGHT);
+        assert(mouse(NSEventTypeRightMouseUp, 480, 360) && action == BUTTON_ACTION_RELEASE);
+        Motion *motion = [Motion new];
+        motion.target = window;
+        motion.kind = NSEventTypeScrollWheel;
+        assert([input handleEvent:motion] && x == 120 && y == -240);
+        [input toggleRelative];
+        assert(input.relative && input.locked);
+        motion.kind = NSEventTypeMouseMoved;
+        assert([input handleEvent:motion] && x == 0 && y == -1);
+        assert([input handleEvent:motion] && x == 1 && y == -2);
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_W, NSEventModifierFlagCommand) && !keyEvents);
+        NSUInteger cmd = NSEventModifierFlagCommand | NX_DEVICELCMDKEYMASK;
+        assert(!key(NSEventTypeFlagsChanged, kVK_Shift, cmd | NSEventModifierFlagShift) && !keyEvents);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, NSEventModifierFlagCommand | NX_DEVICERCMDKEYMASK));
+        assert(lastKey == 0x5c && mods == (MODIFIER_META | MODIFIER_EXTENDED));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0) && action == KEY_ACTION_UP);
+        assert(key(NSEventTypeKeyDown, kVK_Escape, 0) && lastKey == 0x1b);
+        assert(key(NSEventTypeKeyUp, kVK_Escape, 0) && action == KEY_ACTION_UP);
+        NSUInteger shift = NSEventModifierFlagShift | NX_DEVICERSHIFTKEYMASK;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+        assert(key(NSEventTypeFlagsChanged, kVK_Shift, shift | NX_DEVICELSHIFTKEYMASK));
+        assert(key(NSEventTypeFlagsChanged, kVK_Shift, shift) && action == KEY_ACTION_UP);
+        // Releasing the host's Windows key must leave held Shift and W down.
+        NSUInteger win = NSEventModifierFlagCommand | NX_DEVICERCMDKEYMASK;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, shift));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift | win));
+        int withWin = keyEvents;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift));
+        assert(keyEvents == withWin + 1 && lastKey == 0x5c && action == KEY_ACTION_UP);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, shift));
+        assert(keyEvents == withWin + 2 && lastKey == 'W' && mods == MODIFIER_SHIFT);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_KeypadEnter, shift));
+        assert(lastKey == 0x0d && mods == (MODIFIER_EXTENDED | MODIFIER_SHIFT));
+        checkControllers();
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        int before = keyEvents;
+        window.focused = NO;
+        [input releaseControl];
+        [input releaseControl];
+        assert(keyEvents == before + 2 && buttonEvents == 6 && !input.controlling);
+        assert(!input.relative && !input.locked && !mask && !flags);
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_A, 0));
+        // Reacquire while holding modifiers that went down outside the window.
+        window.focused = YES;
+        NSUInteger ctrl = NSEventModifierFlagControl | NX_DEVICELCTLKEYMASK;
+        NSUInteger alt = NSEventModifierFlagOption | NX_DEVICERALTKEYMASK;
+        clickFlags = shift | ctrl | alt | win;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360) && buttonEvents == 6);
+        assert(keyEvents == before + 4);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_A, clickFlags));
+        assert(lastKey == 'A' && mods == (MODIFIER_SHIFT | MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_META));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_A, clickFlags));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift | ctrl | alt));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightOption, shift | ctrl) && lastKey == 0xa5);
+        assert(key(NSEventTypeFlagsChanged, kVK_Control, shift) && lastKey == 0xa2);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0) && lastKey == 0xa1 && !mods);
+        assert(keyEvents == before + 10);
+        [input releaseControl];
+        // A device without side bits must not synthesize two presses or leave
+        // the fallback key held when the physical right key is released.
+        clickFlags = NSEventModifierFlagShift;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(keyEvents == before + 1 && lastKey == 0xa0);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0));
+        assert(keyEvents == before + 2 && lastKey == 0xa0 && action == KEY_ACTION_UP);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, NSEventModifierFlagCommand));
+        assert(lastKey == 0x5c && action == KEY_ACTION_DOWN);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0) && action == KEY_ACTION_UP);
+        // Without device bits, releasing right Command while left stays down
+        // must keep Mac shortcuts local, regardless of the press order.
+        NSUInteger command = NSEventModifierFlagCommand;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(lastKey == 0x5c && action == KEY_ACTION_UP);
+        before = keyEvents;
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_I, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_Q, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
+        // Releasing left first restores the still-held right Command.
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, cmd));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, cmd | win));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(keyEvents == before + 1 && lastKey == 0x5c && action == KEY_ACTION_DOWN);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_S, command) && mods == MODIFIER_META);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_S, command));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0));
+        assert(keyEvents == before + 4 && lastKey == 0x5c && action == KEY_ACTION_UP);
+        [input releaseControl];
+        // Capture mid-chord has no side information. Keep shortcuts local.
+        clickFlags = command;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_W, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
+        [input releaseControl];
+        puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
+    }
+}

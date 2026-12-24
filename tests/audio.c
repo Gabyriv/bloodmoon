@@ -1,0 +1,81 @@
+// Run the real Moonlight audio callbacks with an in-memory output device.
+#include "audio.h"
+#include <assert.h>
+#include <math.h>
+#include <opus/opus.h>
+#include <stdio.h>
+
+static bool active;
+bool bm_output_start(void) { assert(!active); active = true; return true; }
+void bm_output_stop(void) { assert(active); active = false; }
+
+static void check_silence(int frames) {
+    float samples[2048];
+    for (int i = 0; i < 2 * frames; i++) samples[i] = 1;
+    bm_audio_render(samples, frames);
+    for (int i = 0; i < 2 * frames; i++) assert(samples[i] == 0);
+}
+
+int main(void) {
+    AUDIO_RENDERER_CALLBACKS callbacks = bm_audio_callbacks();
+    OPUS_MULTISTREAM_CONFIGURATION config = {
+        .sampleRate = 48000, .channelCount = 2, .streams = 1, .coupledStreams = 1,
+        .mapping = {0, 1}, .samplesPerFrame = 240,
+    };
+    int error;
+    OpusEncoder *encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &error);
+    assert(encoder && error == OPUS_OK);
+    float source[960], samples[1024];
+    for (int i = 0; i < 480; i++) {
+        source[2 * i] = 0.5f * sinf(2 * M_PI * i / 48);
+        source[2 * i + 1] = 0;
+    }
+    for (int frames = 240; frames <= 480; frames *= 2) {
+        config.samplesPerFrame = frames;
+        assert(callbacks.init(AUDIO_CONFIGURATION_STEREO, &config, NULL, 0) == 0 && active);
+        check_silence(256);
+        unsigned char packet[1500];
+        int length = opus_encode_float(encoder, source, frames, packet, sizeof(packet));
+        assert(length > 0);
+        callbacks.decodeAndPlaySample((char *)packet, length);
+        check_silence(256); // Still buffering.
+        callbacks.decodeAndPlaySample(NULL, 0); // One missing packet.
+        for (int i = 0; i < 100; i++) {
+            length = opus_encode_float(encoder, source, frames, packet, sizeof(packet));
+            assert(length > 0);
+            callbacks.decodeAndPlaySample((char *)packet, length);
+            bm_audio_render(samples, frames);
+            if (i < 5) continue;
+            double left = 0, right = 0;
+            for (int n = 0; n < frames; n++) {
+                left += fabs(samples[2 * n]);
+                right += fabs(samples[2 * n + 1]);
+            }
+            assert(left > frames * 0.1 && right < left * 0.1);
+        }
+        for (int i = 0; i < 80; i++) callbacks.decodeAndPlaySample((char *)packet, length);
+        // After trimming a backlog, survive a second 512-frame device pull
+        // before the next network packet. A true underrun must output silence.
+        bm_audio_render(samples, 512);
+        bm_audio_render(samples, 512);
+        double tail = 0;
+        for (int i = 480; i < 512; i++) tail += fabs(samples[2 * i]);
+        assert(tail > 0.5);
+        for (int i = 0; i < 3; i++) bm_audio_render(samples, 480);
+        check_silence(480);
+        // 30 ms queued is just short of a 512-frame pull plus 20 ms of recovery.
+        for (int i = 0; i < 1440 / frames; i++) callbacks.decodeAndPlaySample((char *)packet, length);
+        check_silence(512);
+        callbacks.decodeAndPlaySample((char *)packet, length);
+        bm_audio_render(samples, 512);
+        double resumed = 0;
+        for (int i = 0; i < 512; i++) resumed += fabs(samples[2 * i]);
+        assert(resumed > 1);
+        callbacks.stop();
+        callbacks.decodeAndPlaySample(NULL, 0);
+        callbacks.cleanup();
+        assert(!active);
+    }
+    opus_encoder_destroy(encoder);
+    puts("PASS: 5/10 ms stereo Opus, packet loss, ring wraparound and silence on underrun");
+}
