@@ -5,6 +5,15 @@
 
 #include "bloodmoon.h"
 
+// Connection.c calls this synchronously on the thread starting the stream.
+// A view-only session or automatic recovery must not move the host pointer.
+static _Thread_local bool allowWake;
+void bm_allow_wake(bool allowed) { allowWake = allowed; }
+
+int bm_wake_mouse(short x, short y) {
+    return allowWake ? LiSendMouseMoveEvent(x, y) : 0;
+}
+
 int bm_submit_decode_unit(PDECODE_UNIT unit) {
     int format = bm_video_format();
     if (!format) return DR_NEED_IDR;

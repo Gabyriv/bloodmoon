@@ -38,9 +38,14 @@ for library in "$curl/lib/libcurl.dylib" "$openssl/lib/libssl.dylib" "$openssl/l
 done
 "$blood" --version
 "$cmake" -S "$core" -B .build/moonlight-build \
+    -DCMAKE_PROJECT_moonlight-common-c_INCLUDE="$PWD/native/wake.cmake" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DOPENSSL_ROOT_DIR="$openssl"
 "$cmake" --build .build/moonlight-build --parallel
+if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_wake_mouse >/dev/null; then
+    echo "Missing view-only guard for Moonlight’s initial mouse motion." >&2
+    exit 1
+fi
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
@@ -77,7 +82,7 @@ if ! .build/audio-test 2>.build/audio-test.log; then
     cat .build/audio-test.log >&2
     exit 1
 fi
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .build/controllers.o \
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,controllers,callback}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
 .build/input-test

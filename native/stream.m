@@ -105,7 +105,7 @@ static int receive_frame(PDECODE_UNIT unit) {
     return bm_submit_decode_unit(unit);
 }
 
-static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute) {
+static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute, BOOL wake) {
     delivered = skipped = 0;
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
@@ -118,10 +118,14 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     video.cleanup = bm_video_reset;
     AUDIO_RENDERER_CALLBACKS audio = bm_audio_callbacks();
     // Without DIRECT_SUBMIT Moonlight gives each decoder its own thread.
-    return LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
+    bm_allow_wake(wake);
+    int result = LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
+    bm_allow_wake(false);
+    return result;
 }
 
 @implementation BMPlayer {
+    BOOL _recovering;
     BOOL _didStart; // Accessed only on the session queue.
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
@@ -355,7 +359,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)start:(SERVER_INFORMATION *)server config:(STREAM_CONFIGURATION *)config {
     _worker = dispatch_queue_create("bloodmoon.session", DISPATCH_QUEUE_SERIAL);
     dispatch_async(_worker, ^{
-        int status = start_session(server, config, self.mute);
+        int status = start_session(server, config, self.mute, !self.viewOnly && !self->_recovering);
         self->_didStart = status == 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.stopping) return;
@@ -419,6 +423,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection
           appID:(int)appID resumeOnly:(BOOL)resumeOnly {
+    _recovering = request.recovering;
     LiInitializeServerInformation(&_server);
     return [request launch:endpoint selection:selection appID:appID resumeOnly:resumeOnly
                 hostAudio:_mute config:&_config server:&_server] == 0;
