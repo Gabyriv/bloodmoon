@@ -35,6 +35,7 @@ int main(void) {
         config.samplesPerFrame = frames;
         assert(callbacks.init(AUDIO_CONFIGURATION_STEREO, &config, NULL, 0) == 0 && active);
         check_silence(256);
+        assert(bm_audio_underruns() == 0);
         unsigned char packet[1500];
         int length = opus_encode_float(encoder, source, frames, packet, sizeof(packet));
         assert(length > 0);
@@ -64,6 +65,7 @@ int main(void) {
         assert(tail > 0.5);
         for (int i = 0; i < 3; i++) bm_audio_render(samples, 480);
         check_silence(480);
+        assert(bm_audio_underruns() == 1);
         // 30 ms queued is just short of a 512-frame pull plus 20 ms of recovery.
         for (int i = 0; i < 1440 / frames; i++) callbacks.decodeAndPlaySample((char *)packet, length);
         check_silence(512);

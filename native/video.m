@@ -12,7 +12,9 @@ static uint64_t submitted;
 static bool showingHDR;
 static double firstSubmission, lastSubmission, totalWait;
 static _Atomic(CMSampleBufferRef) pending;
-static _Atomic uint64_t decoded;
+static _Atomic uint64_t decoded, dropped;
+static _Atomic double meanDecodeMs;
+static uint64_t samples; // Serial decoder only, reset before starting it.
 static _Atomic int negotiated;
 static int width, height;
 static VTDecompressionSessionRef decoder;
@@ -20,6 +22,7 @@ static CMVideoFormatDescriptionRef inputFormat, outputFormat;
 
 static void replacePending(CMSampleBufferRef frame) {
     CMSampleBufferRef old = atomic_exchange(&pending, frame);
+    if (old && frame) atomic_fetch_add(&dropped, 1);
     if (old) CFRelease(old);
 }
 
@@ -31,12 +34,17 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer) {
         firstSubmission = lastSubmission = totalWait = 0;
         showingHDR = false;
         atomic_store(&decoded, 0);
+        atomic_store(&dropped, 0);
+        atomic_store(&meanDecodeMs, 0);
+        samples = 0;
         atomic_store(&negotiated, 0);
     }
 }
 
 uint64_t bm_video_frames(void) { return submitted; }
 uint64_t bm_video_decoded(void) { return atomic_load(&decoded); }
+uint64_t bm_video_dropped(void) { return atomic_load(&dropped); }
+double bm_video_decode_ms(void) { return atomic_load(&meanDecodeMs); }
 int bm_video_format(void) { return atomic_load(&negotiated); }
 bool bm_video_hdr(void) { return showingHDR; }
 
@@ -72,6 +80,7 @@ uint32_t bm_video_present(double deadline) {
     if (!frame) return 0;
     [renderer enqueueSampleBuffer:frame];
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
+        atomic_fetch_add(&dropped, 1);
         fprintf(stderr, "Video renderer failed: %s\n", renderer.error.localizedDescription.UTF8String ?: "unknown");
         [renderer flush];
     } else {
@@ -164,6 +173,7 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
     CFRelease(bytes);
     if (status) return -1;
     __block int result = -1;
+    double begin = CACurrentMediaTime();
     status = VTDecompressionSessionDecodeFrameWithOutputHandler(
         decoder, frame, 0, NULL, ^(OSStatus error, VTDecodeInfoFlags flags, CVImageBufferRef image,
                                    __unused CMTime pts, __unused CMTime duration) {
@@ -172,11 +182,16 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
                 else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = bm_video_queue_image(image, hdr);
             }
         });
+    double elapsedMs = (CACurrentMediaTime() - begin) * 1000;
     CFRelease(frame);
     if (status || result) {
         fprintf(stderr, "Video frame failed (decode %d, output %d).\n", status, result);
         return -1;
     }
+    // Include VideoToolbox's synchronous output callback. Publish one
+    // consistent mean, even if the display link samples it during decode.
+    double mean = atomic_load_explicit(&meanDecodeMs, memory_order_relaxed);
+    atomic_store_explicit(&meanDecodeMs, mean + (elapsedMs - mean) / ++samples, memory_order_relaxed);
     return 0;
 }
 

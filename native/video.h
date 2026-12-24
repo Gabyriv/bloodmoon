@@ -24,6 +24,8 @@ double bm_video_average_wait_ms(void);
 // The negotiated format and decoded count are readable on either thread.
 int bm_video_format(void);
 uint64_t bm_video_decoded(void);
+uint64_t bm_video_dropped(void);
+double bm_video_decode_ms(void);
 
 // Moonlight's serial worker owns decoder configuration, decode and reset.
 // config is a VPS for HEVC or a sequence OBU for AV1. All slices are borrowed.

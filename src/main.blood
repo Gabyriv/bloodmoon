@@ -6,7 +6,7 @@ extern service Native {
     fn pair(host: std.ffi.CStr, port: i32) -> i32 = "bm_pair";
     fn forget(host: std.ffi.CStr, port: i32) -> i32 = "bm_forget";
     fn list(host: std.ffi.CStr, port: i32) -> i32 = "bm_list";
-    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32, video: VideoProfile) -> i32 = "bm_stream";
+    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32, statistics: i32, video: VideoProfile) -> i32 = "bm_stream";
     fn port(index: i32) -> u16 = "LiGetPortFromPortFlagIndex";
     fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported";
     fn run_callback() -> i32 = "bm_run_callback";
@@ -32,7 +32,7 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)\n"
+const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)   --stats (show statistics)\n"
 
 struct Request {
     command: str
@@ -42,6 +42,7 @@ struct Request {
     seconds: i32 = 0
     mute: bool = false
     view_only: bool = false
+    stats: bool = false
     video: VideoProfile
 }
 
@@ -80,6 +81,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
                 },
                 "--mute" if !request.mute => request.mute = true,
                 "--view-only" if !request.view_only => request.view_only = true,
+                "--stats" if !request.stats => request.stats = true,
                 "--hdr" if hdr == 0 => hdr = 1,
                 "--resolution" if height == 0 && at + 1 < args.len() => {
                     at += 1
@@ -130,7 +132,8 @@ fn execute(request: Request) -> i32 needs { Native, std.mem.Arena } fails { std.
     let app = std.ffi.CStr.from_str(request.app)?
     Native.stream(host, request.port, app, request.seconds,
         if request.command == "resume" { 1 } else { 0 },
-        if request.mute { 1 } else { 0 }, if request.view_only { 1 } else { 0 }, request.video)
+        if request.mute { 1 } else { 0 }, if request.view_only { 1 } else { 0 },
+        if request.stats { 1 } else { 0 }, request.video)
 }
 
 fn run(args: Vec<str>) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
@@ -161,7 +164,7 @@ test "stream defaults and explicit app, port and duration" {
     assert default_request.is_some()
     if default_request is .Some(r) {
         assert r.host == "studio.local" && r.port == 47989 && r.app == "Desktop" && r.seconds == 0
-        assert !r.mute && !r.view_only
+        assert !r.mute && !r.view_only && !r.stats
     }
     let custom = parse_request(["stream", "127.0.0.1:48989", "Big Picture", "--seconds", "10"])
     assert custom.is_some()
@@ -200,11 +203,11 @@ test "reject unknown commands, bad ports and incomplete flags" {
 
 test "quality switches work for stream and resume and reject conflicting modes" {
     let custom = parse_request(["resume", "host", "--hdr", "--resolution", "4k",
-        "--codec", "av1", "--view-only", "--fps", "120", "--bitrate", "93"])
+        "--codec", "av1", "--view-only", "--stats", "--fps", "120", "--bitrate", "93"])
     assert custom.is_some()
     if custom is .Some(r) {
         assert r.video.height == 2160 && r.video.fps == 120 && r.video.kbps == 93000
-        assert r.video.formats == av1_10 && r.view_only
+        assert r.video.formats == av1_10 && r.view_only && r.stats
     }
     assert parse_request(["stream", "host", "--resolution", "720p"]).is_none()
     assert parse_request(["stream", "host", "--codec", "h264", "--hdr"]).is_none()
@@ -216,4 +219,5 @@ test "quality switches work for stream and resume and reject conflicting modes" 
     assert parse_request(["stream", "host", "--bitrate", "151"]).is_none()
     assert parse_request(["stream", "host", "--resolution"]).is_none()
     assert parse_request(["list", "host", "--hdr"]).is_none()
+    assert parse_request(["resume", "host", "--stats", "--stats"]).is_none()
 }

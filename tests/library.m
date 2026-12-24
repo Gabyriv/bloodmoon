@@ -2,6 +2,7 @@
 // server. All successful API responses stop before opening a player window.
 #import "library.h"
 #import "state.h"
+#import "statistics.h"
 #include <assert.h>
 
 static NSView *root;
@@ -50,6 +51,12 @@ int main(int argc, const char **argv) {
         assert(find(root, @"address") == field);
 
         if ([mode isEqual:@"cancel"]) {
+            BMStatisticsView *overlay = [BMStatisticsView new];
+            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17 }];
+            assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
+            assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
+            [overlay update:(BMStatistics){ .hostAudio = YES }];
+            assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
             assert(!BMEndpoint.saved.count);
             field.stringValue = address;
             click(@"Connect");

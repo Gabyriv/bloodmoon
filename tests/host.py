@@ -185,7 +185,7 @@ def run(state, server, plain):
         assert args["localAudioPlayMode"] == ["0"] and args["surroundAudioInfo"] == ["196610"]
         assert args["corever"] == ["1"] and len(bytes.fromhex(args["rikey"][0])) == 16
         assert args["rikey"][0] not in result.stderr + result.stdout
-    cli("resume", "Desktop", "--view-only", "--mute", "--seconds", "15")
+    cli("resume", "Desktop", "--view-only", "--mute", "--stats", "--seconds", "15")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     for flag in [("--codec", "hevc"), ("--codec", "av1"), ("--hdr",)]:
         result = cli("resume", *flag)
