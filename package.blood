@@ -1,0 +1,17 @@
+Package {
+    name: "bloodmoon"
+    entry: "bloodmoon.main"
+    toolchain: "0.0.22"
+    src: "src"
+    ffi: Ffi {
+        symbols: [
+            "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
+            "bm_run_callback", "bm_submit", "bm_probe_media"
+        ]
+        macos: Link {
+            lib_dirs: [".build", ".build/moonlight-build", ".build/moonlight-build/enet"]
+            libs: ["bridge", "moonlight-common-c", "enet"]
+            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal"]
+        }
+    }
+}
