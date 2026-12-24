@@ -61,6 +61,11 @@ the four digits printed by the client. Once paired, list apps and start a stream
   sends a quit request for the host app. The window title and terminal summary
   report the rate of frame submissions to the renderer. Physical display timing can differ.
 
+When playback ends, compare the number of frames delivered by Moonlight, decoded
+by VideoToolbox and submitted to the renderer. Gaps in the delivered sequence can
+include frames skipped during loss recovery. A static desktop may produce fewer
+than 60 frames per second. Use moving content when checking sustained playback.
+
 ## Pairing state and troubleshooting
 
 Bloodmoon uses its own client identity for each host and port. It supports

@@ -31,14 +31,29 @@ static void stage_failed(int stage, int error) {
     fprintf(stderr, "Moonlight failed during %s (%d).\n", LiGetStageName(stage), error);
 }
 
+// Only Moonlight's serial decoder thread writes these counters. Read them
+// after LiStopConnection joins it. Gaps can include recovery and queue drops.
+static uint64_t delivered, skipped;
+static uint32_t previousFrame;
+
+static int receive_frame(PDECODE_UNIT unit) {
+    uint32_t number = (uint32_t)unit->frameNumber;
+    uint32_t distance = number - previousFrame;
+    if (delivered && distance > 1 && distance <= INT32_MAX) skipped += distance - 1;
+    previousFrame = number;
+    delivered++;
+    return bm_submit_decode_unit(unit);
+}
+
 static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config) {
+    delivered = skipped = 0;
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
     events.stageFailed = stage_failed;
     events.connectionTerminated = terminated;
     DECODER_RENDERER_CALLBACKS video;
     LiInitializeVideoCallbacks(&video);
-    video.submitDecodeUnit = bm_submit_decode_unit;
+    video.submitDecodeUnit = receive_frame;
     video.cleanup = bm_video_reset;
     // Without DIRECT_SUBMIT Moonlight gives us a dedicated decoder thread.
     return LiStartConnection(server, config, &events, &video, NULL, NULL, 0, NULL, 0);
@@ -213,11 +228,10 @@ int bm_stream(const char *host, int port, const char *app, int seconds, int resu
         [NSEvent removeMonitor:keys];
         NSApp.delegate = nil;
         bm_host_cleanup();
-        if (player.firstFrame) {
-            fprintf(stderr, "Decoded %llu frames, submitted %llu to the renderer (%.1f fps).\n",
-                    bm_video_decoded(), bm_video_frames(), bm_video_average_fps());
-            fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
-        }
+        fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "
+                        "Decoded %llu, submitted %llu to the renderer (%.1f fps).\n",
+                delivered, skipped, bm_video_decoded(), bm_video_frames(), bm_video_average_fps());
+        fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
         return player.result;
     }
 }
