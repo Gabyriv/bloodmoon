@@ -1,0 +1,76 @@
+namespace bloodmoon
+
+// Keep private keys, the PIN and the exchange body out of the policy layer.
+// Moonlight constructs and verifies each request. Blood decides which actions
+// are allowed at the current step, including after the user presses Cancel.
+@repr(C, i32) @derive(Copy, Eq)
+pub enum PairStep { Abort, Start, Info, ShowPIN, Exchange, Verify, Cleanup, Save }
+
+fn bytes_equal(input: [u8], expected: [u8]) -> bool {
+    input.len() == expected.len() && std.bytes.common_prefix_len(input, expected) == input.len()
+}
+
+@export("bm_pair_step")
+pub fn pair_step(previous: PairStep, status: i32, path: [u8], https: i32, wait_for_pin: i32,
+                 cancelled: i32, has_pin: i32) -> PairStep {
+    // The only request allowed after cancellation is the core's cleanup
+    // request. A missing response lets the core unwind a pending exchange.
+    if status == 1 && https == 0 && bytes_equal(path, b"/unpair") { return .Cleanup }
+    if cancelled != 0 { return .Abort }
+    if status == 0 && previous == .Verify && has_pin != 0 { return .Save }
+    if status != 1 { return .Abort }
+    if previous == .Start && https == 0 && bytes_equal(path, b"/serverinfo") { return .Info }
+    if !bytes_equal(path, b"/pair") { return .Abort }
+    if https != 0 {
+        if previous == .Exchange && wait_for_pin == 0 { return .Verify }
+        return .Abort
+    }
+    if previous == .Info && wait_for_pin != 0 { return .ShowPIN }
+    if (previous == .ShowPIN || previous == .Exchange) && wait_for_pin == 0 { return .Exchange }
+    .Abort
+}
+
+@export("bm_valid_identity")
+pub fn valid_identity(client: [u8], port: i32, pin_size: u64) -> i32 {
+    if client.len() != 16 || port < 1 || port > 65535 || pin_size != 32 { return 0 }
+    for c in client {
+        if !std.text.is_ascii_digit(c) && (c < 65 || c > 70) { return 0 }
+    }
+    1
+}
+
+test "only a completed, pinned challenge can publish a new identity" {
+    let step = pair_step(.Start, 1, b"/serverinfo", 0, 0, 0, 0)
+    assert step == .Info
+    step = pair_step(step, 1, b"/pair", 0, 1, 0, 0)
+    assert step == .ShowPIN
+    for _ in 0..3 {
+        step = pair_step(step, 1, b"/pair", 0, 0, 0, 0)
+        assert step == .Exchange
+    }
+    assert pair_step(step, 0, b"", 0, 0, 0, 1) == .Abort
+    step = pair_step(step, 1, b"/pair", 1, 0, 0, 0)
+    assert step == .Verify
+    assert pair_step(step, 0, b"", 0, 0, 0, 1) == .Save
+    assert pair_step(step, 0, b"", 0, 0, 0, 0) == .Abort
+    assert pair_step(step, -2, b"", 0, 0, 0, 1) == .Abort
+    assert pair_step(step, 0, b"", 0, 0, 1, 1) == .Abort
+}
+
+test "only pairing cleanup continues on cancel and unexpected steps stop" {
+    assert pair_step(.Info, 1, b"/pair", 0, 1, 1, 0) == .Abort
+    assert pair_step(.ShowPIN, 1, b"/unpair", 0, 0, 1, 0) == .Cleanup
+    assert pair_step(.Cleanup, -5, b"", 0, 0, 1, 0) == .Abort
+    assert pair_step(.ShowPIN, 1, b"/pair", 0, 1, 0, 0) == .Abort
+    assert pair_step(.Info, 1, b"/pair", 1, 0, 0, 0) == .Abort
+    assert pair_step(.Exchange, 1, b"/launch", 0, 0, 0, 0) == .Abort
+}
+
+test "validate record fields before any authenticated request" {
+    assert valid_identity(b"0123456789ABCDEF", 47984, 32) == 1
+    assert valid_identity(b"0123456789ABCDEF", 0, 32) == 0
+    assert valid_identity(b"0123456789ABCDEF", 65536, 32) == 0
+    assert valid_identity(b"0123456789ABCDEF", 47984, 31) == 0
+    assert valid_identity(b"0123456789ABCDEF0", 47984, 32) == 0
+    assert valid_identity(b"0123456789ABCDEG", 47984, 32) == 0
+}

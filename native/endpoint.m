@@ -14,11 +14,7 @@ BOOL BMPrivateDirectory(NSString *path) {
 }
 
 @implementation BMEndpoint
-+ (instancetype)parse:(NSString *)text {
-    if (!text.length || text.length > 246) return nil;
-    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
-    if (!bytes.length) return nil;
-    bloodmoon_Endpoint parsed = bm_endpoint(bytes.bytes, bytes.length);
++ (instancetype)endpoint:(NSString *)text parsed:(bloodmoon_Endpoint)parsed {
     if (!parsed.port) return nil;
     BMEndpoint *endpoint = [self new];
     endpoint->_name = [text substringToIndex:parsed.name_len].lowercaseString;
@@ -26,6 +22,18 @@ BOOL BMPrivateDirectory(NSString *path) {
     endpoint->_address = parsed.port == 47989 ? endpoint.name :
         [NSString stringWithFormat:@"%@:%d", endpoint.name, endpoint.port];
     return endpoint;
+}
+
++ (instancetype)parse:(NSString *)text {
+    if (!text.length || text.length > 246) return nil;
+    NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+    return [self endpoint:text parsed:bm_endpoint(bytes.bytes, bytes.length)];
+}
+
++ (instancetype)discovered:(const char *)target port:(uint16_t)port {
+    if (!target) return nil;
+    bloodmoon_Endpoint parsed = bm_srv_endpoint((const uint8_t *)target, strlen(target), port);
+    return parsed.port ? [self endpoint:@(target) parsed:parsed] : nil;
 }
 
 - (NSString *)recordPath {
@@ -45,12 +53,9 @@ BOOL BMPrivateDirectory(NSString *path) {
     NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:NULL];
     NSMutableArray *saved = [NSMutableArray array];
     for (NSString *file in [files sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
-        if (![file.pathExtension isEqual:@"plist"]) continue;
-        NSString *stem = file.stringByDeletingPathExtension;
-        NSRange separator = [stem rangeOfString:@"-" options:NSBackwardsSearch];
-        if (separator.location == NSNotFound) continue;
-        BMEndpoint *endpoint = [self parse:[stem stringByReplacingCharactersInRange:separator withString:@":"]];
-        if ([endpoint.recordPath.lastPathComponent isEqual:file] && endpoint.paired) [saved addObject:endpoint];
+        NSData *bytes = [file dataUsingEncoding:NSUTF8StringEncoding];
+        BMEndpoint *endpoint = [self endpoint:file parsed:bm_saved_endpoint(bytes.bytes, bytes.length)];
+        if (endpoint.paired) [saved addObject:endpoint];
     }
     return saved;
 }

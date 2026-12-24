@@ -13,6 +13,7 @@ BOOL BMPrivateDirectory(NSString *path);
 @property (readonly) int port;
 @property (readonly) BOOL paired;
 + (instancetype)parse:(NSString *)text;
++ (instancetype)discovered:(const char *)target port:(uint16_t)port;
 + (NSArray<BMEndpoint *> *)saved;
 @end
 

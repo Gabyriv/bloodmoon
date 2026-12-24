@@ -9,6 +9,9 @@ Package {
             "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
             "bm_local_formats", "bm_host_formats", "bm_accept_video",
             "bm_number", "bm_running_app", "bm_select_app",
+            "bm_saved_endpoint", "bm_srv_endpoint", "bm_service_action",
+            "bm_valid_identity", "bm_pair_step",
+            "bm_host_task",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
             "bm_run_callback", "bm_submit", "bm_video_decode"
         ]

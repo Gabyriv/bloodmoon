@@ -145,9 +145,9 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         _key = record[@"key"];
         _pin = record[@"pin"];
         _httpsPort = number(record[@"httpsPort"]);
-        if (_httpsPort < 1 || _httpsPort > 65535 ||
-            [[NSData alloc] initWithBase64EncodedString:_pin options:0].length != 32 ||
-            _clientID.length != 16 || strspn(_clientID.UTF8String, "0123456789ABCDEF") != 16) {
+        NSData *clientID = [_clientID dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *pin = [[NSData alloc] initWithBase64EncodedString:_pin options:0];
+        if (!bm_valid_identity(clientID.bytes, clientID.length, _httpsPort, pin.length)) {
             [self fail:@"Invalid host pin, port or client ID."];
             return NO;
         }
@@ -260,16 +260,25 @@ done:
                              .clientDeviceName = "Bloodmoon", .uniqueId = _clientID.UTF8String, .pin = pin};
     PPAIRING_CONTEXT context = LiAllocatePairingContext(&config);
     NSData *body = nil;
-    PHTTP_REQUEST_DATA request;
+    bloodmoon_PairStep step = bloodmoon_PairStep_Start;
     int status;
-    while ((status = LiNextPairingStep(context, &request, body.bytes, body.length)) == LI_PS_SEND_REQ) {
-        NSString *path = @(request->path);
-        if (request->useHttps) _pin = serverPin(request->unverifiedCertPem);
-        if (!request->timeoutMs && !self.cancelled) show(@(pin));
-        body = [self request:path query:@(request->query) tls:request->useHttps timeout:request->timeoutMs];
-        if ([path isEqualToString:@"/serverinfo"]) {
-            _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
-            if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
+    for (;;) {
+        PHTTP_REQUEST_DATA request = NULL;
+        status = LiNextPairingStep(context, &request, body.bytes, body.length);
+        const char *path = request ? request->path : "";
+        step = bm_pair_step(step, status, (const uint8_t *)path, strlen(path),
+            request && request->useHttps, request && !request->timeoutMs, self.cancelled, _pin.length != 0);
+        if (status != LI_PS_SEND_REQ) break;
+
+        body = nil;
+        if (step != bloodmoon_PairStep_Abort) {
+            if (step == bloodmoon_PairStep_Verify) _pin = serverPin(request->unverifiedCertPem);
+            if (step == bloodmoon_PairStep_ShowPIN) show(@(pin));
+            body = [self request:@(path) query:@(request->query ?: "") tls:request->useHttps timeout:request->timeoutMs];
+            if (step == bloodmoon_PairStep_Info) {
+                _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
+                if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
+            }
         }
         LiFreeHttpRequestData(request);
     }
@@ -277,7 +286,7 @@ done:
     LiFreePairingContext(context);
     if (status == LI_PS_INCORRECT_PIN) return [self fail:@"Incorrect PIN. Pair again for a new PIN."];
     if (status == LI_PS_ALREADY_IN_PROGRESS) return [self fail:@"Sunshine already has a pairing request in progress."];
-    if (status != LI_PS_OK || !_pin) return [self fail:@"Pairing failed. Check Sunshine and try again."];
+    if (step != bloodmoon_PairStep_Save) return [self fail:@"Pairing failed. Check Sunshine and try again."];
     return [self savePairing];
 }
 

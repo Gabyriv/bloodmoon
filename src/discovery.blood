@@ -1,0 +1,103 @@
+namespace bloodmoon
+
+// Saved names are the inverse of the canonical lowercase HOST-PORT.plist
+// path. Decode the final separator only. An address can contain hyphens.
+@export("bm_saved_endpoint")
+pub fn saved_endpoint(file: [u8]) -> Endpoint {
+    let bad = Endpoint { name_len: 0, port: 0 }
+    if !has_suffix(file, b".plist") { return bad }
+    let end = file.len() - 6
+    let at = end
+    while at > 0 && file[at - 1] != 45 { at -= 1 }
+    if at <= 1 { return bad }
+    let port = number(file[at..end])
+    if port < 1 || port > 65535 { return bad }
+    let name = file[..at - 1]
+    for c in name {
+        if c >= 65 && c <= 90 { return bad }
+    }
+    let parsed = endpoint(name)
+    if parsed.name_len.to_u64() != name.len() { return bad }
+    Endpoint { name_len: parsed.name_len, port: port }
+}
+
+// The SRV port is authoritative. Do not accept a second port embedded in a
+// target. Strip just the root label so DNS and manual addresses share a key.
+@export("bm_srv_endpoint")
+pub fn srv_endpoint(target: [u8], port: i32) -> Endpoint {
+    let bad = Endpoint { name_len: 0, port: 0 }
+    if port < 1 || port > 65535 { return bad }
+    let n = target.len()
+    if n > 0 && target[n - 1] == 46 { n -= 1 }
+    if n == 0 || target[n - 1] == 46 { return bad }
+    let parsed = endpoint(target[..n])
+    if parsed.name_len.to_u64() != n { return bad }
+    Endpoint { name_len: parsed.name_len, port: port }
+}
+
+@repr(C, i32) @derive(Copy, Eq)
+pub enum ServiceAction { Ignore, Resolve, Remove }
+
+// A service is keyed by interface and service name. Limit simultaneous
+// resolvers, but never let the limit prevent removal of a known service.
+@export("bm_service_action")
+pub fn service_action(added: i32, known: i32, count: u64) -> ServiceAction {
+    if added == 0 && known != 0 { return .Remove }
+    if added != 0 && known == 0 && count < 64 { return .Resolve }
+    .Ignore
+}
+
+test "saved hosts must round trip without aliases or path separators" {
+    let saved = saved_endpoint(b"game-room.local-49001.plist")
+    assert saved.port == 49001 && saved.name_len == 15
+    assert saved_endpoint(b"127.0.0.1-47989.plist").port == 47989
+    assert saved_endpoint(b"pc-047989.plist").port == 0
+    assert saved_endpoint(b"pc:8-47989.plist").port == 0
+    assert saved_endpoint(b"PC-47989.plist").port == 0
+    assert saved_endpoint(b"../pc-47989.plist").port == 0
+    assert saved_endpoint(b"pc-47989.plist.tmp").port == 0
+    assert saved_endpoint(b"-47989.plist").port == 0
+    assert saved_endpoint(b".plist").port == 0
+}
+
+test "Bonjour resolves only valid targets and keeps custom ports" {
+    let pc = srv_endpoint(b"Desk.local.", 48989)
+    assert pc.name_len == 10 && pc.port == 48989
+    assert srv_endpoint(b"pc", 0).port == 0
+    assert srv_endpoint(b"pc:49000.", 48989).port == 0
+    assert srv_endpoint(b"pc..", 48989).port == 0
+    assert srv_endpoint(b".", 48989).port == 0
+    assert srv_endpoint(b"", 48989).port == 0
+    assert service_action(1, 0, 63) == .Resolve
+    assert service_action(1, 0, 64) == .Ignore
+    assert service_action(1, 1, 1) == .Ignore
+    assert service_action(0, 1, 64) == .Remove
+    assert service_action(0, 0, 0) == .Ignore
+}
+
+// An advertisement can fill the form. Only a user's explicit Connect or
+// Pair Again can start a new pairing, even if a saved record just vanished.
+@repr(C, i32) @derive(Copy, Eq)
+pub enum HostEvent { Select, Confirm, Refresh }
+
+@repr(C, i32) @derive(Copy, Eq)
+pub enum HostTask { Reload, Fill, Pair, Library }
+
+@export("bm_host_task")
+pub fn host_task(event: HostEvent, paired: i32) -> HostTask {
+    if paired != 0 { return .Library }
+    match event {
+        .Select => .Fill,
+        .Confirm => .Pair,
+        .Refresh => .Reload,
+    }
+}
+
+test "discovery and refresh cannot start pairing" {
+    assert host_task(.Select, 0) == .Fill
+    assert host_task(.Select, 1) == .Library
+    assert host_task(.Refresh, 0) == .Reload
+    assert host_task(.Refresh, 1) == .Library
+    assert host_task(.Confirm, 0) == .Pair
+    assert host_task(.Confirm, 1) == .Library
+}

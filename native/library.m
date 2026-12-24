@@ -422,17 +422,29 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     }
 }
 
-- (void)selectHost:(BMHostButton *)sender {
+- (void)handleHost:(BMEndpoint *)host event:(bloodmoon_HostEvent)event {
     if (_request || _player) return;
-    if (sender.endpoint.paired) {
-        _selected = sender.endpoint;
-        [self loadApps];
-    } else {
-        BMEndpoint *target = sender.endpoint;
-        [self addComputer:nil];
-        _address.stringValue = target.address;
-        [_address selectText:nil];
+    switch (bm_host_task(event, host.paired)) {
+        case bloodmoon_HostTask_Fill:
+            [self addComputer:nil];
+            _address.stringValue = host.address;
+            [_address selectText:nil];
+            break;
+        case bloodmoon_HostTask_Pair:
+            _selected = host;
+            [self pair];
+            break;
+        case bloodmoon_HostTask_Library:
+            _selected = host;
+            [self loadApps];
+            break;
+        default:
+            [self reloadSidebar];
     }
+}
+
+- (void)selectHost:(BMHostButton *)sender {
+    [self handleHost:sender.endpoint event:bloodmoon_HostEvent_Select];
 }
 
 - (void)editAddress:(id)sender {
@@ -454,8 +466,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
         [_address selectText:nil];
         return;
     }
-    if (_selected.paired) [self loadApps];
-    else [self pair];
+    [self handleHost:_selected event:bloodmoon_HostEvent_Confirm];
 }
 
 - (void)progress:(NSString *)title pin:(NSString *)pin {
@@ -509,9 +520,8 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)retry:(id)sender {
     (void)sender;
-    if (_request || _player || !_selected) return;
-    if (_selected.paired) [self loadApps];
-    else [self pair];
+    if (!_selected) return;
+    [self handleHost:_selected event:bloodmoon_HostEvent_Confirm];
 }
 
 - (void)pair {
@@ -534,9 +544,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)refresh:(id)sender {
     (void)sender;
-    if (_request || _player) return;
-    if (_selected.paired) [self loadApps];
-    else [self reloadSidebar];
+    [self handleHost:_selected event:bloodmoon_HostEvent_Refresh];
 }
 
 - (void)loadApps {

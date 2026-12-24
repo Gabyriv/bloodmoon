@@ -46,6 +46,54 @@ _Static_assert(sizeof(bloodmoon_HostPoint) == 4, "bloodmoon_HostPoint size misma
 _Static_assert(_Alignof(bloodmoon_HostPoint) == 2, "bloodmoon_HostPoint alignment mismatch");
 #endif
 
+typedef int32_t bloodmoon_HostTask;
+enum {
+    bloodmoon_HostTask_Reload = 0,
+    bloodmoon_HostTask_Fill = 1,
+    bloodmoon_HostTask_Pair = 2,
+    bloodmoon_HostTask_Library = 3
+};
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_HostTask) == 4, "bloodmoon_HostTask size mismatch");
+static_assert(alignof(bloodmoon_HostTask) == 4, "bloodmoon_HostTask alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_HostTask) == 4, "bloodmoon_HostTask size mismatch");
+_Static_assert(_Alignof(bloodmoon_HostTask) == 4, "bloodmoon_HostTask alignment mismatch");
+#endif
+
+typedef int32_t bloodmoon_HostEvent;
+enum {
+    bloodmoon_HostEvent_Select = 0,
+    bloodmoon_HostEvent_Confirm = 1,
+    bloodmoon_HostEvent_Refresh = 2
+};
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_HostEvent) == 4, "bloodmoon_HostEvent size mismatch");
+static_assert(alignof(bloodmoon_HostEvent) == 4, "bloodmoon_HostEvent alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_HostEvent) == 4, "bloodmoon_HostEvent size mismatch");
+_Static_assert(_Alignof(bloodmoon_HostEvent) == 4, "bloodmoon_HostEvent alignment mismatch");
+#endif
+
+typedef int32_t bloodmoon_PairStep;
+enum {
+    bloodmoon_PairStep_Abort = 0,
+    bloodmoon_PairStep_Start = 1,
+    bloodmoon_PairStep_Info = 2,
+    bloodmoon_PairStep_ShowPIN = 3,
+    bloodmoon_PairStep_Exchange = 4,
+    bloodmoon_PairStep_Verify = 5,
+    bloodmoon_PairStep_Cleanup = 6,
+    bloodmoon_PairStep_Save = 7
+};
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep size mismatch");
+static_assert(alignof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep size mismatch");
+_Static_assert(_Alignof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep alignment mismatch");
+#endif
+
 typedef struct bloodmoon_VideoProfile {
     int32_t height;
     int32_t fps;
@@ -60,19 +108,39 @@ _Static_assert(sizeof(bloodmoon_VideoProfile) == 16, "bloodmoon_VideoProfile siz
 _Static_assert(_Alignof(bloodmoon_VideoProfile) == 4, "bloodmoon_VideoProfile alignment mismatch");
 #endif
 
+typedef int32_t bloodmoon_ServiceAction;
+enum {
+    bloodmoon_ServiceAction_Ignore = 0,
+    bloodmoon_ServiceAction_Resolve = 1,
+    bloodmoon_ServiceAction_Remove = 2
+};
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction size mismatch");
+static_assert(alignof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction size mismatch");
+_Static_assert(_Alignof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction alignment mismatch");
+#endif
+
 extern int32_t bm_accept_video(int32_t formats, int32_t width, int32_t height, int32_t fps, int32_t chosen, int32_t w, int32_t h, int32_t rate);
 extern bloodmoon_Endpoint bm_endpoint(const uint8_t *address_ptr, size_t address_len);
 extern int32_t bm_host_formats(int32_t requested, int32_t codecs, int32_t height, int32_t fps);
 extern bloodmoon_HostPoint bm_host_point(double x, double y, double width, double height, int16_t video_w, int16_t video_h, int32_t dragging);
+extern bloodmoon_HostTask bm_host_task(bloodmoon_HostEvent event, int32_t paired);
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
+extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_pin);
 extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t codec, int32_t hdr, int32_t mbps);
 extern int32_t bm_running_app(const uint8_t *state_ptr, size_t state_len, int32_t game);
+extern bloodmoon_Endpoint bm_saved_endpoint(const uint8_t *file_ptr, size_t file_len);
 extern int32_t bm_select_app(int32_t chosen, int32_t id, int32_t same_title, int32_t numeric, int32_t gui_id);
+extern bloodmoon_ServiceAction bm_service_action(int32_t added, int32_t known, uint64_t count);
 extern int32_t bm_session_action(int32_t running, int32_t selected, int32_t resume_only);
+extern bloodmoon_Endpoint bm_srv_endpoint(const uint8_t *target_ptr, size_t target_len, int32_t port);
 extern int16_t bm_stick(float value);
 extern int32_t bm_submit(const uint8_t *data_ptr, size_t data_len, int32_t idr, int32_t format, int32_t hdr);
 extern uint8_t bm_trigger(float value);
+extern int32_t bm_valid_identity(const uint8_t *client_ptr, size_t client_len, int32_t port, uint64_t pin_size);
 extern uint16_t bm_virtual_key(uint16_t code);
 
 /* Embedding runtime: a foreign thread registers its exit hook (its arena is adopted

@@ -112,6 +112,12 @@ def run(state, server, plain):
     assert b"4096 bit" in openssl("x509", "-text", "-noout", data=certificate)
     assert not profile.exists()  # The fixture declined pairing.
     assert not gui("cancel") and plain.cancelled and not profile.exists()
+    assert [path for path, _ in plain.seen] == ["/serverinfo", "/pair", "/unpair"]
+    for invalid in ({"id": "1234567890ABCDEG"}, {"pin": "AA=="}, {"httpsPort": "65536"}):
+        profile.write_bytes(plistlib.dumps(record | invalid))
+        profile.chmod(0o600)
+        assert "Invalid host pin, port or client ID" in cli("list").stderr
+        assert not server.seen and not plain.seen
     profile.write_bytes(plistlib.dumps(record, fmt=plistlib.FMT_BINARY))
     profile.chmod(0o600)
     assert "Refusing to overwrite" in cli("pair").stderr
