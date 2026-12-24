@@ -30,10 +30,26 @@ static const ModifierPair pairs[] = {
     {NSEventModifierFlagOption, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, kVK_Option, kVK_RightOption},
 };
 
+// Left Command takes precedence and releases the host's Windows key, so
+// forwarded key state cannot tell us which physical Command keys are held.
+static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventModifierFlags flags, int code) {
+    NSEventModifierFlags sides = flags & (NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
+    if (sides || !(flags & NSEventModifierFlagCommand)) return sides;
+
+    // With only the aggregate flag, each flagsChanged toggles its own side.
+    // If capture began mid-chord, keep ambiguous shortcuts local until we
+    // see explicit sides or both keys are up.
+    if (previous == NSEventModifierFlagCommand) return previous;
+    if (code == kVK_Command) previous ^= NX_DEVICELCMDKEYMASK;
+    if (code == kVK_RightCommand) previous ^= NX_DEVICERCMDKEYMASK;
+    return previous ? previous : NSEventModifierFlagCommand;
+}
+
 @implementation BMInput {
     __weak NSWindow *_window;
     BMControllers *_controllers;
     BOOL _keys[128];
+    NSEventModifierFlags _commandKeys;
     unsigned _buttons;
     double _moveX, _moveY, _scrollX, _scrollY;
 }
@@ -71,11 +87,9 @@ static const ModifierPair pairs[] = {
 // The click that takes control has a complete modifier snapshot, even when
 // no flagsChanged event was delivered to this window. Never infer other keys.
 - (BOOL)syncModifiers:(NSEventModifierFlags)flags changedKey:(int)code {
-    BOOL rightCommand = (flags & NX_DEVICERCMDKEYMASK) != 0;
-    if ((flags & NSEventModifierFlagCommand) && !(flags & (NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK))) {
-        rightCommand = code == kVK_RightCommand || (code != kVK_Command && _keys[kVK_RightCommand]);
-    }
-    if ((flags & NX_DEVICELCMDKEYMASK) || ((flags & NSEventModifierFlagCommand) && !rightCommand)) {
+    _commandKeys = commandKeys(_commandKeys, flags, code);
+    BOOL rightCommand = _commandKeys == NX_DEVICERCMDKEYMASK;
+    if (_commandKeys && !rightCommand) {
         // Left Command shortcuts stay local and can suppress keyUp.
         [self releaseKeys];
         return NO;
@@ -152,6 +166,7 @@ static const ModifierPair pairs[] = {
     else [self releaseButtons];
     [self releaseKeys];
     memset(_keys, 0, sizeof(_keys));
+    _commandKeys = 0;
     [_controllers stop];
     _controllers = nil;
     _window.acceptsMouseMovedEvents = NO;
@@ -165,8 +180,9 @@ static const ModifierPair pairs[] = {
             return _controlling && [self syncModifiers:event.modifierFlags changedKey:event.keyCode];
         case NSEventTypeKeyDown:
         case NSEventTypeKeyUp:
-            if (!_controlling || ((event.modifierFlags & NSEventModifierFlagCommand) &&
-                                   !_keys[kVK_RightCommand])) return NO;
+            if (!_controlling || (event.modifierFlags & NX_DEVICELCMDKEYMASK)) return NO;
+            if ((event.modifierFlags & NSEventModifierFlagCommand) &&
+                (_commandKeys != NX_DEVICERCMDKEYMASK || !_keys[kVK_RightCommand])) return NO;
             return event.isARepeat || [self key:event.keyCode down:event.type == NSEventTypeKeyDown];
         default: break;
     }

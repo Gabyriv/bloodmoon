@@ -205,6 +205,38 @@ int main(void) {
         assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, NSEventModifierFlagCommand));
         assert(lastKey == 0x5c && action == KEY_ACTION_DOWN);
         assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0) && action == KEY_ACTION_UP);
+        // Without device bits, releasing right Command while left stays down
+        // must keep Mac shortcuts local, regardless of the press order.
+        NSUInteger command = NSEventModifierFlagCommand;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(lastKey == 0x5c && action == KEY_ACTION_UP);
+        before = keyEvents;
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_I, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_Q, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
+        // Releasing left first restores the still-held right Command.
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, cmd));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, cmd | win));
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, command));
+        assert(keyEvents == before + 1 && lastKey == 0x5c && action == KEY_ACTION_DOWN);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_S, command) && mods == MODIFIER_META);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_S, command));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0));
+        assert(keyEvents == before + 4 && lastKey == 0x5c && action == KEY_ACTION_UP);
+        [input releaseControl];
+        // Capture mid-chord has no side information. Keep shortcuts local.
+        clickFlags = command;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(!key(NSEventTypeFlagsChanged, kVK_RightCommand, command));
+        assert(!key(NSEventTypeKeyDown, kVK_ANSI_W, command) && keyEvents == before);
+        assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
         [input releaseControl];
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }

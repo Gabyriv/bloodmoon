@@ -91,6 +91,10 @@ sends a small wake-up mouse movement on connection, even in view-only mode.
 | **⌘G** | Toggles relative mouse motion for games while controlling. The Mac pointer hides until you toggle back or release control. |
 | Extended gamepads | Connect or disconnect while playing. Buttons, D-pad, sticks and analog triggers are forwarded through Apple's GameController framework. |
 
+Left Command takes priority when both Command keys are down. If macOS can't
+identify which Command key was held when you took control, shortcuts stay local.
+Release both and press right Command again to send the Windows key.
+
 Keys use physical US positions. macOS can reserve system shortcuts. Text composition,
 rumble, motion sensors and controller touchpads are outside this phase.
 
