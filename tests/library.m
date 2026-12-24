@@ -76,11 +76,26 @@ int main(int argc, const char **argv) {
             assert(play && !play.enabled);
             return 0;
         }
-        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"];
+        BOOL quality = [mode isEqual:@"quality"];
+        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || quality;
         NSButton *start = find(row, idle ? @"Play" : @"Resume");
         assert(start.enabled);
         click(@"Audio on host");
         click(@"View only");
+        if (quality) {
+            NSButton *summary = waitFor(@"quality");
+            assert([summary.title isEqual:@"1080p · 60 fps"]);
+            NSPopover *popover = [library valueForKey:@"quality"];
+            NSView *options = popover.contentViewController.view;
+            for (NSString *name in @[@"quality.Resolution", @"quality.Frame rate"]) {
+                NSPopUpButton *menu = find(options, name);
+                assert(menu);
+                [menu selectItemAtIndex:menu.numberOfItems - 1];
+                [menu sendAction:menu.action to:menu.target];
+            }
+            assert([summary.title isEqual:@"4K · 120 fps"]);
+            assert([[(NSPopUpButton *)find(options, @"quality.Bitrate") titleOfSelectedItem] isEqual:@"Auto · 100 Mbps"]);
+        }
         [start performClick:nil];
         waitFor(@"Connection failed");
         if ([mode isEqual:@"stale"]) waitFor(@"No app is running. Refresh the app list to launch it.");

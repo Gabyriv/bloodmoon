@@ -2,23 +2,28 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __OBJC__
+#import <CoreMedia/CoreMedia.h>
 @class AVSampleBufferDisplayLayer;
-// Main thread only. Attach before starting the worker, detach with nil after it stops.
+// Main thread only. Attach before starting Moonlight, detach after it stops.
 void bm_video_attach(AVSampleBufferDisplayLayer *layer);
+CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;
 #endif
-
-// One serial worker owns decode and reset. The input slices need only outlive this call.
-// Supply both raw parameter sets on an IDR, neither on a P frame. Returns -1 to request an IDR.
-int bm_video_decode(const uint8_t *sps, size_t sps_length, const uint8_t *pps, size_t pps_length,
-                    const uint8_t *avcc, size_t length);
-void bm_video_reset(void);
-
-// Number of decoded frames submitted to the renderer since attach, readable on any thread.
+void bm_video_present(void);
 uint64_t bm_video_frames(void);
-
-// Includes frames discarded because the renderer applied backpressure.
-uint64_t bm_video_decoded(void);
-// Read only after Moonlight has joined the decoder thread.
+bool bm_video_hdr(void);
 double bm_video_average_fps(void);
+double bm_video_average_wait_ms(void);
+
+// The negotiated format and decoded count are readable on either thread.
+int bm_video_format(void);
+uint64_t bm_video_decoded(void);
+
+// Moonlight's serial worker owns decoder configuration, decode and reset.
+// config is a VPS for HEVC or a sequence OBU for AV1. All slices are borrowed.
+int bm_video_setup(int format, int width, int height, int fps, void *context, int flags);
+int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *sps, size_t spsLength,
+                    const uint8_t *pps, size_t ppsLength, const uint8_t *sample, size_t length, int hdr);
+void bm_video_reset(void);

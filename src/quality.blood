@@ -1,0 +1,57 @@
+namespace bloodmoon
+
+// Limelight VIDEO_FORMAT bits. Only offer 4:2:0 profiles the renderer accepts.
+const avc8: i32 = 0x0001
+const hevc8: i32 = 0x0100
+const hevc10: i32 = 0x0200
+const av1_8: i32 = 0x1000
+const av1_10: i32 = 0x2000
+
+@repr(C) @derive(Copy)
+pub struct VideoProfile {
+    height: i32
+    fps: i32
+    kbps: i32
+    formats: i32
+}
+
+// The library and CLI share presets. Zero Mbps selects the suggested rate,
+// including Moonlight's forward error correction. Zero formats means invalid.
+@export("bm_profile")
+pub fn video_profile(height: i32, fps: i32, codec: i32, hdr: i32, mbps: i32) -> VideoProfile {
+    profile(height, fps, codec, hdr, mbps)
+}
+
+fn profile(height: i32, fps: i32, codec: i32, hdr: i32, mbps: i32) -> VideoProfile {
+    let bad = VideoProfile { height: 0, fps: 0, kbps: 0, formats: 0 }
+    if (fps != 60 && fps != 120) || mbps < 0 || mbps > 150 { return bad }
+    let rate: i32 = match height {
+        1080 => if fps == 60 { 20 } else { 35 },
+        1440 => if fps == 60 { 35 } else { 55 },
+        2160 => if fps == 60 { 60 } else { 100 },
+        _ => return bad,
+    }
+    let formats: i32 = match codec {
+        0 => if hdr != 0 { av1_10 | hevc10 } else { av1_8 | hevc8 | avc8 },
+        1 if hdr == 0 => avc8,
+        2 => if hdr != 0 { hevc10 } else { hevc8 },
+        3 => if hdr != 0 { av1_10 } else { av1_8 },
+        _ => return bad,
+    }
+    if mbps > 0 { rate = mbps }
+    VideoProfile { height: height, fps: fps, kbps: rate * 1000, formats: formats }
+}
+
+test "stream presets scale bitrate and never silently downgrade HDR" {
+    let standard = profile(1080, 60, 0, 0, 0)
+    assert standard.kbps == 20000 && standard.formats == (avc8 | hevc8 | av1_8)
+    let ultra = profile(2160, 120, 0, 1, 0)
+    assert ultra.kbps == 100000 && ultra.formats == (av1_10 | hevc10)
+    assert profile(1440, 60, 2, 1, 0).formats == hevc10
+    assert profile(1080, 120, 3, 0, 0).formats == av1_8
+    assert profile(1440, 120, 1, 0, 79).kbps == 79000
+    assert profile(2160, 120, 1, 1, 0).formats == 0
+    assert profile(1081, 60, 0, 0, 0).formats == 0
+    assert profile(2160, 90, 0, 0, 0).formats == 0
+    assert profile(1080, 60, 0, 0, 151).formats == 0
+}

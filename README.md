@@ -2,8 +2,8 @@
 
 Bloodmoon is an experimental Apple Silicon client for [Sunshine](https://github.com/SunshineStream/Sunshine).
 Choose a computer, pair with a PIN and start or resume an app in a native macOS window.
-Bloodmoon requests 1920 × 1080 H.264 at 60 fps and 20 Mbps with stereo audio.
-Actual frame rate depends on the host, network and display.
+The default is 1080p60 H.264 at 20 Mbps with stereo audio. You can request up
+to 4K at 120 fps with H.264, HEVC or AV1, including HDR on compatible systems.
 
 ![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
@@ -11,12 +11,12 @@ Actual frame rate depends on the host, network and display.
 
 Use macOS 15 or newer, the macOS SDK and Apple Clang. Put the arm64
 [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) compiler on
-your PATH, keeping its adjacent standard library. Install CMake, Opus, OpenSSL 3 and
+your PATH, keeping its adjacent standard library. Install CMake, Opus, dav1d, OpenSSL 3 and
 a libcurl build with the OpenSSL backend. The macOS system curl uses a different
 TLS backend.
 
 ```sh
-brew install cmake opus openssl@3 curl
+brew install cmake opus dav1d openssl@3 curl
 git clone --recurse-submodules https://github.com/Gabyriv/bloodmoon.git
 cd bloodmoon
 ./probe.sh
@@ -25,9 +25,9 @@ open .build/Bloodmoon.app
 
 For an existing checkout, first run `git submodule update --init --recursive`.
 The script takes optional `BLOOD` and `CMAKE` executable paths and `CURL_ROOT_DIR`,
-`OPUS_ROOT_DIR` and `OPENSSL_ROOT_DIR` installation prefixes. Build on the Mac where
+`OPUS_ROOT_DIR`, `DAV1D_ROOT_DIR` and `OPENSSL_ROOT_DIR` installation prefixes. Build on the Mac where
 you plan to run the client. The build signs the app locally with an ad hoc
-signature. It still needs the installed curl, Opus and OpenSSL libraries.
+signature. It still needs the installed curl, Opus, dav1d and OpenSSL libraries.
 
 The build runs Blood checks, lint, unit tests and an offline hardware probe.
 It exercises Opus with an in-memory audio device and checks input delivery with
@@ -35,8 +35,10 @@ a hidden window, controller snapshots and local substitutes for Moonlight sends.
 The Bonjour test advertises temporary services visible only to the same Mac.
 The probe sends a fragmented keyframe through the same callback and H.264 parser
 as a stream. VideoToolbox decodes it in hardware, then Metal reads back all 4,096
-luma samples for comparison with a known pattern. Repeat it with `.build/bloodmoon probe`
-or run the standalone executable with no arguments.
+luma samples for comparison with a known pattern. On supported hardware the probe
+also decodes 10-bit HEVC and 4K AV1 keyframes, checks their luma and verifies
+the HDR transfer function. Repeat it with `.build/bloodmoon probe` or run the
+standalone executable with no arguments.
 
 ## Use the Mac app
 
@@ -51,7 +53,8 @@ and CLI share pairings. Opening the library does not contact saved computers.
 3. Check the address and click **Connect**. For a new computer, enter the
    four digits shown in Bloodmoon on Sunshine’s PIN page. **Cancel** stops
    waiting for the PIN. On success, the app list opens automatically.
-4. Optionally select **View only** or **Audio on host**, then click **Play**.
+4. Click **1080p · 60 fps** under **Stream options** to adjust video quality.
+   Optionally select **View only** or **Audio on host**, then click **Play**.
    If a session is active, its app appears first with **Resume**. Use **⌘R**
    to refresh the list. Bloodmoon won’t switch away from an active app.
 5. Click the video to take control. Use **⌘I** to release it. Close the stream
@@ -92,10 +95,42 @@ the four digits printed by the client. Once paired, list apps and start a stream
   sends a quit request for the host app. The window title and terminal summary
   report the rate of frame submissions to the renderer. Physical display timing can differ.
 
-When playback ends, compare the number of frames delivered by Moonlight, decoded
-by VideoToolbox and submitted to the renderer. Gaps in the delivered sequence can
-include frames skipped during loss recovery. A static desktop may produce fewer
-than 60 frames per second. Use moving content when checking sustained playback.
+## Video quality
+
+The library keeps your choices until you quit. For the same settings in the
+terminal, add options to `stream` or `resume` after the app name.
+
+<img src="docs/quality.png" width="300" alt="Video quality set to 4K, 120 fps, AV1 and HDR with automatic bitrate">
+
+```sh
+.build/bloodmoon stream studio.local Desktop --resolution 4k --fps 120 --codec av1 --hdr
+.build/bloodmoon resume studio.local Desktop --resolution 1440p --fps 120 --bitrate 50
+```
+
+| `--resolution` | Stream size | Auto bitrate at `--fps 60` | Auto bitrate at `--fps 120` |
+|---|---|---|---|
+| `1080p` | 1920 × 1080 | 20 Mbps | 35 Mbps |
+| `1440p` | 2560 × 1440 | 35 Mbps | 55 Mbps |
+| `4k` or `2160p` | 3840 × 2160 | 60 Mbps | 100 Mbps |
+
+- **Bitrate** sets the stream budget including error correction. Auto selects a
+  preset when connecting. Use `--bitrate N` for a fixed rate from 1 to 150 Mbps.
+- **Codec** accepts `--codec auto`, `h264`, `hevc` or `av1`. Automatic keeps H.264
+  for 1080p60 SDR when available. Otherwise it tries AV1, HEVC and H.264 in that
+  order, limited to formats advertised by the host and supported in hardware on
+  the Mac. An explicit codec must be available on both ends. Try H.264 if the
+  host encodes HEVC or AV1 too slowly.
+- **HDR** (`--hdr`) requires an HDR-capable display and a 10-bit HEVC or AV1
+  stream. Enable HDR on the host display too. The window title shows **HDR**
+  when Sunshine signals HDR content and **10-bit SDR** for an SDR desktop in
+  the same session.
+
+To check sustained playback, use moving content and add `--seconds 30`.
+Compare frames delivered by Moonlight, decoded by VideoToolbox and submitted
+to the renderer. Sequence gaps can include loss recovery. If few frames arrive,
+check host capture, encoding and network capacity. If the display is slower
+than the stream, Bloodmoon skips superseded frames. Mean display wait measures
+the time from decode output to renderer submission, excluding scanout.
 
 ## Audio and controls
 
@@ -148,11 +183,13 @@ mismatches. They use Python 3 and the `openssl` CLI. No Sunshine host is needed.
 
 [Blood](https://github.com/anomalyco/blood) handles commands, address parsing,
 session selection, keyboard translation, pointer coordinates and gamepad axis
-conversion. It converts complete Annex B
-access units into length-prefixed slices. The pinned
+conversion. It also validates video profiles, converts Annex B H.264 and HEVC
+slices to length-prefixed samples and locates AV1 sequence headers. The pinned
 [Moonlight core](https://github.com/moonlight-stream/moonlight-common-c) handles
 pairing and the streaming protocol with its matching ENet and nanors revisions.
-The native bridge uses libcurl for the host API, VideoToolbox for hardware decode
-and an AVFoundation sample buffer layer in AppKit for presentation. Live playback
-avoids the probe's synchronous GPU readback. A dedicated audio thread decodes
+The native bridge uses libcurl for the host API and dav1d only to parse AV1
+sequence metadata. VideoToolbox decodes to 8-bit or 10-bit surfaces. An AppKit
+display link hands the newest frame to AVFoundation once per refresh, keeping
+at most one frame pending. Live playback avoids the probe's synchronous GPU
+readback. A dedicated audio thread decodes
 Opus into a bounded stereo buffer that Core Audio reads at 48 kHz.

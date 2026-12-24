@@ -5,12 +5,11 @@ extern service Native {
     fn library() -> i32 = "bm_library";
     fn pair(host: std.ffi.CStr, port: i32) -> i32 = "bm_pair";
     fn list(host: std.ffi.CStr, port: i32) -> i32 = "bm_list";
-    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32) -> i32 = "bm_stream";
+    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32, video: VideoProfile) -> i32 = "bm_stream";
     fn port(index: i32) -> u16 = "LiGetPortFromPortFlagIndex";
     fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported";
     fn run_callback() -> i32 = "bm_run_callback";
-    fn video_decode(sps: [u8], pps: [u8], avcc: [u8]) -> i32 = "bm_video_decode";
-    fn decode(sps: [u8], pps: [u8], nal: [u8]) -> i32 = "bm_probe_media";
+    fn video_decode(config: [u8], sps: [u8], pps: [u8], sample: [u8], hdr: i32) -> i32 = "bm_video_decode";
 }
 
 fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
@@ -28,11 +27,11 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
         std.sys.Stdio.eprintln("Video callback probe failed")
         return 1
     }
-    std.sys.Stdio.write_out("PASS: Moonlight callback fixture -> Blood -> VideoToolbox -> Metal\n")?
+    std.sys.Stdio.write_out("PASS: Moonlight callbacks -> Blood -> VideoToolbox and Metal\n")?
     0
 }
 
-const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n--mute keeps audio on the host. --view-only disables input forwarding.\n"
+const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)\n"
 
 struct Request {
     command: str
@@ -42,6 +41,7 @@ struct Request {
     seconds: i32 = 0
     mute: bool = false
     view_only: bool = false
+    video: VideoProfile
 }
 
 fn positive(value: str, limit: i32) -> Option<i32> {
@@ -56,7 +56,8 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
     if args.len() < 2 { return .None }
     let target = endpoint(args[1])
     if target.port == 0 { return .None }
-    let request = Request { command: args[0].clone(), host: args[1].split(":")[0].clone(), port: target.port }
+    let request = Request { command: args[0].clone(), host: args[1].split(":")[0].clone(),
+        port: target.port, video: profile(1080, 60, 0, 0, 0) }
     if request.command == "stream" || request.command == "resume" {
         let at: u64 = 2
         if at < args.len() && !args[at].starts_with("--") {
@@ -64,6 +65,11 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
             request.app = args[at].clone()
             at += 1
         }
+        let height: i32 = 0
+        let fps: i32 = 0
+        let codec: i32 = -1
+        let mbps: i32 = 0
+        let hdr: i32 = 0
         while at < args.len() {
             match args[at] {
                 "--seconds" if request.seconds == 0 && at + 1 < args.len() => {
@@ -73,28 +79,54 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
                 },
                 "--mute" if !request.mute => request.mute = true,
                 "--view-only" if !request.view_only => request.view_only = true,
+                "--hdr" if hdr == 0 => hdr = 1,
+                "--resolution" if height == 0 && at + 1 < args.len() => {
+                    at += 1
+                    height = match args[at] {
+                        "1080p" => 1080, "1440p" => 1440, "4k" | "2160p" => 2160,
+                        _ => return .None,
+                    }
+                },
+                "--fps" if fps == 0 && at + 1 < args.len() => {
+                    at += 1
+                    let .Some(value) = positive(args[at], 120) else { return .None }
+                    fps = value
+                },
+                "--codec" if codec == -1 && at + 1 < args.len() => {
+                    at += 1
+                    codec = match args[at] {
+                        "auto" => 0, "h264" => 1, "hevc" => 2, "av1" => 3,
+                        _ => return .None,
+                    }
+                },
+                "--bitrate" if mbps == 0 && at + 1 < args.len() => {
+                    at += 1
+                    let .Some(value) = positive(args[at], 150) else { return .None }
+                    mbps = value
+                },
                 _ => return .None,
             }
             at += 1
         }
+        if height == 0 { height = 1080 }
+        if fps == 0 { fps = 60 }
+        if codec == -1 { codec = 0 }
+        request.video = profile(height, fps, codec, hdr, mbps)
+        if request.video.formats == 0 { return .None }
     } else if args.len() != 2 || (request.command != "pair" && request.command != "list") {
         return .None
     }
     .Some(request)
 }
 
-fn execute(request: Request) -> i32 needs { Native, std.mem.Arena, std.sys.Stdio } fails { std.Malformed } {
+fn execute(request: Request) -> i32 needs { Native, std.mem.Arena } fails { std.Malformed } {
     let host = std.ffi.CStr.from_str(request.host)?
     if request.command == "pair" { return Native.pair(host, request.port) }
     if request.command == "list" { return Native.list(host, request.port) }
-    if Native.has_decoder(0x61766331) == 0 {
-        std.sys.Stdio.eprintln("VideoToolbox H.264 hardware decode unavailable")
-        return -1
-    }
     let app = std.ffi.CStr.from_str(request.app)?
     Native.stream(host, request.port, app, request.seconds,
         if request.command == "resume" { 1 } else { 0 },
-        if request.mute { 1 } else { 0 }, if request.view_only { 1 } else { 0 })
+        if request.mute { 1 } else { 0 }, if request.view_only { 1 } else { 0 }, request.video)
 }
 
 fn run(args: Vec<str>) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
@@ -153,4 +185,24 @@ test "reject unknown commands, bad ports and incomplete flags" {
     assert parse_request(["stream", "host", "--seconds"]).is_none()
     assert parse_request(["stream", "host", "--seconds", "-4"]).is_none()
     assert parse_request(["launch", "host"]).is_none()
+}
+
+test "quality switches work for stream and resume and reject conflicting modes" {
+    let custom = parse_request(["resume", "host", "--hdr", "--resolution", "4k",
+        "--codec", "av1", "--view-only", "--fps", "120", "--bitrate", "93"])
+    assert custom.is_some()
+    if custom is .Some(r) {
+        assert r.video.height == 2160 && r.video.fps == 120 && r.video.kbps == 93000
+        assert r.video.formats == av1_10 && r.view_only
+    }
+    assert parse_request(["stream", "host", "--resolution", "720p"]).is_none()
+    assert parse_request(["stream", "host", "--codec", "h264", "--hdr"]).is_none()
+    assert parse_request(["resume", "host", "--codec", "auto", "--codec", "av1"]).is_none()
+    assert parse_request(["stream", "host", "--fps", "60", "--fps", "120"]).is_none()
+    assert parse_request(["stream", "host", "--fps", "90"]).is_none()
+    assert parse_request(["stream", "host", "--hdr", "--hdr"]).is_none()
+    assert parse_request(["stream", "host", "--bitrate", "0"]).is_none()
+    assert parse_request(["stream", "host", "--bitrate", "151"]).is_none()
+    assert parse_request(["stream", "host", "--resolution"]).is_none()
+    assert parse_request(["list", "host", "--hdr"]).is_none()
 }

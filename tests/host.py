@@ -46,7 +46,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             xml = (f"<state>SUNSHINE_SERVER_{state}</state><currentgame>{game}</currentgame>"
                    f"<PairStatus>1</PairStatus><HttpsPort>{self.server.https_port}</HttpsPort>"
                    "<appversion>7.1.431.0</appversion>"
-                   "<ServerCodecModeSupport>1</ServerCodecModeSupport>")
+                   f"<ServerCodecModeSupport>{getattr(self.server, 'codecs', 1)}</ServerCodecModeSupport>")
         else:
             xml = ""  # Stop at the launch boundary without starting an RTSP connection.
         code = 200 if xml else 503
@@ -130,16 +130,33 @@ def run(state, server, plain):
         assert "XML status 503" in result.stderr and server.seen[-1][0] == path
         args = server.seen[-1][1]
         assert args["mode"] == ["1920x1080x60"] and args["appid"] == ["42"]
+        assert args["hdrMode"] == ["0"]
         assert args["localAudioPlayMode"] == ["0"] and args["surroundAudioInfo"] == ["196610"]
         assert args["corever"] == ["1"] and len(bytes.fromhex(args["rikey"][0])) == 16
         assert args["rikey"][0] not in result.stderr + result.stdout
     cli("resume", "Desktop", "--view-only", "--mute", "--seconds", "15")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["localAudioPlayMode"] == ["1"]
+    for flag in [("--codec", "hevc"), ("--codec", "av1"), ("--hdr",)]:
+        result = cli("resume", *flag)
+        assert "codec" in result.stderr or "HDR" in result.stderr
+        assert not any(path in ("/resume", "/launch") for path, _ in server.seen)
+    server.codecs = 0x30101  # AV1 Main8/Main10, HEVC Main and H.264
+    cli("resume", "--resolution", "4k", "--fps", "120", "--bitrate", "89")
+    assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["3840x2160x120"]
+    server.running = 0
+    result = cli("stream", "--codec", "av1", "--hdr", "--resolution", "4k", "--fps", "120")
+    if server.seen:
+        assert server.seen[-1][0] == "/launch" and server.seen[-1][1]["hdrMode"] == ["1"]
+    else:  # Macs without hardware AV1 decode or an HDR display reject this locally.
+        assert "hardware" in result.stderr or "HDR needs" in result.stderr
+    server.codecs = 1
     library = ["/serverinfo", "/applist"]
     validated = library + ["/applist", "/serverinfo"]
     assert gui("busy", 11) == library
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
+    assert gui("quality") == validated + ["/launch"]
+    assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     for mode, running, path in [("idle", 0, "/launch"), ("active", 42, "/resume")]:
         assert gui(mode, running) == validated + [path]
         assert server.seen[-1][1]["appid"] == ["42"]

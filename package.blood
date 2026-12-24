@@ -6,13 +6,13 @@ Package {
     ffi: Ffi {
         symbols: [
             "bm_pair", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
-            "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger",
+            "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
-            "bm_run_callback", "bm_submit", "bm_probe_media", "bm_video_decode"
+            "bm_run_callback", "bm_submit", "bm_video_decode"
         ]
         macos: Link {
             lib_dirs: [".build", ".build/moonlight-build", ".build/moonlight-build/enet"]
-            libs: ["bridge", "moonlight-common-c", "enet", "bm-curl", "bm-ssl", "bm-crypto", "bm-opus", "expat"]
+            libs: ["bridge", "moonlight-common-c", "enet", "bm-curl", "bm-ssl", "bm-crypto", "bm-opus", "bm-dav1d", "expat"]
             frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "AVFoundation", "QuartzCore", "AppKit", "CoreGraphics", "GameController", "AudioToolbox"]
         }
     }
