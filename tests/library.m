@@ -1,0 +1,93 @@
+// Drive the real AppKit controls against tests/host.py's temporary loopback
+// server. All successful API responses stop before opening a player window.
+#import "library.h"
+#import "host.h"
+#include <assert.h>
+
+static NSView *root;
+
+static id find(NSView *view, NSString *key) {
+    if ([view.identifier isEqual:key]) return view;
+    if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:key]) return view;
+    if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue isEqual:key]) return view;
+    for (NSView *child in view.subviews) {
+        NSView *result = find(child, key);
+        if (result) return result;
+    }
+    return nil;
+}
+
+static id waitFor(NSString *key) {
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:10];
+    while (!find(root, key) && end.timeIntervalSinceNow > 0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        [root layoutSubtreeIfNeeded];
+    }
+    if (!find(root, key)) fprintf(stderr, "Missing UI element %s\n", key.UTF8String);
+    assert(find(root, key));
+    return find(root, key);
+}
+
+static void click(NSString *title) {
+    NSButton *button = waitFor(title);
+    assert(button.enabled);
+    [button performClick:nil];
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
+        NSString *mode = @(argv[1]), *address = @(argv[2]);
+        assert([[BMEndpoint parse:address].name isEqual:@"127.0.0.1"]);
+        [NSApplication sharedApplication];
+        [NSApp finishLaunching];
+        __attribute__((objc_precise_lifetime)) BMLibrary *library = [BMLibrary new];
+        root = library.window.contentView;
+        [root layoutSubtreeIfNeeded];
+        NSTextField *field = waitFor(@"address");
+        field.stringValue = @"https://example.invalid/path";
+        click(@"Connect");
+        assert(find(root, @"address") == field);
+
+        if ([mode isEqual:@"cancel"]) {
+            assert(!BMEndpoint.saved.count);
+            field.stringValue = address;
+            click(@"Connect");
+            NSTextField *pin = waitFor(@"pairingPIN");
+            assert(pin.stringValue.length == 4);
+            click(@"Cancel");
+            assert([[(NSTextField *)waitFor(@"address") stringValue] isEqual:address]);
+            assert(!find(root, @"pairingPIN") && !BMEndpoint.saved.count);
+            return 0;
+        }
+
+        assert(BMEndpoint.saved.count == 1);
+        click(address);
+        if ([mode isEqual:@"identity"]) {
+            waitFor(@"Server identity changed. Verify the host before pairing again.");
+            assert(!find(root, @"pairingPIN"));
+            return 0;
+        }
+        NSTableView *apps = waitFor(@"apps");
+        assert(apps.numberOfRows == 2);
+        NSView *row = [apps viewAtColumn:0 row:0 makeIfNecessary:YES];
+        if ([mode isEqual:@"busy"]) {
+            NSButton *play = find(row, @"Play");
+            assert(play && !play.enabled);
+            return 0;
+        }
+        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"];
+        NSButton *start = find(row, idle ? @"Play" : @"Resume");
+        assert(start.enabled);
+        click(@"Audio on host");
+        click(@"View only");
+        [start performClick:nil];
+        waitFor(@"Connection failed");
+        if ([mode isEqual:@"stale"]) waitFor(@"No app is running. Refresh the app list to launch it.");
+        else if ([mode isEqual:@"replaced"]) waitFor(@"No matching Sunshine app. Check the app list.");
+        else waitFor(@"Sunshine request failed (XML status 503).");
+        click(@"Edit Address");
+        assert([[(NSTextField *)waitFor(@"address") stringValue] isEqual:address]);
+        assert(!library.window.visible);
+    }
+}
