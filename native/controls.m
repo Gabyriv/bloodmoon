@@ -18,12 +18,17 @@ static int16_t accumulate(double *remainder, double delta) {
     return (int16_t)fmax(INT16_MIN, fmin(INT16_MAX, value));
 }
 
-static BOOL sideDown(NSEventModifierFlags flags, NSEventModifierFlags combined,
-                     BOOL left, unsigned leftMask, unsigned rightMask) {
-    if (!(flags & combined)) return NO;
-    if (!(flags & (leftMask | rightMask))) return YES;
-    return (flags & (left ? leftMask : rightMask)) != 0;
-}
+typedef struct {
+    NSEventModifierFlags flag;
+    unsigned leftMask, rightMask;
+    unsigned short left, right;
+} ModifierPair;
+
+static const ModifierPair pairs[] = {
+    {NSEventModifierFlagShift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK, kVK_Shift, kVK_RightShift},
+    {NSEventModifierFlagControl, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK, kVK_Control, kVK_RightControl},
+    {NSEventModifierFlagOption, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, kVK_Option, kVK_RightOption},
+};
 
 @implementation BMInput {
     __weak NSWindow *_window;
@@ -63,35 +68,43 @@ static BOOL sideDown(NSEventModifierFlags flags, NSEventModifierFlags combined,
     }
 }
 
-- (BOOL)flagsChanged:(NSEvent *)event {
-    NSEventModifierFlags flags = event.modifierFlags;
-    unsigned short code = event.keyCode;
-    // Command shortcuts can suppress keyUp, and their other modifiers should
-    // stay local too. Right Command alone is the host's Windows key.
-    if (code == kVK_Command || (flags & NX_DEVICELCMDKEYMASK)) {
+// The click that takes control has a complete modifier snapshot, even when
+// no flagsChanged event was delivered to this window. Never infer other keys.
+- (BOOL)syncModifiers:(NSEventModifierFlags)flags changedKey:(int)code {
+    BOOL rightCommand = (flags & NX_DEVICERCMDKEYMASK) != 0;
+    if ((flags & NSEventModifierFlagCommand) && !(flags & (NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK))) {
+        rightCommand = code == kVK_RightCommand || (code != kVK_Command && _keys[kVK_RightCommand]);
+    }
+    if ((flags & NX_DEVICELCMDKEYMASK) || ((flags & NSEventModifierFlagCommand) && !rightCommand)) {
+        // Left Command shortcuts stay local and can suppress keyUp.
         [self releaseKeys];
         return NO;
     }
-    // The aggregate flag stays set when just one side is released.
-    switch (code) {
-        case kVK_CapsLock:
-            [self key:code down:YES];
-            return [self key:code down:NO];
-        case kVK_RightCommand:
-            if (flags & NX_DEVICERCMDKEYMASK) return [self key:code down:YES];
-            [self releaseKeys];
-            return YES;
-        case kVK_Shift: case kVK_RightShift:
-            return [self key:code down:sideDown(flags, NSEventModifierFlagShift, code == kVK_Shift,
-                                                 NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK)];
-        case kVK_Control: case kVK_RightControl:
-            return [self key:code down:sideDown(flags, NSEventModifierFlagControl, code == kVK_Control,
-                                                 NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK)];
-        case kVK_Option: case kVK_RightOption:
-            return [self key:code down:sideDown(flags, NSEventModifierFlagOption, code == kVK_Option,
-                                                 NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK)];
-        default: return NO;
+
+    BOOL handled = code == kVK_RightCommand;
+    for (unsigned i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        ModifierPair pair = pairs[i];
+        if (code == pair.left || code == pair.right) handled = YES;
+        BOOL left = (flags & pair.leftMask) != 0;
+        BOOL right = (flags & pair.rightMask) != 0;
+        if ((flags & pair.flag) && !left && !right) {
+            // Some events only have the aggregate flag. Prefer a known side,
+            // defaulting to the left on capture. Clearing the flag lifts both.
+            left = _keys[pair.left];
+            right = _keys[pair.right];
+            if (code == pair.left) left = !left;
+            if (code == pair.right) right = !right;
+            if (!left && !right) left = YES;
+        }
+        [self key:pair.left down:left];
+        [self key:pair.right down:right];
     }
+    [self key:kVK_RightCommand down:rightCommand];
+    if (code == kVK_CapsLock) {
+        [self key:kVK_CapsLock down:YES];
+        return [self key:kVK_CapsLock down:NO];
+    }
+    return handled;
 }
 
 - (void)releaseButtons {
@@ -149,7 +162,7 @@ static BOOL sideDown(NSEventModifierFlags flags, NSEventModifierFlags combined,
     if (event.window != _window || !_window.keyWindow || !NSApp.active) return NO;
     switch (event.type) {
         case NSEventTypeFlagsChanged:
-            return _controlling && [self flagsChanged:event];
+            return _controlling && [self syncModifiers:event.modifierFlags changedKey:event.keyCode];
         case NSEventTypeKeyDown:
         case NSEventTypeKeyUp:
             if (!_controlling || ((event.modifierFlags & NSEventModifierFlagCommand) &&
@@ -169,6 +182,7 @@ static BOOL sideDown(NSEventModifierFlags flags, NSEventModifierFlags combined,
     if (!_controlling) {
         if (event.type != NSEventTypeLeftMouseDown) return NO;
         _controlling = YES;
+        [self syncModifiers:event.modifierFlags changedKey:-1];
         _window.acceptsMouseMovedEvents = YES;
         _controllers = [BMControllers new];
         [_controllers start];

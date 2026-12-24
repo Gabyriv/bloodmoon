@@ -112,9 +112,10 @@ int main(void) {
         TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         TestInput *input = [[TestInput alloc] initWithWindow:window];
+        __block NSUInteger clickFlags = 0;
         BOOL (^mouse)(NSEventType, double, double) = ^BOOL(NSEventType type, double px, double py) {
             return [input handleEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(px, py)
-                modifierFlags:0 timestamp:0 windowNumber:window.windowNumber context:nil
+                modifierFlags:clickFlags timestamp:0 windowNumber:window.windowNumber context:nil
                 eventNumber:0 clickCount:1 pressure:1]];
         };
         BOOL (^key)(NSEventType, int, NSUInteger) = ^BOOL(NSEventType type, int code, NSUInteger modifiers) {
@@ -155,6 +156,15 @@ int main(void) {
         assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
         assert(key(NSEventTypeFlagsChanged, kVK_Shift, shift | NX_DEVICELSHIFTKEYMASK));
         assert(key(NSEventTypeFlagsChanged, kVK_Shift, shift) && action == KEY_ACTION_UP);
+        // Releasing the host's Windows key must leave held Shift and W down.
+        NSUInteger win = NSEventModifierFlagCommand | NX_DEVICERCMDKEYMASK;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, shift));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift | win));
+        int withWin = keyEvents;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift));
+        assert(keyEvents == withWin + 1 && lastKey == 0x5c && action == KEY_ACTION_UP);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, shift));
+        assert(keyEvents == withWin + 2 && lastKey == 'W' && mods == MODIFIER_SHIFT);
         assert(key(NSEventTypeKeyDown, kVK_ANSI_KeypadEnter, shift));
         assert(lastKey == 0x0d && mods == (MODIFIER_EXTENDED | MODIFIER_SHIFT));
         checkControllers();
@@ -166,6 +176,36 @@ int main(void) {
         assert(keyEvents == before + 2 && buttonEvents == 6 && !input.controlling);
         assert(!input.relative && !input.locked && !mask && !flags);
         assert(!key(NSEventTypeKeyDown, kVK_ANSI_A, 0));
-        puts("PASS: capture, drag, scroll, relative mouse, modifiers, gamepad hotplug and focus release");
+        // Reacquire while holding modifiers that went down outside the window.
+        window.focused = YES;
+        NSUInteger ctrl = NSEventModifierFlagControl | NX_DEVICELCTLKEYMASK;
+        NSUInteger alt = NSEventModifierFlagOption | NX_DEVICERALTKEYMASK;
+        clickFlags = shift | ctrl | alt | win;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360) && buttonEvents == 6);
+        assert(keyEvents == before + 4);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_A, clickFlags));
+        assert(lastKey == 'A' && mods == (MODIFIER_SHIFT | MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_META));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_A, clickFlags));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, shift | ctrl | alt));
+        assert(key(NSEventTypeFlagsChanged, kVK_RightOption, shift | ctrl) && lastKey == 0xa5);
+        assert(key(NSEventTypeFlagsChanged, kVK_Control, shift) && lastKey == 0xa2);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0) && lastKey == 0xa1 && !mods);
+        assert(keyEvents == before + 10);
+        [input releaseControl];
+        // A device without side bits must not synthesize two presses or leave
+        // the fallback key held when the physical right key is released.
+        clickFlags = NSEventModifierFlagShift;
+        before = keyEvents;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(keyEvents == before + 1 && lastKey == 0xa0);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0));
+        assert(keyEvents == before + 2 && lastKey == 0xa0 && action == KEY_ACTION_UP);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, NSEventModifierFlagCommand));
+        assert(lastKey == 0x5c && action == KEY_ACTION_DOWN);
+        assert(key(NSEventTypeFlagsChanged, kVK_RightCommand, 0) && action == KEY_ACTION_UP);
+        [input releaseControl];
+        puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }
