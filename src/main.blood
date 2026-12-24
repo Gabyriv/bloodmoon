@@ -1,0 +1,68 @@
+namespace bloodmoon
+
+extern service Native {
+    fn port(index: i32) -> u16 = "LiGetPortFromPortFlagIndex";
+    fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported";
+    fn run_callback() -> i32 = "bm_run_callback";
+    fn decode(sps: [u8], pps: [u8], nal: [u8]) -> i32 = "bm_probe_media";
+}
+
+// The fixture uses a four-byte Annex B start code per entry.
+fn is_nal(data: [u8], kind: u8) -> bool {
+    data.len() >= 6 && data[0] == 0 && data[1] == 0 && data[2] == 0 &&
+        data[3] == 1 && (data[4] & 0x9f) == kind
+}
+
+// Borrow Moonlight's buffers only during this synchronous callback.
+// Return DR_OK (0) or DR_NEED_IDR (-1).
+@export("bm_submit")
+pub fn submit(sps: [u8], pps: [u8], pic: [u8]) -> i32 needs { Native } {
+    if !is_nal(sps, 7) || !is_nal(pps, 8) || !is_nal(pic, 5) {
+        return -1
+    }
+    let result = Native.decode(sps[4..sps.len()], pps[4..pps.len()], pic[4..pic.len()])
+    if result == 0 { 0 } else { -1 }
+}
+
+fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    let port = Native.port(8)
+    if port != 47998 {
+        std.sys.Stdio.eprintln("Unexpected Moonlight video port: $port")
+        return 1
+    }
+    std.sys.Stdio.write_out("Moonlight UDP video port: $port\n")?
+    if Native.has_decoder(0x61766331) == 0 {
+        std.sys.Stdio.eprintln("VideoToolbox H.264 hardware decode unavailable")
+        return 1
+    }
+    if Native.run_callback() != 0 {
+        std.sys.Stdio.eprintln("Video callback probe failed")
+        return 1
+    }
+    std.sys.Stdio.write_out("PASS: Moonlight callback fixture -> Blood -> VideoToolbox -> Metal\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Native } { probe()? }
+}
+
+test "recognizes IDR and rejects unexpected NAL headers" {
+    assert is_nal(b"\x00\x00\x00\x01\x65\x88", 5)
+    assert !is_nal(b"\x00\x00\x00\x01\x65\x88", 7)
+    assert !is_nal(b"\x00\x00\x00\x01\xe5\x88", 5)
+    assert !is_nal(b"\x00\x00\x00\x02\x65\x88", 5)
+}
+
+test "short buffers cannot reach the decoder" {
+    assert !is_nal(b"", 5)
+    assert !is_nal(b"\x00\x00\x00\x01\x65", 5)
+}
+
+test "a non-IDR picture requests a new keyframe" {
+    let sps = b"\x00\x00\x00\x01\x67\x42"
+    let pps = b"\x00\x00\x00\x01\x68\xce"
+    let pic = b"\x00\x00\x00\x01\x41\x88"
+    let status = provide { Native } { submit(sps, pps, pic) }
+    assert status == -1
+}
