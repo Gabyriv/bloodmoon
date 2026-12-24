@@ -6,6 +6,8 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
+_Static_assert(LI_PS_OK == 0 && LI_PS_SEND_REQ == 1, "Check the status codes in pairing.blood");
+
 static void moonlightLog(const char *format, ...) {
     if (!getenv("BLOODMOON_VERBOSE")) return;
     va_list args;
@@ -24,20 +26,8 @@ static NSString *field(NSXMLElement *node, NSString *key) {
 }
 
 static int number(NSString *value) {
-    NSInteger n = value.integerValue;
-    if (n < 0 || n > INT_MAX || ![value isEqualToString:@(n).stringValue]) return -1;
-    return (int)n;
-}
-
-// The host capability bits differ from the client's VIDEO_FORMAT bits for AV1.
-static int serverFormats(int codecs) {
-    int formats = 0;
-    if (codecs & SCM_H264) formats |= VIDEO_FORMAT_H264;
-    if (codecs & SCM_HEVC) formats |= VIDEO_FORMAT_H265;
-    if (codecs & SCM_HEVC_MAIN10) formats |= VIDEO_FORMAT_H265_MAIN10;
-    if (codecs & SCM_AV1_MAIN8) formats |= VIDEO_FORMAT_AV1_MAIN8;
-    if (codecs & SCM_AV1_MAIN10) formats |= VIDEO_FORMAT_AV1_MAIN10;
-    return formats;
+    NSData *bytes = [value dataUsingEncoding:NSUTF8StringEncoding];
+    return bm_number(bytes.bytes, bytes.length);
 }
 
 static size_t receiveBody(char *bytes, size_t size, size_t count, void *context) {
@@ -157,9 +147,9 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         _key = record[@"key"];
         _pin = record[@"pin"];
         _httpsPort = number(record[@"httpsPort"]);
-        if (_httpsPort < 1 || _httpsPort > 65535 ||
-            [[NSData alloc] initWithBase64EncodedString:_pin options:0].length != 32 ||
-            _clientID.length != 16 || strspn(_clientID.UTF8String, "0123456789ABCDEF") != 16) {
+        NSData *clientID = [_clientID dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *pin = [[NSData alloc] initWithBase64EncodedString:_pin options:0];
+        if (!bm_valid_identity(clientID.bytes, clientID.length, _httpsPort, pin.length)) {
             [self fail:@"Invalid host pin, port or client ID."];
             return NO;
         }
@@ -272,16 +262,29 @@ done:
                              .clientDeviceName = "Bloodmoon", .uniqueId = _clientID.UTF8String, .pin = pin};
     PPAIRING_CONTEXT context = LiAllocatePairingContext(&config);
     NSData *body = nil;
-    PHTTP_REQUEST_DATA request;
+    bloodmoon_PairStep step = bloodmoon_PairStep_Start;
     int status;
-    while ((status = LiNextPairingStep(context, &request, body.bytes, body.length)) == LI_PS_SEND_REQ) {
-        NSString *path = @(request->path);
-        if (request->useHttps) _pin = serverPin(request->unverifiedCertPem);
-        if (!request->timeoutMs && !self.cancelled) show(@(pin));
-        body = [self request:path query:@(request->query) tls:request->useHttps timeout:request->timeoutMs];
-        if ([path isEqualToString:@"/serverinfo"]) {
-            _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
-            if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
+    for (;;) {
+        PHTTP_REQUEST_DATA request = NULL;
+        // Cancellation can race a successful transfer. Give Moonlight a
+        // missing response so it can clean up before advancing the exchange.
+        if (self.cancelled) body = nil;
+        status = LiNextPairingStep(context, &request, body.bytes, body.length);
+        const char *path = request && request->path ? request->path : "";
+        step = bm_pair_step(step, status, (const uint8_t *)path, strlen(path),
+            request && request->useHttps, request && !request->timeoutMs, self.cancelled, _pin.length != 0);
+        if (status != LI_PS_SEND_REQ || !request) break;
+
+        body = nil;
+        if (step != bloodmoon_PairStep_Abort) {
+            if (step == bloodmoon_PairStep_Verify) _pin = serverPin(request->unverifiedCertPem);
+            if (step == bloodmoon_PairStep_ShowPIN) show(@(pin));
+            body = [self request:@(path) query:@(request->query ?: "")
+                             tls:request->useHttps timeout:request->timeoutMs];
+            if (step == bloodmoon_PairStep_Info) {
+                _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
+                if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
+            }
         }
         LiFreeHttpRequestData(request);
     }
@@ -289,7 +292,7 @@ done:
     LiFreePairingContext(context);
     if (status == LI_PS_INCORRECT_PIN) return [self fail:@"Incorrect PIN. Pair again for a new PIN."];
     if (status == LI_PS_ALREADY_IN_PROGRESS) return [self fail:@"Sunshine already has a pairing request in progress."];
-    if (status != LI_PS_OK || !_pin) return [self fail:@"Pairing failed. Check Sunshine and try again."];
+    if (step != bloodmoon_PairStep_Save) return [self fail:@"Pairing failed. Check Sunshine and try again."];
     return [self savePairing];
 }
 
@@ -326,10 +329,9 @@ done:
         [self fail:@"Sunshine does not recognize this client."];
         return nil;
     }
-    NSString *state = field(info, @"state");
-    BOOL busy = [state hasSuffix:@"_SERVER_BUSY"];
-    _runningID = busy ? number(field(info, @"currentgame")) : 0;
-    if ((busy && _runningID <= 0) || (!busy && ![state hasSuffix:@"_SERVER_FREE"])) {
+    NSData *state = [field(info, @"state") dataUsingEncoding:NSUTF8StringEncoding];
+    _runningID = bm_running_app(state.bytes, state.length, number(field(info, @"currentgame")));
+    if (_runningID < 0) {
         [self fail:@"Unknown Sunshine session state."];
         return nil;
     }
@@ -348,15 +350,11 @@ done:
     if (![self prepare:endpoint pairing:NO]) return -1;
     NSArray *apps = [self apps];
     if (!apps) return -1;
-    // The GUI checks both fields in case an ID was reassigned after refresh.
-    // The CLI accepts either an ID or an unambiguous title.
+    int numeric = number(selection);
     int chosen = 0;
     for (BMApp *app in apps) {
-        if (appID ? (app.identifier == appID && [selection isEqual:app.name]) :
-            ([selection isEqual:app.name] || number(selection) == app.identifier)) {
-            if (chosen) return [self fail:@"Ambiguous app name or ID."];
-            chosen = app.identifier;
-        }
+        chosen = bm_select_app(chosen, app.identifier, [selection isEqual:app.name], numeric, appID);
+        if (chosen < 0) return [self fail:@"Ambiguous app name or ID."];
     }
     if (!chosen) return [self fail:@"No matching Sunshine app. Check the app list."];
     NSXMLElement *info = [self serverInfo];
@@ -370,15 +368,11 @@ done:
     int codecs = number(field(info, @"ServerCodecModeSupport"));
     if (!version.length || codecs < 0) return [self fail:@"Sunshine did not report valid video capabilities."];
     BOOL hdr = (config->supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0;
-    config->supportedVideoFormats &= serverFormats(codecs);
+    config->supportedVideoFormats = bm_host_formats(config->supportedVideoFormats, codecs,
+                                                     config->height, config->fps);
     if (!config->supportedVideoFormats) {
         return [self fail:hdr ? @"Sunshine cannot stream HDR with this codec. Check the host or turn off HDR." :
             @"Sunshine and this Mac have no shared codec for this setting. Try Automatic."];
-    }
-    // Preserve the original default. For other automatic modes, the core
-    // negotiates AV1, then HEVC, then H.264 from the mutually supported set.
-    if (config->height == 1080 && config->fps == 60 && (config->supportedVideoFormats & VIDEO_FORMAT_H264)) {
-        config->supportedVideoFormats = VIDEO_FORMAT_H264;
     }
 
     arc4random_buf(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));

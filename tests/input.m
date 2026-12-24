@@ -42,12 +42,13 @@
 @end
 
 static int lastKey, action, mods, keyEvents, button, buttonEvents, x, y;
+static bool failSend;
 static uint16_t mask;
 static int slot, arrivals, flags, trigger, stickX, stickY;
 
 int LiSendKeyboardEvent(short key, char event, char modifiers) {
     lastKey = key; action = event; mods = modifiers; keyEvents++;
-    return 0;
+    return failSend ? -1 : 0;
 }
 int LiSendMousePositionEvent(short px, short py, short w, short h) {
     assert(w == 3840 && h == 2160);
@@ -56,7 +57,7 @@ int LiSendMousePositionEvent(short px, short py, short w, short h) {
 }
 int LiSendMouseButtonEvent(char event, int index) {
     button = index; action = event; buttonEvents++;
-    return 0;
+    return failSend ? -1 : 0;
 }
 int LiSendMouseMoveEvent(short dx, short dy) { x = dx; y = dy; return 0; }
 int LiSendHighResScrollEvent(short amount) { y = amount; return 0; }
@@ -238,6 +239,24 @@ int main(void) {
         assert(!key(NSEventTypeKeyDown, kVK_ANSI_W, command) && keyEvents == before);
         assert(!key(NSEventTypeFlagsChanged, kVK_Command, 0));
         [input releaseControl];
+        // A rejected send must allow a second attempt on the same key or button.
+        clickFlags = 0;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        int oldButtons = buttonEvents, oldKeys = keyEvents;
+        failSend = true;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        failSend = false;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        assert(keyEvents == oldKeys + 2 && buttonEvents == oldButtons + 2);
+        failSend = true;
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+        assert(mouse(NSEventTypeRightMouseUp, 480, 360));
+        failSend = false;
+        [input releaseControl];
+        assert(keyEvents == oldKeys + 4 && buttonEvents == oldButtons + 4);
+        assert(lastKey == 'D' && action == KEY_ACTION_UP && button == BUTTON_RIGHT);
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }

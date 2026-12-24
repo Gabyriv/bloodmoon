@@ -6,7 +6,17 @@ Package {
     ffi: Ffi {
         symbols: [
             "bm_pair", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
-            "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
+            "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
+            "bm_local_formats", "bm_host_formats", "bm_accept_video",
+            "bm_number", "bm_running_app", "bm_select_app",
+            "bm_saved_endpoint", "bm_srv_endpoint", "bm_service_action",
+            "bm_valid_identity", "bm_pair_step",
+            "bm_host_task",
+            "bm_audio_write", "bm_audio_pull", "bm_audio_callback",
+            "bm_refresh_range", "bm_refresh_due", "bm_frame_action", "bm_sequence_gap", "bm_tick",
+            "bm_key_event", "bm_sync_modifiers",
+            "bm_motion", "bm_button", "bm_join_gamepad",
+            "bm_retry_delay_ns",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
             "bm_run_callback", "bm_submit", "bm_video_decode"
         ]

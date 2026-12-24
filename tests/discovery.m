@@ -22,6 +22,11 @@ static void waitFor(BOOL (^condition)(void)) {
 
 int main(void) {
     @autoreleasepool {
+        BMEndpoint *targetHost = [BMEndpoint discovered:"Game-Room.local." port:49000];
+        assert([targetHost.address isEqual:@"game-room.local:49000"]);
+        assert([targetHost.recordPath.lastPathComponent isEqual:@"game-room.local-49000.plist"]);
+        assert(![BMEndpoint discovered:"host:1234." port:49000]);
+        assert(![BMEndpoint discovered:"host.." port:49000]);
         BMDiscovery *browser = [BMDiscovery new];
         NSString *name = [NSUUID.UUID.UUIDString.lowercaseString stringByAppendingString:@".local"];
         NSString *target = [name stringByAppendingString:@"."];

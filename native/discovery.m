@@ -62,9 +62,7 @@ static void resolved(DNSServiceRef ref, DNSServiceFlags flags, uint32_t index, D
             [browser->_services removeObjectForKey:key];
         } else {
             // Display the actual SRV target and port, never a service's self-reported alias.
-            NSString *name = @(host);
-            if ([name hasSuffix:@"."]) name = [name substringToIndex:name.length - 1];
-            service.endpoint = [BMEndpoint parse:[NSString stringWithFormat:@"%@:%u", name, ntohs(port)]];
+            service.endpoint = [BMEndpoint discovered:host port:ntohs(port)];
         }
         [browser notify];
         return;
@@ -77,12 +75,14 @@ static void found(DNSServiceRef ref, DNSServiceFlags flags, uint32_t index, DNSS
     BMDiscovery *browser = (__bridge BMDiscovery *)context;
     if (error) { [browser failed:error]; return; }
     NSString *key = [NSString stringWithFormat:@"%u/%s", index, name];
-    if (!(flags & kDNSServiceFlagsAdd)) {
+    bloodmoon_ServiceAction action = bm_service_action(flags & kDNSServiceFlagsAdd,
+        browser->_services[key] != nil, browser->_services.count);
+    if (action == bloodmoon_ServiceAction_Ignore) return;
+    if (action == bloodmoon_ServiceAction_Remove) {
         [browser->_services removeObjectForKey:key];
         [browser notify];
         return;
     }
-    if (browser->_services[key] || browser->_services.count >= 64) return;
     DNSServiceRef resolver;
     if (DNSServiceResolve(&resolver, 0, index, name, type, domain, resolved, context)) return;
     BMService *service = [BMService new];

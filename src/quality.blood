@@ -55,3 +55,60 @@ test "stream presets scale bitrate and never silently downgrade HDR" {
     assert profile(2160, 90, 0, 0, 0).formats == 0
     assert profile(1080, 60, 0, 0, 151).formats == 0
 }
+
+// Return zero for unsupported hardware and -1 for a missing HDR display.
+// The picker and both launch paths consult the same decoder rules.
+@export("bm_local_formats")
+pub fn local_formats(requested: i32, hardware: i32, edr: i32) -> i32 {
+    let formats = requested & hardware & (avc8 | hevc8 | hevc10 | av1_8 | av1_10)
+    if (formats & (hevc10 | av1_10)) != 0 && edr == 0 { return -1 }
+    formats
+}
+
+// Sunshine's SCM_* bits differ from Moonlight's VIDEO_FORMAT_* bits for AV1.
+// Leave all shared options for RTSP negotiation except our 1080p60 default.
+@export("bm_host_formats")
+pub fn host_formats(requested: i32, codecs: i32, height: i32, fps: i32) -> i32 {
+    if codecs < 0 || requested <= 0 { return 0 }
+    let supported = codecs & (avc8 | hevc8 | hevc10)
+    if (codecs & 0x10000) != 0 { supported |= av1_8 }
+    if (codecs & 0x20000) != 0 { supported |= av1_10 }
+    let shared = requested & supported
+    if height == 1080 && fps == 60 && (shared & avc8) != 0 { return avc8 }
+    shared
+}
+
+// A successful setup selects exactly one offered codec at the requested mode.
+@export("bm_accept_video")
+pub fn accept_video(formats: i32, width: i32, height: i32, fps: i32,
+                    chosen: i32, w: i32, h: i32, rate: i32) -> i32 {
+    if chosen <= 0 || (chosen & (chosen - 1)) != 0 || (chosen & formats) == 0 { return 0 }
+    if w != width || h != height || rate != fps { return 0 }
+    1
+}
+
+test "only shared hardware and host codecs are advertised" {
+    let sdr = profile(2160, 120, 0, 0, 0).formats
+    let hdr = profile(2160, 120, 0, 1, 0).formats
+    assert local_formats(hdr, sdr, 1) == 0
+    assert local_formats(hdr, hdr, 0) == -1
+    assert local_formats(hdr, hevc10 | hevc8, 1) == hevc10
+    assert host_formats(sdr, 0x30101, 1080, 60) == avc8
+    assert host_formats(sdr, 0x30101, 1080, 120) == sdr
+    assert host_formats(sdr, 0x10100, 1080, 60) == (hevc8 | av1_8)
+    assert host_formats(hdr, 0x30101, 2160, 120) == av1_10
+    assert host_formats(hdr, 0x10101, 2160, 120) == 0
+    assert host_formats(hdr, 0x600000, 2160, 120) == 0
+    assert host_formats(av1_8, av1_8, 2160, 120) == 0
+    assert host_formats(hdr, -1, 1080, 60) == 0
+    assert host_formats(hevc8, 0x101, 1080, 60) == hevc8
+}
+
+test "reject unoffered codecs, ambiguous formats and a changed stream mode" {
+    let formats = av1_10 | hevc10
+    assert accept_video(formats, 3840, 2160, 120, av1_10, 3840, 2160, 120) == 1
+    assert accept_video(formats, 3840, 2160, 120, av1_8, 3840, 2160, 120) == 0
+    assert accept_video(formats, 3840, 2160, 120, formats, 3840, 2160, 120) == 0
+    assert accept_video(formats, 3840, 2160, 120, hevc10, 3840, 2160, 60) == 0
+    assert accept_video(formats, 3840, 2160, 120, 0, 3840, 2160, 120) == 0
+}

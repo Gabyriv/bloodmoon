@@ -1,4 +1,5 @@
 #import "video.h"
+#include "bloodmoon.h"
 #import "format.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -52,16 +53,23 @@ CMSampleBufferRef bm_video_take(void) {
     return atomic_exchange(&pending, NULL);
 }
 
-void bm_video_present(void) {
-    if (!atomic_load(&pending)) return;
-    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed || renderer.requiresFlushToResumeDecoding) {
-        [renderer flush];
+static bloodmoon_FrameAction frameAction(void) {
+    return bm_frame_action(renderer.status == AVQueuedSampleBufferRenderingStatusFailed,
+                          renderer.requiresFlushToResumeDecoding, renderer.readyForMoreMediaData);
+}
+
+uint32_t bm_video_present(double deadline) {
+    if (!atomic_load(&pending)) {
+        return renderer && deadline > 0 ? bm_retry_delay_ns(CACurrentMediaTime(), deadline, lastSubmission) : 0;
     }
-    // Leave the frame pending during backpressure. The decoder can still
-    // replace it, and a paused stream gets another chance on the next tick.
-    if (!renderer.readyForMoreMediaData) return;
+    bloodmoon_FrameAction action = frameAction();
+    if (action == bloodmoon_FrameAction_Flush) {
+        [renderer flush];
+        action = frameAction();
+    }
+    if (action != bloodmoon_FrameAction_Submit) return 0;
     CMSampleBufferRef frame = bm_video_take();
-    if (!frame) return;
+    if (!frame) return 0;
     [renderer enqueueSampleBuffer:frame];
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         fprintf(stderr, "Video renderer failed: %s\n", renderer.error.localizedDescription.UTF8String ?: "unknown");
@@ -76,13 +84,14 @@ void bm_video_present(void) {
         submitted++;
     }
     CFRelease(frame);
+    return 0;
 }
 
 int bm_video_setup(int format, int w, int h, int fps, void *context, int flags) {
     (void)flags;
     const STREAM_CONFIGURATION *requested = context;
-    if (!requested || format <= 0 || (format & (format - 1)) || !(format & requested->supportedVideoFormats) ||
-        w != requested->width || h != requested->height || fps != requested->fps) return -1;
+    if (!requested || !bm_accept_video(requested->supportedVideoFormats, requested->width,
+        requested->height, requested->fps, format, w, h, fps)) return -1;
     width = w;
     height = h;
     atomic_store(&negotiated, format);
@@ -121,7 +130,7 @@ static int configure(CMVideoFormatDescriptionRef next) {
     return status;
 }
 
-static int queueImage(CVPixelBufferRef image, bool hdr) {
+int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
     SS_HDR_METADATA metadata;
     bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
     if (!outputFormat || !CMVideoFormatDescriptionMatchesImageBuffer(outputFormat, image)) {
@@ -160,7 +169,7 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
                                    __unused CMTime pts, __unused CMTime duration) {
             @autoreleasepool {
                 if (error) result = error;
-                else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = queueImage(image, hdr);
+                else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = bm_video_queue_image(image, hdr);
             }
         });
     CFRelease(frame);

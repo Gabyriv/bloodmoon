@@ -49,7 +49,7 @@ ln -sfn "$dav1d/lib/libdav1d.dylib" .build/libbm-dav1d.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -Inative)
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=()
 for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
@@ -64,14 +64,19 @@ xcrun libtool -static -o .build/libbridge.a "${objects[@]}"
 "$blood" check
 "$blood" lint
 "$blood" test
-xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" -o .build/audio-test
+# Exercise the actual Blood exports and native bridge with local Moonlight
+# send functions. The test window stays off screen.
+"$blood" build --release --emit cdylib --emit-header .build/bloodmoon.h -o .build/input-test.dylib
+if ! cmp native/bloodmoon.h .build/bloodmoon.h; then
+    echo "Blood exports changed. Review .build/bloodmoon.h and update native/bloodmoon.h." >&2
+    exit 1
+fi
+xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \
+    .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-test
 if ! .build/audio-test 2>.build/audio-test.log; then
     cat .build/audio-test.log >&2
     exit 1
 fi
-# Exercise the actual Blood exports and native bridge with local Moonlight
-# send functions. The test window stays off screen.
-"$blood" build --release --emit cdylib -o .build/input-test.dylib
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .build/controllers.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
@@ -79,8 +84,10 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .b
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
 .build/discovery-test
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/format.o .build/libbm-dav1d.dylib \
-    -framework Foundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -o .build/format-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format}.o \
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/libbm-dav1d.dylib -framework AVFoundation \
+    -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
+    -framework CoreMedia -framework CoreVideo -o .build/format-test
 .build/format-test
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \

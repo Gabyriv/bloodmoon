@@ -1,0 +1,122 @@
+namespace bloodmoon
+
+// All sizes are stereo frames at 48 kHz. Only the consumer touches Playout.
+// Never borrow the ring as a whole. The two native threads can be copying
+// disjoint ranges concurrently while they publish their own atomic cursor.
+@repr(C) @derive(Copy)
+pub struct Playout {
+    capacity: u32
+    max_packet: u32
+    playing: u32 = 0
+    played: u64 = 0
+    trimmed: u64 = 0
+    underruns: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct AudioSpan {
+    start: u32 = 0
+    first: u32 = 0
+    count: u32 = 0
+    skipped: u32 = 0
+}
+
+fn split_audio(cursor: u64, count: u32, capacity: u32, skipped: u32) -> AudioSpan {
+    let start = (cursor % capacity.to_u64()).to_u32()
+    let first = std.num.min(count, capacity - start)
+    AudioSpan { start, first, count, skipped }
+}
+
+// The producer either writes a complete packet or drops it without moving
+// either cursor. Only the consumer may trim stale samples.
+@export("bm_audio_write")
+pub fn audio_write(read: u64, write: u64, frames: u32, capacity: u32) -> AudioSpan {
+    if frames == 0 || frames > capacity || write.wrapping_sub(read) > (capacity - frames).to_u64() {
+        return AudioSpan {}
+    }
+    split_audio(write, frames, capacity, 0)
+}
+
+// A direct C callback avoids runtime thread registration on the audio thread.
+// Use widened arithmetic for device sizes and wrapping arithmetic for counters.
+@c_fn("bm_audio_pull", signal_safe: true)
+pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> AudioSpan {
+    let available = write.wrapping_sub(read)
+    if frames == 0 || state.capacity <= state.max_packet || available > state.capacity.to_u64() {
+        return AudioSpan {}
+    }
+    let request = frames.to_u64()
+    // Keep 10 ms in reserve initially and 20 ms after starvation. Leave
+    // enough room for another whole packet while waiting for the first pull.
+    let recovery: u64 = 960
+    let reserve = if state.underruns == 0 { 480 } else { recovery }
+    let threshold = std.num.min(request + reserve, (state.capacity - state.max_packet).to_u64())
+    if state.playing == 0 && available < threshold { return AudioSpan {} }
+    // More than 40 ms of backlog after a pull indicates a device stall.
+    let skip = if available > request + 1920 { available - request - recovery } else { 0 }
+    let count = std.num.min(available - skip, request).to_u32()
+    state.played = state.played.wrapping_add(count.to_u64())
+    state.trimmed = state.trimmed.wrapping_add(skip)
+    state.playing = if count == frames { 1 } else { 0 }
+    if count < frames { state.underruns = state.underruns.wrapping_add(1) }
+    split_audio(read.wrapping_add(skip), count, state.capacity, skip.to_u32())
+}
+
+extern service AudioCallback {
+    @c_symbol("bm_audio_pull")
+    fn pull() -> std.ffi.CFn<fn(mut Playout, u64, u64, u32) -> AudioSpan>;
+}
+
+@export("bm_audio_callback")
+pub fn audio_callback(mut state: Playout, capacity: u32, max_packet: u32)
+    -> std.ffi.CFn<fn(mut Playout, u64, u64, u32) -> AudioSpan> needs { AudioCallback } {
+    state = Playout { capacity, max_packet }
+    AudioCallback.pull()
+}
+
+test "real-time decisions do not allocate or copy owned buffers" {
+    let state = Playout { capacity: 8192, max_packet: 960 }
+    let allocations = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    for i in 0u64..1024 {
+        let read = i * 480
+        let span = audio_pull(mut state, read, read + 1440, 480)
+        assert span.count == 480
+    }
+    assert std.perf.heap_allocs() == allocations && std.perf.buffer_copies() == copies
+}
+
+test "a whole packet can wrap, but cannot overwrite unread frames" {
+    let packet = audio_write(480, 8100, 480, 8192)
+    assert packet.start == 8100 && packet.first == 92 && packet.count == 480
+    assert audio_write(0, 8100, 480, 8192).count == 0
+    assert audio_write(0, 8192 - 480, 480, 8192).count == 480
+    assert audio_write(1, 0, 480, 8192).count == 0
+    assert audio_write(0, 0, 0, 0).count == 0
+}
+
+test "device stalls trim to 20 ms and underruns require a new reserve" {
+    let state = Playout { capacity: 8192, max_packet: 960 }
+    assert audio_pull(mut state, 0, 991, 512).count == 0
+    assert state.underruns == 0
+    assert audio_pull(mut state, 0, 992, 512).count == 512
+    assert audio_pull(mut state, 512, 992, 512).count == 480
+    assert state.underruns == 1 && state.played == 992
+    assert audio_pull(mut state, 992, 2463, 512).count == 0
+    assert audio_pull(mut state, 992, 2464, 512).count == 512
+    let span = audio_pull(mut state, 1504, 9504, 512)
+    assert span.start == 8032 && span.first == 160 && span.count == 512
+    assert span.skipped == 6528 && state.trimmed == 6528
+    assert state.played == 2016 && state.underruns == 1
+}
+
+test "audio cursor wrap and large pulls stay within the published range" {
+    let state = Playout { capacity: 8192, max_packet: 960 }
+    let read = 0u64.wrapping_sub(256)
+    let span = audio_pull(mut state, read, 768, 512)
+    assert span.start == 7936 && span.first == 256 && span.count == 512
+    assert audio_pull(mut state, 256, 768, 0).count == 0 && state.playing == 1
+    assert audio_pull(mut state, 256, 768, 4294967295).count == 512
+    assert state.underruns == 1
+    assert audio_pull(mut state, 0, 8192, 8192).count == 8192
+}

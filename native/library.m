@@ -260,16 +260,18 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
     BOOL edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
     int hardware = bm_hardware_formats();
-    [_codec itemAtIndex:1].enabled = (hardware & VIDEO_FORMAT_H264) && !_hdr.state;
-    [_codec itemAtIndex:2].enabled = (hardware & VIDEO_FORMAT_MASK_H265) != 0;
-    [_codec itemAtIndex:3].enabled = (hardware & VIDEO_FORMAT_MASK_AV1) != 0;
-    _hdr.enabled = _hdr.state || (edr && _codec.indexOfSelectedItem != 1 && (hardware & VIDEO_FORMAT_MASK_10BIT));
+    int codec = (int)_codec.indexOfSelectedItem;
+    for (int index = 1; index < _codec.numberOfItems; ++index) {
+        int requested = bm_profile(1080, 60, index, (int)_hdr.state, 0).formats;
+        [_codec itemAtIndex:index].enabled = bm_local_formats(requested, hardware, edr) > 0;
+    }
+    int hdrFormats = bm_profile(1080, 60, codec, 1, 0).formats;
+    _hdr.enabled = _hdr.state || bm_local_formats(hdrFormats, hardware, edr) > 0;
     _hdr.toolTip = @"Requires an HDR display and a 10-bit HEVC or AV1 host";
     _displayInfo.stringValue = [NSString stringWithFormat:@"This display   ·   Up to %ld Hz   ·   %@",
         (long)screen.maximumFramesPerSecond, edr ? @"HDR" : @"SDR"];
     int height = (int)_resolution.selectedTag;
     int fps = _rate.indexOfSelectedItem ? 120 : 60;
-    int codec = (int)_codec.indexOfSelectedItem;
     int mbps = (int)_bitrate.selectedTag;
     BMVideoProfile suggested = bm_profile(height, fps, codec, (int)_hdr.state, 0);
     [_bitrate itemAtIndex:0].title = [NSString stringWithFormat:@"Auto · %d Mbps", suggested.kbps / 1000];
@@ -420,17 +422,29 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     }
 }
 
-- (void)selectHost:(BMHostButton *)sender {
+- (void)handleHost:(BMEndpoint *)host event:(bloodmoon_HostEvent)event {
     if (_request || _player) return;
-    if (sender.endpoint.paired) {
-        _selected = sender.endpoint;
-        [self loadApps];
-    } else {
-        BMEndpoint *target = sender.endpoint;
-        [self addComputer:nil];
-        _address.stringValue = target.address;
-        [_address selectText:nil];
+    switch (bm_host_task(event, host.paired)) {
+        case bloodmoon_HostTask_Fill:
+            [self addComputer:nil];
+            _address.stringValue = host.address;
+            [_address selectText:nil];
+            break;
+        case bloodmoon_HostTask_Pair:
+            _selected = host;
+            [self pair];
+            break;
+        case bloodmoon_HostTask_Library:
+            _selected = host;
+            [self loadApps];
+            break;
+        default:
+            [self reloadSidebar];
     }
+}
+
+- (void)selectHost:(BMHostButton *)sender {
+    [self handleHost:sender.endpoint event:bloodmoon_HostEvent_Select];
 }
 
 - (void)editAddress:(id)sender {
@@ -452,8 +466,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
         [_address selectText:nil];
         return;
     }
-    if (_selected.paired) [self loadApps];
-    else [self pair];
+    [self handleHost:_selected event:bloodmoon_HostEvent_Confirm];
 }
 
 - (void)progress:(NSString *)title pin:(NSString *)pin {
@@ -507,9 +520,8 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)retry:(id)sender {
     (void)sender;
-    if (_request || _player || !_selected) return;
-    if (_selected.paired) [self loadApps];
-    else [self pair];
+    if (!_selected) return;
+    [self handleHost:_selected event:bloodmoon_HostEvent_Confirm];
 }
 
 - (void)pair {
@@ -532,9 +544,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)refresh:(id)sender {
     (void)sender;
-    if (_request || _player) return;
-    if (_selected.paired) [self loadApps];
-    else [self reloadSidebar];
+    [self handleHost:_selected event:bloodmoon_HostEvent_Refresh];
 }
 
 - (void)loadApps {
