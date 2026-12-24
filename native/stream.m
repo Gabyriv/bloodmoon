@@ -1,6 +1,8 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import "audio.h"
 #import "callback.h"
+#import "controls.h"
 #import "host.h"
 #import "video.h"
 
@@ -10,11 +12,12 @@
 @property NSWindow *window;
 @property AVSampleBufferDisplayLayer *layer;
 @property NSProgressIndicator *spinner;
+@property BMInput *input;
 @property NSTimer *timer;
 @property dispatch_queue_t worker;
-@property BOOL stopping, connected;
+@property BOOL stopping, connected, mute, viewOnly;
 @property int result, seconds;
-@property double lastProgress, lastReport, firstFrame;
+@property double lastProgress, lastReport, firstFrame, fps;
 @property uint64_t lastDecoded, reportedFrames;
 - (void)finish:(int)result;
 @end
@@ -45,7 +48,7 @@ static int receive_frame(PDECODE_UNIT unit) {
     return bm_submit_decode_unit(unit);
 }
 
-static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config) {
+static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute) {
     delivered = skipped = 0;
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
@@ -55,8 +58,9 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     LiInitializeVideoCallbacks(&video);
     video.submitDecodeUnit = receive_frame;
     video.cleanup = bm_video_reset;
-    // Without DIRECT_SUBMIT Moonlight gives us a dedicated decoder thread.
-    return LiStartConnection(server, config, &events, &video, NULL, NULL, 0, NULL, 0);
+    AUDIO_RENDERER_CALLBACKS audio = bm_audio_callbacks();
+    // Without DIRECT_SUBMIT Moonlight gives each decoder its own thread.
+    return LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, NULL, 0, NULL, 0);
 }
 
 @implementation BMPlayer {
@@ -93,6 +97,53 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [NSApp activate];
 }
 
+- (void)updateTitle {
+    if (!_firstFrame || _stopping) return;
+    NSString *controls = _viewOnly ? @"View only" : @"Click video to take control";
+    if (_input.controlling) controls = _input.relative ? @"Relative mouse  ·  ⌘I to release" :
+                                                       @"⌘I to release  ·  ⌘G for relative mouse";
+    NSString *rate = _fps ? [NSString stringWithFormat:@"  ·  %.0f fps", _fps] : @"";
+    _window.title = [NSString stringWithFormat:@"Bloodmoon — 1080p%@  ·  %@", rate, controls];
+}
+
+- (void)releaseControl:(id)sender {
+    (void)sender;
+    [_input releaseControl];
+    [self updateTitle];
+}
+
+- (void)toggleRelative:(id)sender {
+    (void)sender;
+    [_input toggleRelative];
+    [self updateTitle];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleRelative:)) {
+        item.state = _input.relative ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    return _input.controlling;
+}
+
+- (void)windowDidResignKey:(NSNotification *)note { [self releaseControl:note]; }
+- (void)applicationDidResignActive:(NSNotification *)note { [self releaseControl:note]; }
+- (void)windowWillMiniaturize:(NSNotification *)note { [self releaseControl:note]; }
+
+- (NSEvent *)routeEvent:(NSEvent *)event {
+    if (_stopping) return event;
+    BOOL wasControlling = _input.controlling;
+    if ([_input handleEvent:event]) {
+        if (wasControlling != _input.controlling) [self updateTitle];
+        return nil;
+    }
+    if (!_input.controlling && event.type == NSEventTypeKeyDown && event.keyCode == 53 &&
+        !event.isARepeat && event.window == _window) {
+        [self finish:0];
+        return nil;
+    }
+    return event;
+}
+
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     double now = CACurrentMediaTime();
@@ -105,10 +156,13 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (!_firstFrame && frames && _layer.readyForDisplay) {
         [_spinner stopAnimation:nil];
         [_spinner removeFromSuperview];
-        _window.title = @"Bloodmoon — 1080p";
         _firstFrame = _lastReport = now;
         _reportedFrames = frames;
-        fprintf(stderr, "Playing 1920x1080 H.264. Close the window or press Escape to disconnect.\n");
+        if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window];
+        [self updateTitle];
+        fprintf(stderr, "Playing 1920x1080 H.264. Close the window or press Command-W to disconnect.\n");
+        if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
+                                    "Command-G toggles relative mouse mode.\n");
     }
     if (!_firstFrame && _window.miniaturized) _lastReport = now;
     if (now - _lastProgress > 12 || (!_firstFrame && now - _lastReport > 12)) {
@@ -117,8 +171,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         return;
     }
     if (_firstFrame && now - _lastReport >= 1) {
-        double fps = (frames - _reportedFrames) / (now - _lastReport);
-        _window.title = [NSString stringWithFormat:@"Bloodmoon — 1080p  ·  %.0f fps", fps];
+        _fps = (frames - _reportedFrames) / (now - _lastReport);
+        [self updateTitle];
         _reportedFrames = frames;
         _lastReport = now;
     }
@@ -128,6 +182,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)finish:(int)result {
     if (_stopping) return;
     _stopping = YES;
+    [_input releaseControl];
     _result = result;
     [_timer invalidate];
     _window.title = @"Bloodmoon — Disconnecting…";
@@ -150,7 +205,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)start:(SERVER_INFORMATION *)server config:(STREAM_CONFIGURATION *)config {
     _worker = dispatch_queue_create("bloodmoon.session", DISPATCH_QUEUE_SERIAL);
     dispatch_async(_worker, ^{
-        int status = start_session(server, config);
+        int status = start_session(server, config, self.mute);
         self->_didStart = status == 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.stopping) return;
@@ -180,7 +235,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 @end
 
-int bm_stream(const char *host, int port, const char *app, int seconds, int resume_only) {
+int bm_stream(const char *host, int port, const char *app, int seconds, int resume_only,
+              int mute, int view_only) {
     @autoreleasepool {
         STREAM_CONFIGURATION config;
         LiInitializeStreamConfiguration(&config);
@@ -197,24 +253,35 @@ int bm_stream(const char *host, int port, const char *app, int seconds, int resu
         config.encryptionFlags = ENCFLG_ALL;
         SERVER_INFORMATION server;
         LiInitializeServerInformation(&server);
-        if (bm_launch(host, port, app, resume_only != 0, &config, &server)) return 1;
+        if (bm_launch(host, port, app, resume_only != 0, mute != 0, &config, &server)) return 1;
 
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         BMPlayer *player = [BMPlayer new];
         NSApp.delegate = player;
         player.seconds = seconds;
+        player.mute = mute != 0;
+        player.viewOnly = view_only != 0;
         NSMenu *menu = [NSMenu new];
         NSMenu *actions = [NSMenu new];
+        if (!view_only) {
+            [actions addItemWithTitle:@"Release Control" action:@selector(releaseControl:) keyEquivalent:@"i"].target = player;
+            [actions addItemWithTitle:@"Relative Mouse" action:@selector(toggleRelative:) keyEquivalent:@"g"].target = player;
+            [actions addItem:NSMenuItem.separatorItem];
+        }
         [actions addItemWithTitle:@"Disconnect" action:@selector(performClose:) keyEquivalent:@"w"];
         [actions addItemWithTitle:@"Quit Bloodmoon" action:@selector(terminate:) keyEquivalent:@"q"];
         [menu addItemWithTitle:@"Bloodmoon" action:nil keyEquivalent:@""].submenu = actions;
         NSApp.mainMenu = menu;
         [player openWindow];
-        id keys = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-            if (event.keyCode != 53) return event;
-            [player finish:0];
-            return nil;
+        NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged |
+            NSEventMaskMouseMoved | NSEventMaskScrollWheel |
+            NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown |
+            NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp |
+            NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
+        if (view_only) mask = NSEventMaskKeyDown;
+        id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
+            return [player routeEvent:event];
         }];
         dispatch_source_t interrupt = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
                                                             dispatch_get_main_queue());
@@ -225,7 +292,7 @@ int bm_stream(const char *host, int port, const char *app, int seconds, int resu
         [NSApp run];
         dispatch_source_cancel(interrupt);
         signal(SIGINT, previous);
-        [NSEvent removeMonitor:keys];
+        [NSEvent removeMonitor:monitor];
         NSApp.delegate = nil;
         bm_host_cleanup();
         fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "

@@ -1,0 +1,13 @@
+#pragma once
+
+#import <AppKit/AppKit.h>
+
+// Main thread only. Construct once the first picture is ready and release
+// control before stopping Moonlight or whenever the window loses focus.
+@interface BMInput : NSObject
+@property (readonly) BOOL controlling, relative;
+- (instancetype)initWithWindow:(NSWindow *)window;
+- (BOOL)handleEvent:(NSEvent *)event;
+- (void)releaseControl;
+- (void)toggleRelative;
+@end

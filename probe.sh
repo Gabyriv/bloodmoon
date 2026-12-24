@@ -20,6 +20,11 @@ blood=${BLOOD:-blood}
 cmake=${CMAKE:-cmake}
 openssl=${OPENSSL_ROOT_DIR:-$(brew --prefix openssl@3)}
 curl=${CURL_ROOT_DIR:-$(brew --prefix curl)}
+opus=${OPUS_ROOT_DIR:-$(brew --prefix opus)}
+if [[ ! -r $opus/lib/libopus.dylib || ! -r $opus/include/opus/opus_multistream.h ]]; then
+    echo "Missing libopus. Install opus or set OPUS_ROOT_DIR." >&2
+    exit 1
+fi
 for library in "$curl/lib/libcurl.dylib" "$openssl/lib/libssl.dylib" "$openssl/lib/libcrypto.dylib"; do
     if [[ ! -r $library ]]; then
         echo "Missing $library. Install curl and openssl@3 or set CURL_ROOT_DIR and OPENSSL_ROOT_DIR." >&2
@@ -33,14 +38,18 @@ done
 "$cmake" --build .build/moonlight-build --parallel
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
-# Give the three dylibs distinct names so Blood links the selected builds.
+# Give the dylibs distinct names so Blood links the selected builds.
+ln -sfn "$opus/lib/libopus.dylib" .build/libbm-opus.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include")
-xcrun clang "${flags[@]}" -c native/callback.c -o .build/callback.o
-objects=(.build/callback.o)
-for unit in media host stream video; do
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -Inative)
+objects=()
+for unit in callback audio output; do
+    xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
+    objects+=(".build/$unit.o")
+done
+for unit in media host stream video controllers controls; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -49,5 +58,17 @@ xcrun libtool -static -o .build/libbridge.a "${objects[@]}"
 "$blood" check
 "$blood" lint
 "$blood" test
+xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" -o .build/audio-test
+if ! .build/audio-test 2>.build/audio-test.log; then
+    cat .build/audio-test.log >&2
+    exit 1
+fi
+# Exercise the actual Blood exports and native bridge with local Moonlight
+# send functions. The test window stays off screen.
+"$blood" build --release --emit cdylib -o .build/input-test.dylib
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .build/controllers.o \
+    .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
+    -framework GameController -o .build/input-test
+.build/input-test
 "$blood" build --release -o .build/bloodmoon
 exec .build/bloodmoon probe

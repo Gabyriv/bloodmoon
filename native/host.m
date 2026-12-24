@@ -314,7 +314,7 @@ void bm_host_cleanup(void) {
     LiInitializeServerInformation(&active);
 }
 
-int bm_launch(const char *host, int port, const char *app, bool resume_only,
+int bm_launch(const char *host, int port, const char *app, bool resume_only, bool host_audio,
               PSTREAM_CONFIGURATION config, PSERVER_INFORMATION server) {
     @autoreleasepool {
         if (!config || !server || active.address) return fail("Invalid or already active stream.");
@@ -348,8 +348,8 @@ int bm_launch(const char *host, int port, const char *app, bool resume_only,
         }
         NSString *args = [NSString stringWithFormat:
             @"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%d"
-             "&localAudioPlayMode=1&surroundAudioInfo=%d&remoteControllersBitmap=0&gcmap=0&gcpersist=0%s",
-            appID, config->width, config->height, config->fps, key, (int32_t)keyID,
+             "&localAudioPlayMode=%d&surroundAudioInfo=%d&remoteControllersBitmap=0&gcmap=0&gcpersist=0%s",
+            appID, config->width, config->height, config->fps, key, (int32_t)keyID, host_audio,
             SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(config->audioConfiguration),
             LiGetLaunchUrlQueryParameters()];
         NSXMLElement *reply = [client get:resume ? @"/resume" : @"/launch" arguments:args];

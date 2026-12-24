@@ -1,0 +1,87 @@
+namespace bloodmoon
+
+// Index by macOS hardware key code, independent of the current keyboard layout.
+// Low byte is the US Win32 virtual key. Bit 8 denotes an extended scan code.
+// Leave left Command, Fn, media keys and unsupported positions to macOS.
+@export("bm_virtual_key")
+pub fn virtual_key(code: u16) -> u16 {
+    let keys: [u16; 128] = [
+        // A S D F H G Z X C V ISO B Q W E R
+        0x41, 0x53, 0x44, 0x46, 0x48, 0x47, 0x5a, 0x58, 0x43, 0x56, 0xe2, 0x42, 0x51, 0x57, 0x45, 0x52,
+        // Y T 1 2 3 4 6 5 = 9 7 - 8 0 ] O
+        0x59, 0x54, 0x31, 0x32, 0x33, 0x34, 0x36, 0x35, 0xbb, 0x39, 0x37, 0xbd, 0x38, 0x30, 0xdd, 0x4f,
+        // U [ I P Return L J ' K ; \ , / N M .
+        0x55, 0xdb, 0x49, 0x50, 0x0d, 0x4c, 0x4a, 0xde, 0x4b, 0xba, 0xdc, 0xbc, 0xbf, 0x4e, 0x4d, 0xbe,
+        // Tab Space Grave Backspace - Esc RCmd - LShift Caps LOpt LCtrl RShift ROpt RCtrl -
+        0x09, 0x20, 0xc0, 0x08, 0, 0x1b, 0x15c, 0, 0xa0, 0x14, 0xa4, 0xa2, 0xa1, 0x1a5, 0x1a3, 0,
+        // F17 Decimal - Multiply - Plus - NumLock - - - Divide Enter - Minus F18
+        0x80, 0x6e, 0, 0x6a, 0, 0x6b, 0, 0x90, 0, 0, 0, 0x16f, 0x10d, 0, 0x6d, 0x81,
+        // F19 - Num0..7 F20 Num8 Num9 - - -
+        0x82, 0, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x83, 0x68, 0x69, 0, 0, 0,
+        // F5 F6 F7 F3 F8 F9 - F11 - F13 F16 F14 - F10 Menu F12
+        0x74, 0x75, 0x76, 0x72, 0x77, 0x78, 0, 0x7a, 0, 0x7c, 0x7f, 0x7d, 0, 0x79, 0x15d, 0x7b,
+        // - F15 Insert Home PageUp Delete F4 End F2 PageDown F1 Left Right Down Up -
+        0, 0x7e, 0x12d, 0x124, 0x121, 0x12e, 0x73, 0x123, 0x71, 0x122, 0x70, 0x125, 0x127, 0x128, 0x126, 0,
+    ]
+    if code >= 128 { return 0 }
+    keys[code.to_u64()]
+}
+
+@repr(C) @derive(Copy)
+pub struct HostPoint {
+    x: i16
+    y: i16
+}
+
+// AppKit points originate at bottom left. The host starts at the top left.
+// Ignore letterbox bars except when finishing a drag beyond the picture.
+@export("bm_host_point")
+pub fn host_point(x: f64, y: f64, width: f64, height: f64, dragging: i32) -> HostPoint {
+    let outside = HostPoint { x: -1, y: -1 }
+    if width <= 0.0 || height <= 0.0 { return outside }
+    let sx = width / 1920.0
+    let sy = height / 1080.0
+    let scale = if sx < sy { sx } else { sy }
+    let u = (x - width / 2.0) / scale + 960.0
+    let v = (height / 2.0 - y) / scale + 540.0
+    if dragging == 0 && (u < 0.0 || u >= 1920.0 || v < 0.0 || v > 1080.0) { return outside }
+    HostPoint { x: std.num.clamp(u.to_i16(), 0, 1919), y: std.num.clamp(v.to_i16(), 0, 1079) }
+}
+
+@export("bm_stick")
+pub fn stick(value: f32) -> i16 {
+    // Use the full signed range on both halves of the stick.
+    if value < 0.0 { (value * 32768.0 - 0.5).to_i16() } else { (value * 32767.0 + 0.5).to_i16() }
+}
+
+@export("bm_trigger")
+pub fn trigger(value: f32) -> u8 {
+    (value * 255.0 + 0.5).to_u8()
+}
+
+test "physical keys preserve handedness and distinguish keypad Enter" {
+    assert virtual_key(0) == 0x41 && virtual_key(13) == 0x57
+    assert virtual_key(36) == 0x0d && virtual_key(76) == 0x10d
+    assert virtual_key(59) == 0xa2 && virtual_key(62) == 0x1a3
+    assert virtual_key(123) == 0x125 && virtual_key(126) == 0x126
+    assert virtual_key(55) == 0 && virtual_key(128) == 0
+}
+
+test "pointer coordinates respect aspect fit, flip Y and clamp drags" {
+    let center = host_point(480.0, 270.0, 960.0, 540.0, 0)
+    assert center.x == 960 && center.y == 540
+    let top = host_point(0.0, 750.0, 960.0, 960.0, 0)
+    assert top.x == 0 && top.y == 0
+    assert host_point(0.0, 751.0, 960.0, 960.0, 0).x == -1
+    assert host_point(19.0, 270.0, 1000.0, 540.0, 0).x == -1
+    assert host_point(20.0, 270.0, 1000.0, 540.0, 0).x == 0
+    let drag = host_point(1000.0, -2.0, 960.0, 540.0, 1)
+    assert drag.x == 1919 && drag.y == 1079
+    assert host_point(0.0, 0.0, 0.0, 0.0, 1).x == -1
+}
+
+test "controller axes round and saturate" {
+    assert stick(-1.0) == -32768 && stick(1.0) == 32767 && stick(0.0) == 0
+    assert stick(-1.1) == -32768 && stick(1.1) == 32767
+    assert trigger(-0.1) == 0 && trigger(0.5) == 128 && trigger(1.1) == 255
+}

@@ -105,8 +105,11 @@ def run(state, server, plain):
         assert "XML status 503" in result.stderr and server.seen[-1][0] == path
         args = server.seen[-1][1]
         assert args["mode"] == ["1920x1080x60"] and args["appid"] == ["42"]
+        assert args["localAudioPlayMode"] == ["0"] and args["surroundAudioInfo"] == ["196610"]
         assert args["corever"] == ["1"] and len(bytes.fromhex(args["rikey"][0])) == 16
         assert args["rikey"][0] not in result.stderr + result.stdout
+    cli("resume", "Desktop", "--view-only", "--mute", "--seconds", "15")
+    assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     record["pin"] = base64.b64encode(bytes(32)).decode()
     profile.write_bytes(plistlib.dumps(record))
     assert "/applist failed" in cli("list").stderr
