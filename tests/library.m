@@ -1,8 +1,32 @@
 // Drive the real AppKit controls against tests/host.py's temporary loopback
 // server. All successful API responses stop before opening a player window.
 #import "library.h"
-#import "host.h"
+#import "state.h"
+#import "statistics.h"
+#import "stream.h"
 #include <assert.h>
+
+// Capture AppKit's termination reply and control when player teardown completes.
+@interface TestApplication : NSApplication
+@property NSUInteger replies;
+@end
+@implementation TestApplication
+- (void)replyToApplicationShouldTerminate:(BOOL)ready {
+    assert(ready && NSThread.isMainThread);
+    self.replies++;
+}
+@end
+
+@interface TestPlayer : BMPlayer
+@property BOOL disconnected;
+@end
+@implementation TestPlayer
+- (void)disconnect { self.disconnected = YES; }
+@end
+
+@interface BMLibrary (TestQuit)
+- (void)sessionEnded:(int)result;
+@end
 
 static NSView *root;
 
@@ -39,7 +63,7 @@ int main(int argc, const char **argv) {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
         NSString *mode = @(argv[1]), *address = @(argv[2]);
         assert([[BMEndpoint parse:address].name isEqual:@"127.0.0.1"]);
-        [NSApplication sharedApplication];
+        TestApplication *application = (TestApplication *)[TestApplication sharedApplication];
         [NSApp finishLaunching];
         __attribute__((objc_precise_lifetime)) BMLibrary *library = [BMLibrary new];
         root = library.window.contentView;
@@ -50,6 +74,12 @@ int main(int argc, const char **argv) {
         assert(find(root, @"address") == field);
 
         if ([mode isEqual:@"cancel"]) {
+            BMStatisticsView *overlay = [BMStatisticsView new];
+            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17 }];
+            assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
+            assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
+            [overlay update:(BMStatistics){ .hostAudio = YES }];
+            assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
             assert(!BMEndpoint.saved.count);
             field.stringValue = address;
             click(@"Connect");
@@ -62,6 +92,39 @@ int main(int argc, const char **argv) {
         }
 
         assert(BMEndpoint.saved.count == 1);
+        if ([mode isEqual:@"forget"]) {
+            // Exercise the sidebar even for a host that is offline.
+            [library.window setFrameOrigin:NSMakePoint(-4000, -4000)];
+            [library.window orderBack:nil];
+            BMEndpoint *host = [BMEndpoint parse:address];
+            NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:host.recordPath]
+                                                                         error:NULL];
+            assert(!BMStoreSettings(host, NSUUID.UUID.UUIDString, @{}));
+            NSButton *row = waitFor(address);
+            for (NSString *action in @[@"Cancel", @"Forget Host"]) {
+                [row.menu performActionForItemAtIndex:0];
+                NSWindow *sheet = library.window.attachedSheet;
+                NSButton *choice = find(sheet.contentView, action);
+                assert(choice);
+                [choice performClick:nil];
+                NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+                while (library.window.attachedSheet && end.timeIntervalSinceNow > 0)
+                    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+                assert(!library.window.attachedSheet);
+                if ([action isEqual:@"Cancel"]) assert(BMEndpoint.saved.count == 1);
+            }
+            waitFor(@"address");
+            assert(!BMEndpoint.saved.count && !find(root, address));
+            assert(!BMStoreSettings(host, record[@"credential"], @{}) && !host.paired);
+            return 0;
+        }
+        if ([mode isEqual:@"changed-pairing"]) {
+            BMHost *request = [BMHost new];
+            request.expectedCredential = NSUUID.UUID.UUIDString;
+            assert(![request library:[BMEndpoint parse:address]]);
+            assert(!request.retryable && [request.errorMessage containsString:@"pairing changed"]);
+            return 0;
+        }
         click(address);
         if ([mode isEqual:@"identity"]) {
             waitFor(@"Server identity changed. Verify the host before pairing again.");
@@ -71,17 +134,61 @@ int main(int argc, const char **argv) {
         NSTableView *apps = waitFor(@"apps");
         assert(apps.numberOfRows == 2);
         NSView *row = [apps viewAtColumn:0 row:0 makeIfNecessary:YES];
+        if ([mode hasPrefix:@"quit-"]) {
+            // Hold writes on the real host queue so the ordering is deterministic.
+            dispatch_queue_t worker = [library valueForKey:@"worker"];
+            dispatch_suspend(worker);
+            click(@"Audio on host");
+            click(@"Relative mouse");
+            TestPlayer *player = [TestPlayer new];
+            [library setValue:player forKey:@"player"];
+            assert([library applicationShouldTerminate:application] == NSTerminateLater);
+            assert(player.disconnected && !application.replies);
+            BOOL stopped = [mode isEqual:@"quit-stop-first"];
+            if (stopped) [library sessionEnded:0];
+            assert(!application.replies);
+            dispatch_resume(worker);
+            NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+            while ([[library valueForKey:@"saving"] unsignedIntegerValue] && end.timeIntervalSinceNow > 0)
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            assert(![[library valueForKey:@"saving"] unsignedIntegerValue]);
+            if (!stopped) {
+                assert(!application.replies);
+                [library sessionEnded:0];
+            }
+            assert(application.replies == 1);
+            return 0;
+        }
         if ([mode isEqual:@"busy"]) {
             NSButton *play = find(row, @"Play");
             assert(play && !play.enabled);
             return 0;
         }
         BOOL quality = [mode isEqual:@"quality"];
-        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || quality;
+        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || [mode isEqual:@"restored"] || quality;
         NSButton *start = find(row, idle ? @"Play" : @"Resume");
         assert(start.enabled);
-        click(@"Audio on host");
-        click(@"View only");
+        NSButton *audio = waitFor(@"Audio on host");
+        NSButton *input = waitFor(@"View only");
+        NSButton *relative = waitFor(@"Relative mouse");
+        if ([mode isEqual:@"restored"]) {
+            assert(audio.state && input.state && relative.state && !relative.enabled);
+            assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
+            click(@"Add Computer");
+            assert(!audio.state && !input.state && !relative.state && relative.enabled);
+            assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
+            click(address);
+            waitFor(@"apps");
+            assert(audio.state && input.state && relative.state && !relative.enabled);
+            return 0;
+        }
+        if ([mode isEqual:@"idle"]) assert(input.state && !relative.enabled);
+        if (!audio.state) click(@"Audio on host");
+        if (quality) {
+            if (input.state) click(@"View only");
+            click(@"Relative mouse");
+        }
+        if (!input.state) click(@"View only");
         if (quality) {
             NSButton *summary = waitFor(@"quality");
             assert([summary.title isEqual:@"1080p · 60 fps"]);
@@ -96,9 +203,26 @@ int main(int argc, const char **argv) {
             assert([summary.title isEqual:@"4K · 120 fps"]);
             assert([[(NSPopUpButton *)find(options, @"quality.Bitrate") titleOfSelectedItem] isEqual:@"Auto · 100 Mbps"]);
         }
-        [start performClick:nil];
+        if ([mode hasPrefix:@"wake"]) {
+            // Exercise the real session transitions without sleeping the Mac.
+            [start sendAction:start.action to:start.target];
+            NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+            [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+            waitFor(@"Waiting for wake…");
+            [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            waitFor(@"Reconnecting in 1 s…");
+            if ([mode isEqual:@"wake-cancel"]) {
+                click(@"Cancel");
+                waitFor(@"address");
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+                assert(find(root, @"address") && !find(root, @"Cancel"));
+                return 0;
+            }
+            if ([mode isEqual:@"wake-retry"]) waitFor(@"Reconnecting in 2 s…");
+        } else [start performClick:nil];
         waitFor(@"Connection failed");
-        if ([mode isEqual:@"stale"]) waitFor(@"No app is running. Refresh the app list to launch it.");
+        if ([mode isEqual:@"stale"] || [mode isEqual:@"wake-idle"]) waitFor(@"No app is running. Refresh the app list to launch it.");
         else if ([mode isEqual:@"replaced"]) waitFor(@"No matching Sunshine app. Check the app list.");
         else waitFor(@"Sunshine request failed (XML status 503).");
         click(@"Edit Address");

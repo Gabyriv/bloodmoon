@@ -38,9 +38,14 @@ for library in "$curl/lib/libcurl.dylib" "$openssl/lib/libssl.dylib" "$openssl/l
 done
 "$blood" --version
 "$cmake" -S "$core" -B .build/moonlight-build \
+    -DCMAKE_PROJECT_moonlight-common-c_INCLUDE="$PWD/native/wake.cmake" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DOPENSSL_ROOT_DIR="$openssl"
 "$cmake" --build .build/moonlight-build --parallel
+if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_wake_mouse >/dev/null; then
+    echo "Missing view-only guard for Moonlight’s initial mouse motion." >&2
+    exit 1
+fi
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
@@ -49,13 +54,13 @@ ln -sfn "$dav1d/lib/libdav1d.dylib" .build/libbm-dav1d.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=()
 for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
-for unit in media endpoint host stream video format controllers controls discovery artwork library; do
+for unit in media endpoint state host stream statistics video format controllers controls discovery artwork library; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -77,7 +82,7 @@ if ! .build/audio-test 2>.build/audio-test.log; then
     cat .build/audio-test.log >&2
     exit 1
 fi
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .build/controllers.o \
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,controllers,callback}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
 .build/input-test
@@ -89,11 +94,16 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format
     -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
     -framework CoreMedia -framework CoreVideo -o .build/format-test
 .build/format-test
+# Exercise migration rollback with simulated Keychain failures.
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .build/endpoint.o \
+    -DSecItemAdd=testItemAdd -DSecItemCopyMatching=testItemCopy -DSecItemDelete=testItemDelete \
+    .build/input-test.dylib .build/libbm-crypto.dylib -Wl,-rpath,@loader_path \
+    -framework Foundation -framework Security -o .build/state-test
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
     .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
-    -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
+    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
     -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
     -framework CoreMedia -framework QuartzCore -o .build/library-test
 "$blood" build --release -o .build/bloodmoon

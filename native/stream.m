@@ -5,6 +5,8 @@
 #import "callback.h"
 #import "controls.h"
 #import "stream.h"
+#import "statistics.h"
+#include <stdatomic.h>
 #import "video.h"
 
 // Moonlight owns a single global connection. Serialize start/stop off the
@@ -16,9 +18,12 @@
 @property CADisplayLink *displayLink;
 @property NSProgressIndicator *spinner;
 @property BMInput *input;
+@property BMStatisticsView *statistics;
 @property NSTimer *timer;
 @property dispatch_queue_t worker;
-@property BOOL stopping, connected;
+@property BOOL connected;
+@property (readwrite) BOOL stopping, retryable;
+@property (readwrite) NSString *failureMessage;
 @property int result;
 @property NSMenu *libraryMenu;
 @property id monitor;
@@ -28,7 +33,9 @@
 - (void)finish:(int)result;
 @end
 
-static __weak BMPlayer *currentPlayer; // Main thread only.
+// Only the main thread changes the active player. Retain the target before
+// dispatching a callback so a queued event cannot stop a subsequent session.
+static __weak BMPlayer *currentPlayer;
 
 int bm_hardware_formats(void) {
     int formats = 0;
@@ -39,20 +46,55 @@ int bm_hardware_formats(void) {
 }
 
 static void terminated(int error) {
+    BMPlayer *player = currentPlayer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BMPlayer *player = currentPlayer;
+        if (!player || player != currentPlayer || player.stopping) return;
         if (error) fprintf(stderr, "Sunshine disconnected (%d).\n", error);
-        [player finish:error || !player.playback.first ? 1 : 0];
+        switch (error) {
+            case ML_ERROR_GRACEFUL_TERMINATION:
+                if (!player.playback.first) player.failureMessage = @"Sunshine closed the stream before video started.";
+                [player finish:player.playback.first ? 0 : 1];
+                return;
+            case ML_ERROR_PROTECTED_CONTENT:
+                player.failureMessage = @"Sunshine can’t capture protected content. Close the protected window and try again.";
+                break;
+            case ML_ERROR_FRAME_CONVERSION:
+                player.failureMessage = @"The host couldn’t convert the video. Check its resolution or turn off HDR.";
+                break;
+            case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+                player.failureMessage = @"Sunshine stopped early. Check display capture and encoder settings on the host.";
+                break;
+            case ML_ERROR_NO_VIDEO_TRAFFIC:
+                player.failureMessage = @"No video arrived. Check the connection and the host’s firewall.";
+                player.retryable = YES;
+                break;
+            case ML_ERROR_NO_VIDEO_FRAME:
+                player.failureMessage = @"Incomplete video frames. Try a lower bitrate or a more stable network.";
+                player.retryable = YES;
+                break;
+            default:
+                player.failureMessage = @"The stream was interrupted. Check the network and Sunshine on the host.";
+                player.retryable = YES;
+        }
+        [player finish:1];
     });
 }
 
 static void stage_failed(int stage, int error) {
-    fprintf(stderr, "Moonlight failed during %s (%d).\n", LiGetStageName(stage), error);
+    const char *name = LiGetStageName(stage);
+    fprintf(stderr, "Moonlight failed during %s (%d).\n", name, error);
+    BMPlayer *player = currentPlayer;
+    NSString *message = [NSString stringWithFormat:@"Couldn’t complete %@ (%d). Check Sunshine and the network.",
+                                                    @(name), error];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (player == currentPlayer && !player.stopping) player.failureMessage = message;
+    });
 }
 
-// Only Moonlight's serial decoder thread writes these counters. Read them
-// after LiStopConnection joins it. Gaps can include recovery and queue drops.
-static uint64_t delivered, skipped;
+// The decoder writes these serially. Live statistics read only the
+// published gap count. Gaps can include recovery and decoder queue drops.
+static uint64_t delivered;
+static _Atomic uint64_t skipped;
 static uint32_t previousFrame;
 
 static int receive_frame(PDECODE_UNIT unit) {
@@ -63,7 +105,7 @@ static int receive_frame(PDECODE_UNIT unit) {
     return bm_submit_decode_unit(unit);
 }
 
-static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute) {
+static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute, BOOL wake) {
     delivered = skipped = 0;
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
@@ -76,10 +118,15 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     video.cleanup = bm_video_reset;
     AUDIO_RENDERER_CALLBACKS audio = bm_audio_callbacks();
     // Without DIRECT_SUBMIT Moonlight gives each decoder its own thread.
-    return LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
+    bm_allow_wake(wake);
+    int result = LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
+    bm_allow_wake(false);
+    return result;
 }
 
 @implementation BMPlayer {
+    BOOL _recovering;
+    uint32_t _lastRTT;
     BOOL _didStart; // Accessed only on the session queue.
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
@@ -157,7 +204,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     NSString *codec = (format & VIDEO_FORMAT_MASK_AV1) ? @"AV1" :
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
-    return [NSString stringWithFormat:@"%dx%d %@%@", _config.width, _config.height, codec, range];
+    CMVideoDimensions size = bm_video_dimensions();
+    return [NSString stringWithFormat:@"%dx%d %@%@", size.width, size.height, codec, range];
 }
 
 - (void)updateTitle {
@@ -169,6 +217,36 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _window.title = [NSString stringWithFormat:@"Bloodmoon — %@%@  ·  %@", self.videoDescription, rate, controls];
 }
 
+- (void)updateStatistics {
+    if (!_showStatistics || !_connected || _stopping || !_playback.first) return;
+    if (!_statistics) {
+        NSView *view = _window.contentView;
+        _statistics = [BMStatisticsView new];
+        [_statistics setFrameOrigin:NSMakePoint(14, NSHeight(view.bounds) - NSHeight(_statistics.frame) - 14)];
+        [view addSubview:_statistics];
+    }
+    // Moonlight permits this call only between successful start and stop.
+    uint32_t rtt = 0;
+    if (!LiGetEstimatedRttInfo(&rtt, NULL)) rtt = 0;
+    if (rtt) _lastRTT = rtt;
+    [_statistics update:(BMStatistics){
+        .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
+        .decodeMs = bm_video_decode_ms(),
+        .waitMs = bm_video_average_wait_ms(), .rttMs = rtt, .gaps = atomic_load(&skipped),
+        .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns()
+    }];
+}
+
+- (void)toggleStatistics:(id)sender {
+    (void)sender;
+    _showStatistics = !_showStatistics;
+    if (_showStatistics) [self updateStatistics];
+    else {
+        [_statistics removeFromSuperview];
+        _statistics = nil;
+    }
+}
+
 - (void)releaseControl:(id)sender {
     (void)sender;
     [_input releaseControl];
@@ -177,11 +255,18 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)toggleRelative:(id)sender {
     (void)sender;
+    if (!_input.controlling) return;
     [_input toggleRelative];
+    _relativeMouse = _input.relative;
+    if (_relativeChanged) _relativeChanged(_relativeMouse);
     [self updateTitle];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleStatistics:)) {
+        item.state = _showStatistics ? NSControlStateValueOn : NSControlStateValueOff;
+        return !_stopping;
+    }
     if (item.action == @selector(toggleRelative:)) {
         item.state = _input.relative ? NSControlStateValueOn : NSControlStateValueOff;
     }
@@ -196,7 +281,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (_stopping) return event;
     BOOL wasControlling = _input.controlling;
     if ([_input handleEvent:event]) {
-        if (wasControlling != _input.controlling) [self updateTitle];
+        if (wasControlling != _input.controlling) {
+            if (_input.controlling && _relativeMouse) [_input toggleRelative];
+            [self updateTitle];
+        }
         return nil;
     }
     if (!_input.controlling && event.type == NSEventTypeKeyDown && event.keyCode == 53 &&
@@ -219,13 +307,17 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [_spinner removeFromSuperview];
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
-        fprintf(stderr, "Playing %s. Requested %d fps at %d Mbps. Command-W disconnects.\n",
-                self.videoDescription.UTF8String, _config.fps, _config.bitrate / 1000);
+        [self updateStatistics];
+        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %d Mbps. Command-W disconnects.\n",
+                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     } else if (event == bloodmoon_PlaybackEvent_Rate) {
         [self updateTitle];
+        [self updateStatistics];
     } else if (event == bloodmoon_PlaybackEvent_Timeout) {
+        _failureMessage = @"No playable video for 12 seconds. Check the network or lower the bitrate.";
+        _retryable = YES;
         fprintf(stderr, "No playable video for 12 seconds.\n");
         [self finish:1];
     } else if (event == bloodmoon_PlaybackEvent_Done) {
@@ -236,6 +328,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)finish:(int)result {
     if (_stopping) return;
     _stopping = YES;
+    _playedSeconds = _playback.first ? CACurrentMediaTime() - _playback.first : 0;
     [_input releaseControl];
     _result = result;
     [_timer invalidate];
@@ -257,8 +350,13 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
             fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "
                             "Decoded %llu, submitted %llu to the renderer (%.1f fps). "
                             "Skipped %llu after decode. Mean display wait %.2f ms.\n",
-                    delivered, skipped, bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
+                    delivered, atomic_load(&skipped), bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
                     bm_video_decoded() - bm_video_frames(), bm_video_average_wait_ms());
+            if (self.showStatistics && bm_video_frames()) {
+                fprintf(stderr, "Mean decode %.2f ms. Renderer drops %llu. ", bm_video_decode_ms(), bm_video_dropped());
+                if (self->_lastRTT) fprintf(stderr, "Last network RTT %u ms.\n", self->_lastRTT);
+                else fprintf(stderr, "Network RTT unavailable.\n");
+            }
             fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
             self.completion(self.result);
             self.completion = nil;
@@ -269,11 +367,13 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)start:(SERVER_INFORMATION *)server config:(STREAM_CONFIGURATION *)config {
     _worker = dispatch_queue_create("bloodmoon.session", DISPATCH_QUEUE_SERIAL);
     dispatch_async(_worker, ^{
-        int status = start_session(server, config, self.mute);
+        int status = start_session(server, config, self.mute, !self.viewOnly && !self->_recovering);
         self->_didStart = status == 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.stopping) return;
             if (status) {
+                self.retryable = YES;
+                if (!self.failureMessage) self.failureMessage = @"Couldn’t start the stream. Check Sunshine and the network.";
                 fprintf(stderr, "Could not start Moonlight (%d).\n", status);
                 [self finish:1];
                 return;
@@ -290,6 +390,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    _closedByUser = YES;
+    _retryable = NO;
     [self finish:0];
 }
 
@@ -329,6 +431,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection
           appID:(int)appID resumeOnly:(BOOL)resumeOnly {
+    _recovering = request.recovering;
     LiInitializeServerInformation(&_server);
     return [request launch:endpoint selection:selection appID:appID resumeOnly:resumeOnly
                 hostAudio:_mute config:&_config server:&_server] == 0;
@@ -345,6 +448,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [actions addItemWithTitle:@"Relative Mouse" action:@selector(toggleRelative:) keyEquivalent:@"g"].target = self;
         [actions addItem:NSMenuItem.separatorItem];
     }
+    [actions addItemWithTitle:@"Stream Statistics" action:@selector(toggleStatistics:) keyEquivalent:@"s"].target = self;
     [actions addItemWithTitle:@"Disconnect" action:@selector(performClose:) keyEquivalent:@"w"];
     [actions addItemWithTitle:@"Quit Bloodmoon" action:@selector(terminate:) keyEquivalent:@"q"];
     [menu addItemWithTitle:@"Bloodmoon" action:nil keyEquivalent:@""].submenu = actions;
@@ -364,7 +468,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 @end
 
 int bm_stream(const char *host, int port, const char *app, int seconds, int resume_only,
-              int mute, int view_only, const BMVideoProfile *profile) {
+              int mute, int view_only, int statistics, const BMVideoProfile *profile) {
     @autoreleasepool {
         BMPlayer *player = [BMPlayer new];
         NSString *error = [player configureVideo:*profile screen:NSScreen.mainScreen];
@@ -375,6 +479,7 @@ int bm_stream(const char *host, int port, const char *app, int seconds, int resu
         player.seconds = seconds;
         player.mute = mute != 0;
         player.viewOnly = view_only != 0;
+        player.showStatistics = statistics != 0;
         if (![player prepare:[BMHost new] endpoint:BMCLIEndpoint(host, port)
                    selection:app && *app ? @(app) : @"Desktop" appID:0 resumeOnly:resume_only != 0]) return 1;
         [NSApplication sharedApplication];

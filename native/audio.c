@@ -21,11 +21,18 @@ static struct {
     AudioPull pull;
 } audio;
 
+// The playout state belongs to Core Audio. Publish only a scalar counter.
+static _Atomic int64_t underruns = -1;
+int64_t bm_audio_underruns(void) {
+    return atomic_load_explicit(&underruns, memory_order_relaxed);
+}
+
 static int initialize(int config, const POPUS_MULTISTREAM_CONFIGURATION opus,
                       void *context, int flags) {
     (void)context;
     (void)flags;
     audio = (typeof(audio)){0};
+    atomic_store(&underruns, -1);
     if (config != AUDIO_CONFIGURATION_STEREO || !opus || opus->channelCount != 2 ||
         opus->sampleRate != 48000 || opus->samplesPerFrame <= 0 || opus->samplesPerFrame > MAX_PACKET) {
         fprintf(stderr, "Unsupported audio format. Continuing without sound.\n");
@@ -36,7 +43,9 @@ static int initialize(int config, const POPUS_MULTISTREAM_CONFIGURATION opus,
     audio.decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount,
         opus->streams, opus->coupledStreams, opus->mapping, &error);
     audio.pull = (AudioPull)bm_audio_callback(&audio.playout, CAPACITY, MAX_PACKET);
+    atomic_store(&underruns, 0);
     if (!audio.decoder || !audio.pull || !bm_output_start()) {
+        atomic_store(&underruns, -1);
         if (audio.decoder) opus_multistream_decoder_destroy(audio.decoder);
         audio.decoder = NULL;
         fprintf(stderr, "Local audio unavailable. Use --mute to leave sound on the host.\n");
@@ -80,6 +89,7 @@ void bm_audio_render(float *samples, uint32_t frames) {
         atomic_store_explicit(&audio.readAt, read + span.skipped + span.count, memory_order_release);
     }
     if (span.count < frames) {
+        atomic_store_explicit(&underruns, (int64_t)audio.playout.underruns, memory_order_relaxed);
         memset(samples + 2 * span.count, 0, (size_t)(frames - span.count) * 2 * sizeof(float));
     }
 }

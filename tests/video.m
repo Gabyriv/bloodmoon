@@ -134,16 +134,18 @@ static void checkPacing(void) {
     assert(!bm_video_queue_image(first, false));
     sink.needsFlush = YES;
     for (int i = 0; i < 12; i++) bm_video_present(0);
-    assert(!sink.count && !bm_video_frames() && sink.flushes == 1);
+    assert(!sink.count && !bm_video_frames() && sink.flushes == 1 && bm_video_dropped() == 0);
     sink.ready = YES;
     assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
     assert(bm_video_present(CACurrentMediaTime() - 0.01) == 0);
     assert(bm_video_present(0) == 0);
     assert(sink.count == 1 && sink.received == first && bm_video_frames() == 1);
+    assert(bm_video_dimensions().width == 128 && bm_video_dimensions().height == 128);
     sink.ready = NO;
     assert(!bm_video_queue_image(first, false));
     bm_video_present(0);
     assert(!bm_video_queue_image(second, true));
+    assert(bm_video_dropped() == 1);
     bm_video_present(0);
     sink.ready = YES;
     bm_video_present(0);
@@ -152,6 +154,11 @@ static void checkPacing(void) {
     bm_video_reset();
     bm_video_attach(nil);
     assert(!bm_video_take());
+    assert(bm_video_dropped() == 1); // Detachment is not a presentation drop.
+    bm_video_attach((id)sink);
+    assert(!bm_video_dropped() && !bm_video_decoded() && !bm_video_decode_ms());
+    assert(!bm_video_dimensions().width && !bm_video_dimensions().height);
+    bm_video_attach(nil);
     assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
     CFRelease(first);
     CFRelease(second);

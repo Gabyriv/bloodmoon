@@ -1,6 +1,7 @@
 """Exercise the CLI and AppKit library against private, authenticated loopback endpoints."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
 import os
@@ -31,12 +32,16 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(5)
             self.server.cancelled = not self.rfile.read(1)
             return
+        if (url.path == "/resume" and getattr(self.server, "library", None) == "wake-retry"
+                and sum(path == "/resume" for path, _ in self.server.seen) == 1):
+            self.close_connection = True  # Lose the first recovery response.
+            return
         if url.path == "/applist":
             xml = "<App><AppTitle>Desktop</AppTitle><ID>42</ID></App>"
             if getattr(self.server, "library", False):
                 # A numeric title must not collide with the GUI's selection by ID.
                 xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
-                if self.server.library == "stale":
+                if self.server.library in ("stale", "wake-idle"):
                     self.server.running = 0
                 if self.server.library == "replaced" and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
@@ -72,10 +77,15 @@ def serving(server):
 
 def run(state, server, plain):
     http_port = plain.server_port
-    def cli(command, *args, success=False):
+    # The ad hoc CLI and test GUI have different code identities. Give
+    # each its own real Keychain item so no cross-app approval is needed.
+    gui_state = state / "gui"
+    gui_state.mkdir(mode=0o700)
+
+    def cli(command, *args, success=False, port=http_port):
         server.seen, plain.seen = [], []
         result = subprocess.run(
-            [".build/bloodmoon", command, f"127.0.0.1:{http_port}", *args],
+            [".build/bloodmoon", command, f"127.0.0.1:{port}", *args],
             env={**os.environ, "BLOODMOON_STATE_DIR": str(state)},
             capture_output=True, text=True, timeout=15)
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
@@ -87,7 +97,7 @@ def run(state, server, plain):
         plain.wait_for_pin = mode == "cancel"
         result = subprocess.run(
             [".build/library-test", mode, f"127.0.0.1:{http_port}"],
-            env={**os.environ, "BLOODMOON_STATE_DIR": str(state)},
+            env={**os.environ, "BLOODMOON_STATE_DIR": str(gui_state)},
             capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, f"{mode}: {result.stderr}"
         assert "pairing PIN:" not in result.stderr
@@ -104,6 +114,7 @@ def run(state, server, plain):
     record = dict(id="1234567890ABCDEF", cert=cert.read_text(), key=key.read_text(),
                   pin=pin, httpsPort=str(server.server_port))
     profile = state / f"127.0.0.1-{http_port}.plist"
+    gui_profile = gui_state / profile.name
     cli("list")
     assert not server.seen and not plain.seen
     cli("pair")
@@ -111,18 +122,47 @@ def run(state, server, plain):
     certificate = bytes.fromhex(plain.seen[1][1]["clientcert"][0])
     assert b"4096 bit" in openssl("x509", "-text", "-noout", data=certificate)
     assert not profile.exists()  # The fixture declined pairing.
-    assert not gui("cancel") and plain.cancelled and not profile.exists()
+    assert not gui("cancel") and plain.cancelled and not gui_profile.exists()
     assert [path for path, _ in plain.seen] == ["/serverinfo", "/pair", "/unpair"]
     for invalid in ({"id": "1234567890ABCDEG"}, {"pin": "AA=="}, {"httpsPort": "65536"}):
         profile.write_bytes(plistlib.dumps(record | invalid))
         profile.chmod(0o600)
         assert "Invalid host pin, port or client ID" in cli("list").stderr
         assert not server.seen and not plain.seen
-    profile.write_bytes(plistlib.dumps(record, fmt=plistlib.FMT_BINARY))
+    missing_key = plistlib.dumps(record | {"key": "invalid"})
+    profile.write_bytes(missing_key)
+    assert "Invalid client certificate" in cli("list").stderr
+    assert profile.read_bytes() == missing_key and not server.seen
+    legacy = plistlib.dumps(record, fmt=plistlib.FMT_BINARY)
+    profile.write_bytes(legacy)
+    subprocess.run([".build/state-test", f"127.0.0.1:{http_port}"], check=True, timeout=10,
+                   env={**os.environ, "BLOODMOON_STATE_DIR": str(state)})
+    assert not profile.exists()
+    profile.write_bytes(legacy)
     profile.chmod(0o600)
     assert "Refusing to overwrite" in cli("pair").stderr
     assert not server.seen and not plain.seen
-    assert "42\tDesktop" in cli("list", success=True).stdout
+    # Two first opens must converge on one locator without corrupting it.
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: cli("list", success=True), range(2)))
+    assert all("42\tDesktop" in r.stdout for r in results)
+    locator = profile.read_bytes()
+    migrated = plistlib.loads(locator)
+    assert set(migrated) == {"version", "credential"} and migrated["version"] == 2
+    assert profile.stat().st_mode & 0o777 == 0o600
+    assert cli("forget").returncode == 2 and profile.read_bytes() == locator
+    # Even an exact copy cannot address a different endpoint's Keychain item.
+    wrong = state / f"127.0.0.1-{server.server_port}.plist"
+    wrong.write_bytes(locator)
+    wrong.chmod(0o600)
+    assert "missing from Keychain" in cli("list", port=server.server_port).stderr and not server.seen
+    wrong.unlink()
+    # A stale locator must fail before any network access.
+    profile.write_bytes(plistlib.dumps(migrated | {"credential": "00000000-0000-4000-8000-000000000000"}))
+    try:
+        assert "missing from Keychain" in cli("list").stderr and not server.seen
+    finally:
+        profile.write_bytes(locator)
     server.library = True
     assert "Ambiguous" in cli("stream", "42").stderr
     assert [path for path, _ in server.seen] == ["/applist"]
@@ -154,7 +194,7 @@ def run(state, server, plain):
         assert args["localAudioPlayMode"] == ["0"] and args["surroundAudioInfo"] == ["196610"]
         assert args["corever"] == ["1"] and len(bytes.fromhex(args["rikey"][0])) == 16
         assert args["rikey"][0] not in result.stderr + result.stdout
-    cli("resume", "Desktop", "--view-only", "--mute", "--seconds", "15")
+    cli("resume", "Desktop", "--view-only", "--mute", "--stats", "--seconds", "15")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     for flag in [("--codec", "hevc"), ("--codec", "av1"), ("--hdr",)]:
         result = cli("resume", *flag)
@@ -172,20 +212,50 @@ def run(state, server, plain):
     server.codecs = 1
     library = ["/serverinfo", "/applist"]
     validated = library + ["/applist", "/serverinfo"]
+    gui_profile.write_bytes(plistlib.dumps(record))
+    gui_profile.chmod(0o600)
     assert gui("busy", 11) == library
+    assert set(plistlib.loads(gui_profile.read_bytes())) == {"version", "credential"}
+    for order, value in [("quit-stop-first", 1), ("quit-save-first", 0)]:
+        assert gui(order) == library
+        options = plistlib.loads(gui_profile.read_bytes())["settings"]
+        assert options["relative"] == options["hostAudio"] == value
+    assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
+    assert gui("wake-cancel", 42) == library
+    assert gui("wake-idle", 42) == validated
+    assert gui("wake-retry", 42) == library + ["/applist", "/serverinfo", "/resume"] * 2
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
+    assert gui("restored") == library + library
+    saved = plistlib.loads(gui_profile.read_bytes())
+    assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0,
+                                 "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
+    # Malformed video settings must not disable view-only.
+    saved["settings"]["codec"] = ["invalid"]
+    gui_profile.write_bytes(plistlib.dumps(saved))
     for mode, running, path in [("idle", 0, "/launch"), ("active", 42, "/resume")]:
         assert gui(mode, running) == validated + [path]
         assert server.seen[-1][1]["appid"] == ["42"]
+        assert server.seen[-1][1]["mode"] == ["1920x1080x60"]
         assert server.seen[-1][1]["localAudioPlayMode"] == ["1"]
+    assert not gui("forget") and not gui_profile.exists() and not plain.seen
+    cli("forget", "--confirm", success=True)
+    assert not profile.exists() and not server.seen and not plain.seen
+    profile.write_bytes(locator)
+    profile.chmod(0o600)
+    assert "missing from Keychain" in cli("list").stderr and not server.seen
     record["pin"] = base64.b64encode(bytes(32)).decode()
     profile.write_bytes(plistlib.dumps(record))
     assert "/applist failed" in cli("list").stderr
     assert not server.seen and not plain.seen  # A bad pin must fail without HTTP fallback.
+    gui_profile.write_bytes(plistlib.dumps(record))
+    gui_profile.chmod(0o600)
     assert not gui("identity") and not plain.seen
+    assert not gui("forget") and not gui_profile.exists()
+    cli("forget", "--confirm", success=True)
+    assert not profile.exists()
 
 
 if __name__ == "__main__":
@@ -201,5 +271,14 @@ if __name__ == "__main__":
             server.https_port = plain.https_port = server.server_port
             server.running = plain.running = 0
             with serving(server), serving(plain):
-                run(state, server, plain)
-        print("PASS: CLI and AppKit pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")
+                try:
+                    run(state, server, plain)
+                finally:
+                    # A test failure must not strand the fixture credentials.
+                    host = f"127.0.0.1:{plain.server_port}"
+                    for folder, cmd in [(state, [".build/bloodmoon", "forget", host, "--confirm"]),
+                                        (state / "gui", [".build/library-test", "forget", host])]:
+                        if (folder / f"127.0.0.1-{plain.server_port}.plist").is_file():
+                            subprocess.run(cmd, env={**os.environ, "BLOODMOON_STATE_DIR": str(folder)},
+                                           capture_output=True, timeout=15, check=True)
+        print("PASS: CLI and AppKit Keychain migration, per-host settings, forgetting, wake recovery, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")

@@ -215,6 +215,18 @@ _Static_assert(sizeof(bloodmoon_VideoProfile) == 16, "bloodmoon_VideoProfile siz
 _Static_assert(_Alignof(bloodmoon_VideoProfile) == 4, "bloodmoon_VideoProfile alignment mismatch");
 #endif
 
+typedef struct bloodmoon_Reconnect {
+    int32_t attempt;
+    int32_t delay;
+} bloodmoon_Reconnect;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect size mismatch");
+static_assert(alignof(bloodmoon_Reconnect) == 4, "bloodmoon_Reconnect alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect size mismatch");
+_Static_assert(_Alignof(bloodmoon_Reconnect) == 4, "bloodmoon_Reconnect alignment mismatch");
+#endif
+
 typedef struct bloodmoon_RefreshRange {
     int32_t minimum;
     int32_t preferred;
@@ -306,6 +318,7 @@ extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double d
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
 extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_server_pin);
 extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t codec, int32_t hdr, int32_t mbps);
+extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, int32_t retryable, int32_t woke);
 extern int32_t bm_refresh_due(double now, double last_refresh);
 extern bloodmoon_RefreshRange bm_refresh_range(int32_t requested, int32_t peak);
 extern uint32_t bm_retry_delay_ns(double now, double deadline, double last);

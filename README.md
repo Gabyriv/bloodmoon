@@ -7,6 +7,13 @@ to 4K at 120 fps with H.264, HEVC or AV1, including HDR on compatible systems.
 
 ![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
+## Install
+
+For a standalone build, open the Bloodmoon disk image, drag **Bloodmoon**
+to **Applications** and launch it from there. The app includes its libraries
+and runs on Apple Silicon with macOS 15 or later. See the
+[packaging guide](docs/release.md) to build and verify a DMG locally.
+
 ## Build and verify
 
 Use macOS 15 or newer, the macOS SDK and Apple Clang. Put the arm64
@@ -24,7 +31,7 @@ open .build/Bloodmoon.app
 ```
 
 For an existing checkout, first run `git submodule update --init --recursive`.
-The script takes optional `BLOOD` and `CMAKE` executable paths and `CURL_ROOT_DIR`,
+The development script takes optional `BLOOD` and `CMAKE` executable paths and `CURL_ROOT_DIR`,
 `OPUS_ROOT_DIR`, `DAV1D_ROOT_DIR` and `OPENSSL_ROOT_DIR` installation prefixes. Build on the Mac where
 you plan to run the client. The build signs the app locally with an ad hoc
 signature. It still needs the installed curl, Opus, dav1d and OpenSSL libraries.
@@ -60,6 +67,17 @@ and CLI share pairings. Opening the library does not contact saved computers.
 5. Click the video to take control. Use **⌘I** to release it. Close the stream
    with **⌘W** to return to the library and leave the host app running.
 
+Bloodmoon remembers video quality, **View only**, **Relative mouse** and
+**Audio on host** separately for each paired computer. Select a computer
+before changing these options. Relative mouse takes effect when you click
+to take control. You can also change it with **⌘G** while playing.
+
+After a network interruption, the Mac app tries to resume the same app
+after 1, 2, 4 and 8 seconds. Stable playback for 15 seconds resets the retry
+count. Sleep releases input and pauses recovery until the Mac wakes. Use
+**Cancel** to stop retrying. A different active app, changed pairing or
+closed session stops recovery. Click the video again to take control.
+
 Discovery listens for `_nvstream._tcp` on the local network until you select
 **Stop Searching** or quit. An advertisement supplies an address and a port.
 It does not grant access to the computer. If nothing appears, check **System
@@ -86,6 +104,7 @@ the four digits printed by the client. Once paired, list apps and start a stream
 - `stream` launches the app on an idle host or resumes that same app. If a different app is
   active, the client refuses to switch. End it in Sunshine yourself if desired.
 - `resume` only connects to an already-running app. It never launches one.
+  Both terminal commands make one connection attempt, without automatic recovery.
 - Add `--seconds 15` to either playback command for a timed run starting when the
   first frame is ready. For example, `.build/bloodmoon resume studio.local Desktop --seconds 15`.
 - Add `--view-only` to disable user input or `--mute` to keep sound on the host.
@@ -97,8 +116,8 @@ the four digits printed by the client. Once paired, list apps and start a stream
 
 ## Video quality
 
-The library keeps your choices until you quit. For the same settings in the
-terminal, add options to `stream` or `resume` after the app name.
+Terminal commands use their own defaults and leave saved library settings
+alone. Add options to `stream` or `resume` after the app name.
 
 <img src="docs/quality.png" width="300" alt="Video quality set to 4K, 120 fps, AV1 and HDR with automatic bitrate">
 
@@ -125,12 +144,28 @@ terminal, add options to `stream` or `resume` after the app name.
   when Sunshine signals HDR content and **10-bit SDR** for an SDR desktop in
   the same session.
 
-To check sustained playback, use moving content and add `--seconds 30`.
-Compare frames delivered by Moonlight, decoded by VideoToolbox and submitted
-to the renderer. Sequence gaps can include loss recovery. If few frames arrive,
-check host capture, encoding and network capacity. If the display is slower
-than the stream, Bloodmoon skips superseded frames. Mean display wait measures
-the time from decode output to renderer submission, excluding scanout.
+## Stream statistics
+
+Press **⌘S** while playing to show or hide statistics. Use `--stats` to
+start with them visible. The overlay passes clicks through to the video.
+
+<img src="docs/statistics.png" width="244" alt="Stream statistics overlay with sample values">
+
+The window title shows the dimensions of the frames submitted for display.
+The overlay updates about once a second. FPS counts renderer submissions.
+Network RTT estimates the round trip to the host. A dash means no estimate
+is available. Decode time includes the VideoToolbox output callback. Display
+wait measures the time from decoder output to renderer submission. Both are
+averages for this connection and exclude physical display scanout.
+
+Frame gaps count missing sequence numbers and can include loss recovery.
+Renderer drops count decoded frames that were replaced or rejected. A slow
+display can increase this count. Audio underruns count times the Mac needed
+more samples than were buffered. All three counters reset on reconnect.
+
+To check sustained playback, use moving content and add `--seconds 60`.
+Compare the requested mode with the received video and check the delivery,
+decode and submission counts when the stream ends.
 
 ## Audio and controls
 
@@ -141,13 +176,14 @@ keep its current routing.
 
 Click inside the focused video to take control. That first click stays local.
 Switching apps, minimizing, disconnecting or pressing **⌘I** releases held keys,
-mouse buttons and controllers. Click again to take control. The Moonlight core
-sends a small wake-up mouse movement on connection, even in view-only mode.
+mouse buttons and controllers. Click again to take control. An interactive
+connection sends two small startup mouse movements. View-only sessions and
+automatic reconnects suppress both.
 
 | Control | Behavior |
 |---|---|
 | Escape | Goes to the host while controlling. Disconnects when control is released. |
-| Left Command | Keeps Mac shortcuts local, including **⌘I**, **⌘G**, **⌘W** and **⌘Q**. |
+| Left Command | Keeps Mac shortcuts local, including **⌘I**, **⌘G**, **⌘S**, **⌘W** and **⌘Q**. |
 | Right Command | Sends the Windows key. Control, Option and Shift map to Ctrl, Alt and Shift. |
 | Mouse or trackpad | Points within the video, with five mouse buttons and two-axis scrolling. |
 | **⌘G** | Toggles relative mouse motion for games while controlling. The Mac pointer hides until you toggle back or release control. |
@@ -166,18 +202,34 @@ Bloodmoon uses its own client identity for each host and port. It supports
 Sunshine's default self-signed server certificates and pins the server public key
 during pairing. It does not read existing Moonlight pairing data.
 
-Client private keys are stored unencrypted in owner-only files (0600) under
-`~/Library/Application Support/Bloodmoon` (0700). Keep these files private.
-Set `BLOODMOON_STATE_DIR` to use a separate private directory. If a host is
-reinstalled or pairing is revoked, verify the host first, move its old
-`HOST-PORT.plist` to a private backup, then pair again. A changed key blocks
-the connection. Bloodmoon will not overwrite an existing record.
+New pairings go into the Mac’s login Keychain. The first time you use a
+pairing from an older build, Bloodmoon writes and verifies the Keychain item
+before replacing the old file. If migration fails, the original file stays
+in place. Unlock Keychain and try again. macOS may ask for permission when
+you switch between builds or between the app and a separate CLI binary.
 
-Set `BLOODMOON_VERBOSE=1` for Moonlight diagnostics on stderr. Avoid publishing raw
-logs. Run `python3 tests/host.py` after building to exercise the CLI and the
-AppKit window with temporary certificates, local HTTP and mutual TLS endpoints.
-The tests cover cancellation, app selection, stale sessions and certificate pin
-mismatches. They use Python 3 and the `openssl` CLI. No Sunshine host is needed.
+The owner-only files in `~/Library/Application Support/Bloodmoon` contain
+the Keychain reference and stream settings after migration. Copying these
+files alone won’t transfer a pairing. Use `BLOODMOON_STATE_DIR` to select a
+different private directory. The Keychain still belongs to the logged-in user.
+
+If a server’s key changes, Bloodmoon blocks the connection. Verify the host
+first. To remove a pairing and its settings from this Mac, right-click the
+computer and choose **Forget Host…**, or run the following command.
+
+```sh
+.build/bloodmoon forget studio.local --confirm
+```
+
+Forgetting a host leaves its apps running. Revoke the client in Sunshine
+separately if you want to remove its permission on the host.
+
+Set `BLOODMOON_VERBOSE=1` for Moonlight diagnostics on stderr. Keep raw logs
+private. Run `python3 tests/host.py` after building to exercise the CLI and
+AppKit against local HTTP and mutual TLS endpoints. It creates temporary
+Keychain items, verifies migration and rollback, and tests settings,
+cancellation, recovery, stale sessions and certificate pin mismatches.
+It needs Python 3 and the `openssl` CLI. No Sunshine host is needed.
 
 ## Playback path
 
@@ -185,7 +237,7 @@ See [the architecture notes](docs/architecture.md) for the Blood and native
 interfaces, the Moonlight core review and a repeatable playback comparison.
 
 [Blood](https://github.com/anomalyco/blood) handles commands, host records,
-discovery and pairing decisions, app selection and input state. It selects
+discovery and pairing decisions, app selection, reconnect timing and input state. It selects
 the formats shared by the Mac and Sunshine, converts Annex B H.264 and HEVC
 slices to length-prefixed samples and locates AV1 sequence headers. The pinned
 [Moonlight core](https://github.com/moonlight-stream/moonlight-common-c) handles

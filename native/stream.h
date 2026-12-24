@@ -9,8 +9,12 @@ int bm_hardware_formats(void);
 // Prepare on the serial host queue. Start and disconnect on the main thread.
 // The callback runs after Moonlight has stopped and released its media state.
 @interface BMPlayer : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property BOOL mute, viewOnly;
+@property BOOL mute, viewOnly, relativeMouse, showStatistics;
+@property (copy) void (^relativeChanged)(BOOL relative);
 @property int seconds;
+@property (readonly) BOOL stopping, retryable, closedByUser;
+@property (readonly) double playedSeconds;
+@property (readonly) NSString *failureMessage;
 // On the main thread, before preparing a connection. Returns nil on success.
 - (NSString *)configureVideo:(BMVideoProfile)profile screen:(NSScreen *)screen;
 - (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection

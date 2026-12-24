@@ -4,7 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
-#include <Limelight.h>
+#include "callback.h"
 #include <assert.h>
 
 @interface TestApplication : NSApplication @end
@@ -59,6 +59,8 @@ int LiSendMouseButtonEvent(char event, int index) {
     button = index; action = event; buttonEvents++;
     return failSend ? -1 : 0;
 }
+// callback.o also contains the video entry point, unused by this input test.
+int bm_video_format(void) { return 0; }
 int LiSendMouseMoveEvent(short dx, short dy) { x = dx; y = dy; return 0; }
 int LiSendHighResScrollEvent(short amount) { y = amount; return 0; }
 int LiSendHighResHScrollEvent(short amount) { x = amount; return 0; }
@@ -109,6 +111,12 @@ static void checkControllers(void) {
 
 int main(void) {
     @autoreleasepool {
+        assert(!bm_wake_mouse(1, 1) && !x && !y);
+        bm_allow_wake(true);
+        assert(!bm_wake_mouse(1, 1) && x == 1 && y == 1);
+        bm_allow_wake(false);
+        assert(!bm_wake_mouse(-1, -1) && x == 1 && y == 1);
+        x = y = 0;
         [TestApplication sharedApplication];
         TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
