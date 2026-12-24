@@ -3,7 +3,30 @@
 #import "library.h"
 #import "state.h"
 #import "statistics.h"
+#import "stream.h"
 #include <assert.h>
+
+// Capture AppKit's termination reply and control when player teardown completes.
+@interface TestApplication : NSApplication
+@property NSUInteger replies;
+@end
+@implementation TestApplication
+- (void)replyToApplicationShouldTerminate:(BOOL)ready {
+    assert(ready && NSThread.isMainThread);
+    self.replies++;
+}
+@end
+
+@interface TestPlayer : BMPlayer
+@property BOOL disconnected;
+@end
+@implementation TestPlayer
+- (void)disconnect { self.disconnected = YES; }
+@end
+
+@interface BMLibrary (TestQuit)
+- (void)sessionEnded:(int)result;
+@end
 
 static NSView *root;
 
@@ -40,7 +63,7 @@ int main(int argc, const char **argv) {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
         NSString *mode = @(argv[1]), *address = @(argv[2]);
         assert([[BMEndpoint parse:address].name isEqual:@"127.0.0.1"]);
-        [NSApplication sharedApplication];
+        TestApplication *application = (TestApplication *)[TestApplication sharedApplication];
         [NSApp finishLaunching];
         __attribute__((objc_precise_lifetime)) BMLibrary *library = [BMLibrary new];
         root = library.window.contentView;
@@ -111,6 +134,31 @@ int main(int argc, const char **argv) {
         NSTableView *apps = waitFor(@"apps");
         assert(apps.numberOfRows == 2);
         NSView *row = [apps viewAtColumn:0 row:0 makeIfNecessary:YES];
+        if ([mode hasPrefix:@"quit-"]) {
+            // Hold writes on the real host queue so the ordering is deterministic.
+            dispatch_queue_t worker = [library valueForKey:@"worker"];
+            dispatch_suspend(worker);
+            click(@"Audio on host");
+            click(@"Relative mouse");
+            TestPlayer *player = [TestPlayer new];
+            [library setValue:player forKey:@"player"];
+            assert([library applicationShouldTerminate:application] == NSTerminateLater);
+            assert(player.disconnected && !application.replies);
+            BOOL stopped = [mode isEqual:@"quit-stop-first"];
+            if (stopped) [library sessionEnded:0];
+            assert(!application.replies);
+            dispatch_resume(worker);
+            NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+            while ([[library valueForKey:@"saving"] unsignedIntegerValue] && end.timeIntervalSinceNow > 0)
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            assert(![[library valueForKey:@"saving"] unsignedIntegerValue]);
+            if (!stopped) {
+                assert(!application.replies);
+                [library sessionEnded:0];
+            }
+            assert(application.replies == 1);
+            return 0;
+        }
         if ([mode isEqual:@"busy"]) {
             NSButton *play = find(row, @"Play");
             assert(play && !play.enabled);

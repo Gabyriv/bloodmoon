@@ -316,6 +316,16 @@ static int setting(NSDictionary *settings, NSString *name) {
     _optionsLabel.toolTip = saved ? nil : @"Check the saved host and folder permissions.";
 }
 
+// Stream teardown and settings writes run on different queues. Their
+// completions meet on the main thread, where the last one can allow quit.
+- (BOOL)readyToQuit {
+    return !_request && !_player && !_saving;
+}
+
+- (void)finishQuitIfReady {
+    if (_quitting && self.readyToQuit) [NSApp replyToApplicationShouldTerminate:YES];
+}
+
 - (void)saveSettings {
     if (!_credential || !_selected) return;
     BMEndpoint *host = _selected;
@@ -327,6 +337,7 @@ static int setting(NSDictionary *settings, NSString *name) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_saving--;
             if ([credential isEqual:self->_credential]) [self savedStatus:saved];
+            [self finishQuitIfReady];
         });
     });
 }
@@ -630,7 +641,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (BOOL)finished:(BMHost *)request {
     _request = nil;
     if (_quitting) {
-        [NSApp replyToApplicationShouldTerminate:YES];
+        [self finishQuitIfReady];
         return NO;
     }
     if (request.cancelled) {
@@ -918,7 +929,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     BMPlayer *player = _player;
     _player = nil;
     if (_quitting) {
-        [NSApp replyToApplicationShouldTerminate:YES];
+        [self finishQuitIfReady];
         return;
     }
     [self.window makeKeyAndOrderFront:nil];
@@ -952,14 +963,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     (void)sender;
     [_discovery stop];
     [self clearSession];
-    if (!_request && !_player && !_saving) return NSTerminateNow;
+    if (self.readyToQuit) return NSTerminateNow;
     _quitting = YES;
-    if (!_request && !_player) {
-        dispatch_async(_worker, ^{
-            dispatch_async(dispatch_get_main_queue(), ^{ [NSApp replyToApplicationShouldTerminate:YES]; });
-        });
-        return NSTerminateLater;
-    }
     _request.cancelled = YES;
     [_player disconnect];
     return NSTerminateLater;

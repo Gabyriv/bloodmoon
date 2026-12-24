@@ -216,6 +216,10 @@ def run(state, server, plain):
     gui_profile.chmod(0o600)
     assert gui("busy", 11) == library
     assert set(plistlib.loads(gui_profile.read_bytes())) == {"version", "credential"}
+    for order, value in [("quit-stop-first", 1), ("quit-save-first", 0)]:
+        assert gui(order) == library
+        options = plistlib.loads(gui_profile.read_bytes())["settings"]
+        assert options["relative"] == options["hostAudio"] == value
     assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
