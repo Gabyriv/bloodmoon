@@ -134,6 +134,10 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     dispatch_queue_t _worker;
     BMHost *_request;
     BMPlayer *_player;
+    BMApp *_sessionApp;
+    NSTimer *_retryTimer;
+    int _attempt;
+    BOOL _asleep, _resumeOnWake;
     BOOL _quitting;
 }
 
@@ -141,6 +145,9 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     self = [super init];
     if (!self) return nil;
     _worker = dispatch_queue_create("bloodmoon.host", DISPATCH_QUEUE_SERIAL);
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    [workspace addObserver:self selector:@selector(willSleep:) name:NSWorkspaceWillSleepNotification object:nil];
+    [workspace addObserver:self selector:@selector(didWake:) name:NSWorkspaceDidWakeNotification object:nil];
     _discovery = [BMDiscovery new];
     __weak BMLibrary *weakSelf = self;
     _discovery.changed = ^{ [weakSelf reloadSidebar]; };
@@ -166,6 +173,10 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     [self addComputer:nil];
     [_window center];
     return self;
+}
+
+- (BOOL)busy {
+    return _request || _sessionApp || _player || _quitting;
 }
 
 - (void)buildSidebar {
@@ -321,7 +332,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 }
 
 - (void)changeQuality:(id)sender {
-    _relative.enabled = !_request && !_viewOnly.state;
+    _relative.enabled = !self.busy && !_viewOnly.state;
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
     BOOL edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
     int hardware = bm_hardware_formats();
@@ -383,7 +394,7 @@ static int setting(NSDictionary *settings, NSString *name) {
         row.imageHugsTitle = YES;
         row.lineBreakMode = NSLineBreakByTruncatingMiddle;
         row.bordered = NO;
-        row.enabled = !_request;
+        row.enabled = !self.busy;
         if ([endpoint.address isEqual:_selected.address]) row.contentTintColor = NSColor.systemOrangeColor;
         [row.heightAnchor constraintEqualToConstant:30].active = YES;
         [self appendHostView:row];
@@ -391,9 +402,9 @@ static int setting(NSDictionary *settings, NSString *name) {
 }
 
 - (void)reloadSidebar {
-    _add.enabled = !_request;
-    _video.enabled = _viewOnly.enabled = _mute.enabled = !_request;
-    _relative.enabled = !_request && !_viewOnly.state;
+    _add.enabled = !self.busy;
+    _video.enabled = _viewOnly.enabled = _mute.enabled = !self.busy;
+    _relative.enabled = !self.busy && !_viewOnly.state;
     _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
     _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
     for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
@@ -450,7 +461,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)addComputer:(id)sender {
     (void)sender;
-    if (_request || _player) return;
+    if (self.busy) return;
     _selected = nil;
     _credential = nil;
     [self restoreSettings:nil];
@@ -498,7 +509,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 }
 
 - (void)handleHost:(BMEndpoint *)host event:(bloodmoon_HostEvent)event {
-    if (_request || _player) return;
+    if (self.busy) return;
     switch (bm_host_task(event, host.paired)) {
         case bloodmoon_HostTask_Fill:
             [self addComputer:nil];
@@ -526,7 +537,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(forget:)) {
         BMEndpoint *host = item.representedObject ?: _selected;
-        return !_request && !_player && host.paired && !_window.attachedSheet;
+        return !self.busy && host.paired && !_window.attachedSheet;
     }
     return YES;
 }
@@ -534,7 +545,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (void)forget:(id)sender {
     BMEndpoint *host = [sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : nil;
     host = host ?: _selected;
-    if (!host.paired || _request || _player || _window.attachedSheet) return;
+    if (!host.paired || self.busy || _window.attachedSheet) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Forget this host?";
     alert.informativeText = [NSString stringWithFormat:
@@ -543,7 +554,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
     [alert addButtonWithTitle:@"Forget Host"].hasDestructiveAction = YES;
     [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
-        if (response != NSAlertSecondButtonReturn || self->_request || self->_player) return;
+        if (response != NSAlertSecondButtonReturn || self.busy) return;
         self->_selected = host;
         BMHost *request = self->_request = [BMHost new];
         [self message:@"Forgetting host…" text:host.address controls:@[]];
@@ -572,7 +583,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)connect:(id)sender {
     (void)sender;
-    if (_request || _player || !_address) return;
+    if (self.busy || !_address) return;
     NSString *value = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     _selected = [BMEndpoint parse:value];
     if (!_selected) {
@@ -606,6 +617,12 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)cancel:(id)sender {
     (void)sender;
+    if (_player) return;
+    [self clearSession];
+    if (!_request) {
+        [self editAddress:nil];
+        return;
+    }
     _request.cancelled = YES;
     [self message:@"Cancelling…" text:_selected.address controls:@[]];
 }
@@ -788,16 +805,81 @@ static int setting(NSDictionary *settings, NSString *name) {
     [self startApp:sender.tag];
 }
 
+- (void)clearSession {
+    [_retryTimer invalidate];
+    _retryTimer = nil;
+    _resumeOnWake = NO;
+    _attempt = 0;
+    _sessionApp = nil;
+}
+
+- (void)willSleep:(NSNotification *)notification {
+    (void)notification;
+    _asleep = YES;
+    if (!_sessionApp || _quitting || (_player.stopping && !_player.retryable)) return;
+    _resumeOnWake = YES;
+    [_retryTimer invalidate];
+    _retryTimer = nil;
+    _request.cancelled = YES;
+    // Stop releases all captured keys and controllers before the network
+    // worker runs. Do not start another connection until teardown finishes.
+    [_player disconnect];
+}
+
+- (void)didWake:(NSNotification *)notification {
+    (void)notification;
+    _asleep = NO;
+    [self recoverAfterSleep];
+}
+
+- (void)recoverAfterSleep {
+    if (!_resumeOnWake || !_sessionApp || _quitting || _player || _request) return;
+    if (_asleep) {
+        [self progress:@"Waiting for wake…" pin:nil];
+        return;
+    }
+    _resumeOnWake = NO;
+    [self recover:bm_reconnect(_attempt, 0, NO, YES) reason:nil];
+}
+
+- (void)recover:(bloodmoon_Reconnect)plan reason:(NSString *)reason {
+    if (!plan.attempt) {
+        [self clearSession];
+        [self error:reason];
+        return;
+    }
+    _attempt = plan.attempt;
+    NSString *title = [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
+    [self progress:title pin:nil];
+    __weak BMLibrary *weakSelf = self;
+    _retryTimer = [NSTimer scheduledTimerWithTimeInterval:plan.delay repeats:NO block:^(NSTimer *timer) {
+        BMLibrary *library = weakSelf;
+        if (!library || library->_retryTimer != timer) return;
+        library->_retryTimer = nil;
+        if (library->_sessionApp && !library->_quitting && !library->_asleep) {
+            [library connectSession:YES];
+        }
+    }];
+}
+
 - (void)startApp:(NSInteger)row {
-    if (_request || _player || row < 0 || (NSUInteger)row >= _apps.count) return;
+    if (self.busy || _asleep || row < 0 || (NSUInteger)row >= _apps.count) return;
     BMApp *app = _apps[row];
     BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
     if (action == BMHostBusy) return;
+    _sessionApp = app;
+    [self connectSession:action == BMResume];
+}
+
+- (void)connectSession:(BOOL)resumeOnly {
     BMPlayer *player = [BMPlayer new];
     NSString *error = [player configureVideo:_profile screen:_window.screen ?: NSScreen.mainScreen];
-    if (error) { [self error:error]; return; }
+    if (error) { [self clearSession]; [self error:error]; return; }
     BMEndpoint *host = _selected;
+    BMApp *app = _sessionApp;
     BMHost *request = _request = [BMHost new];
+    request.expectedCredential = _credential;
+    request.recovering = _attempt > 0;
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
     player.relativeMouse = _relative.state == NSControlStateValueOn;
@@ -808,28 +890,52 @@ static int setting(NSDictionary *settings, NSString *name) {
         library->_relative.state = relative;
         [library saveSettings];
     };
-    [self progress:action == BMResume ? @"Resuming session…" : @"Starting stream…" pin:nil];
+    NSString *title = request.recovering ? [NSString stringWithFormat:@"Reconnecting · Attempt %d", _attempt] :
+        resumeOnly ? @"Resuming session…" : @"Starting stream…";
+    [self progress:title pin:nil];
     dispatch_async(_worker, ^{
-        BOOL ready = [player prepare:request endpoint:host selection:app.name appID:app.identifier
-                          resumeOnly:action == BMResume];
+        BOOL ready = [player prepare:request endpoint:host selection:app.name appID:app.identifier resumeOnly:resumeOnly];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (ready && request.cancelled) bm_host_cleanup();
+            if (self->_resumeOnWake && !self->_quitting) {
+                self->_request = nil;
+                [self recoverAfterSleep];
+                return;
+            }
             if (![self finished:request]) return;
-            if (!ready) { [self error:request.errorMessage]; return; }
+            if (!ready) {
+                [self recover:bm_reconnect(self->_attempt, 0, request.retryable, NO) reason:request.errorMessage];
+                return;
+            }
             self->_player = player;
             [self.window orderOut:nil];
-            [player play:^(int result) {
-                self->_player = nil;
-                if (self->_quitting) {
-                    [NSApp replyToApplicationShouldTerminate:YES];
-                    return;
-                }
-                [self.window makeKeyAndOrderFront:nil];
-                if (result) [self error:@"The video connection ended. Check the host and network, then reconnect."];
-                else [self loadApps];
-            }];
+            [player play:^(int result) { [self sessionEnded:result]; }];
         });
     });
+}
+
+- (void)sessionEnded:(int)result {
+    BMPlayer *player = _player;
+    _player = nil;
+    if (_quitting) {
+        [NSApp replyToApplicationShouldTerminate:YES];
+        return;
+    }
+    [self.window makeKeyAndOrderFront:nil];
+    if (player.closedByUser) {
+        // A close during asynchronous sleep/transport teardown wins.
+        _resumeOnWake = NO;
+        result = 0;
+    }
+    if (_resumeOnWake) {
+        [self recoverAfterSleep];
+    } else if (result) {
+        [self recover:bm_reconnect(_attempt, player.playedSeconds, player.retryable, NO)
+               reason:player.failureMessage];
+    } else {
+        [self clearSession];
+        [self loadApps];
+    }
 }
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
@@ -845,6 +951,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
     [_discovery stop];
+    [self clearSession];
     if (!_request && !_player && !_saving) return NSTerminateNow;
     _quitting = YES;
     if (!_request && !_player) {

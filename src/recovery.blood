@@ -1,0 +1,41 @@
+namespace bloodmoon
+
+// Recover a previously playable library session. The caller retains its
+// original pairing, app ID and title and always asks Sunshine to resume.
+// A failed initial launch has no established stream to recover.
+@repr(C) @derive(Copy)
+pub struct Reconnect {
+    attempt: i32 = 0
+    delay: i32 = 0
+}
+
+@export("bm_reconnect")
+pub fn reconnect(attempt: i32, played: f64, retryable: i32, woke: i32) -> Reconnect {
+    if woke != 0 { return Reconnect { attempt: 1, delay: 1 } }
+    if retryable == 0 || (attempt == 0 && played <= 0.0) { return Reconnect {} }
+    // A few frames followed by another failure must not create an
+    // unbounded loop. Restore the retry budget after stable playback.
+    let prior = if played >= 15.0 { 0 } else { attempt }
+    let delay: i32 = match prior {
+        0 => 1, 1 => 2, 2 => 4, 3 => 8,
+        _ => return Reconnect {},
+    }
+    Reconnect { attempt: prior + 1, delay }
+}
+
+test "only interrupted playback or a wake can start a resume sequence" {
+    assert reconnect(0, 0.0, 1, 0).attempt == 0
+    assert reconnect(0, 21.0, 0, 0).attempt == 0
+    assert reconnect(3, 1.0, 0, 0).attempt == 0
+    assert reconnect(0, 0.0, 0, 1).delay == 1
+    assert reconnect(0, 1.0, 1, 0).attempt == 1
+}
+
+test "short reconnects exhaust the budget and stable streams restore it" {
+    assert reconnect(1, 0.0, 1, 0).delay == 2
+    assert reconnect(2, 0.0, 1, 0).delay == 4
+    assert reconnect(3, 2.0, 1, 0).delay == 8
+    assert reconnect(4, 14.9, 1, 0).attempt == 0
+    assert reconnect(4, 15.0, 1, 0).attempt == 1
+    assert reconnect(4, 0.0, 1, 1).attempt == 1
+}

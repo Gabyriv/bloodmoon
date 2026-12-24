@@ -12,6 +12,9 @@ int bm_hardware_formats(void);
 @property BOOL mute, viewOnly, relativeMouse, showStatistics;
 @property (copy) void (^relativeChanged)(BOOL relative);
 @property int seconds;
+@property (readonly) BOOL stopping, retryable, closedByUser;
+@property (readonly) double playedSeconds;
+@property (readonly) NSString *failureMessage;
 // On the main thread, before preparing a connection. Returns nil on success.
 - (NSString *)configureVideo:(BMVideoProfile)profile screen:(NSScreen *)screen;
 - (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection

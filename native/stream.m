@@ -21,7 +21,9 @@
 @property BMStatisticsView *statistics;
 @property NSTimer *timer;
 @property dispatch_queue_t worker;
-@property BOOL stopping, connected;
+@property BOOL connected;
+@property (readwrite) BOOL stopping, retryable;
+@property (readwrite) NSString *failureMessage;
 @property int result;
 @property NSMenu *libraryMenu;
 @property id monitor;
@@ -31,7 +33,9 @@
 - (void)finish:(int)result;
 @end
 
-static __weak BMPlayer *currentPlayer; // Main thread only.
+// Only the main thread changes the active player. Retain the target before
+// dispatching a callback so a queued event cannot stop a subsequent session.
+static __weak BMPlayer *currentPlayer;
 
 int bm_hardware_formats(void) {
     int formats = 0;
@@ -42,15 +46,49 @@ int bm_hardware_formats(void) {
 }
 
 static void terminated(int error) {
+    BMPlayer *player = currentPlayer;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BMPlayer *player = currentPlayer;
+        if (!player || player != currentPlayer || player.stopping) return;
         if (error) fprintf(stderr, "Sunshine disconnected (%d).\n", error);
-        [player finish:error || !player.playback.first ? 1 : 0];
+        switch (error) {
+            case ML_ERROR_GRACEFUL_TERMINATION:
+                if (!player.playback.first) player.failureMessage = @"Sunshine closed the stream before video started.";
+                [player finish:player.playback.first ? 0 : 1];
+                return;
+            case ML_ERROR_PROTECTED_CONTENT:
+                player.failureMessage = @"Sunshine can’t capture protected content. Close the protected window and try again.";
+                break;
+            case ML_ERROR_FRAME_CONVERSION:
+                player.failureMessage = @"The host couldn’t convert the video. Check its resolution or turn off HDR.";
+                break;
+            case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+                player.failureMessage = @"Sunshine stopped early. Check display capture and encoder settings on the host.";
+                break;
+            case ML_ERROR_NO_VIDEO_TRAFFIC:
+                player.failureMessage = @"No video arrived. Check the connection and the host’s firewall.";
+                player.retryable = YES;
+                break;
+            case ML_ERROR_NO_VIDEO_FRAME:
+                player.failureMessage = @"Incomplete video frames. Try a lower bitrate or a more stable network.";
+                player.retryable = YES;
+                break;
+            default:
+                player.failureMessage = @"The stream was interrupted. Check the network and Sunshine on the host.";
+                player.retryable = YES;
+        }
+        [player finish:1];
     });
 }
 
 static void stage_failed(int stage, int error) {
-    fprintf(stderr, "Moonlight failed during %s (%d).\n", LiGetStageName(stage), error);
+    const char *name = LiGetStageName(stage);
+    fprintf(stderr, "Moonlight failed during %s (%d).\n", name, error);
+    BMPlayer *player = currentPlayer;
+    NSString *message = [NSString stringWithFormat:@"Couldn’t complete %@ (%d). Check Sunshine and the network.",
+                                                    @(name), error];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (player == currentPlayer && !player.stopping) player.failureMessage = message;
+    });
 }
 
 // The decoder writes these serially. Live statistics read only the
@@ -271,6 +309,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [self updateTitle];
         [self updateStatistics];
     } else if (event == bloodmoon_PlaybackEvent_Timeout) {
+        _failureMessage = @"No playable video for 12 seconds. Check the network or lower the bitrate.";
+        _retryable = YES;
         fprintf(stderr, "No playable video for 12 seconds.\n");
         [self finish:1];
     } else if (event == bloodmoon_PlaybackEvent_Done) {
@@ -281,6 +321,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)finish:(int)result {
     if (_stopping) return;
     _stopping = YES;
+    _playedSeconds = _playback.first ? CACurrentMediaTime() - _playback.first : 0;
     [_input releaseControl];
     _result = result;
     [_timer invalidate];
@@ -319,6 +360,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.stopping) return;
             if (status) {
+                self.retryable = YES;
+                if (!self.failureMessage) self.failureMessage = @"Couldn’t start the stream. Check Sunshine and the network.";
                 fprintf(stderr, "Could not start Moonlight (%d).\n", status);
                 [self finish:1];
                 return;
@@ -335,6 +378,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
+    _closedByUser = YES;
+    _retryable = NO;
     [self finish:0];
 }
 

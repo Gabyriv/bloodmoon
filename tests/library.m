@@ -95,6 +95,13 @@ int main(int argc, const char **argv) {
             assert(!BMStoreSettings(host, record[@"credential"], @{}) && !host.paired);
             return 0;
         }
+        if ([mode isEqual:@"changed-pairing"]) {
+            BMHost *request = [BMHost new];
+            request.expectedCredential = NSUUID.UUID.UUIDString;
+            assert(![request library:[BMEndpoint parse:address]]);
+            assert(!request.retryable && [request.errorMessage containsString:@"pairing changed"]);
+            return 0;
+        }
         click(address);
         if ([mode isEqual:@"identity"]) {
             waitFor(@"Server identity changed. Verify the host before pairing again.");
@@ -148,9 +155,26 @@ int main(int argc, const char **argv) {
             assert([summary.title isEqual:@"4K · 120 fps"]);
             assert([[(NSPopUpButton *)find(options, @"quality.Bitrate") titleOfSelectedItem] isEqual:@"Auto · 100 Mbps"]);
         }
-        [start performClick:nil];
+        if ([mode hasPrefix:@"wake"]) {
+            // Exercise the real session transitions without sleeping the Mac.
+            [start sendAction:start.action to:start.target];
+            NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+            [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+            waitFor(@"Waiting for wake…");
+            [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            waitFor(@"Reconnecting in 1 s…");
+            if ([mode isEqual:@"wake-cancel"]) {
+                click(@"Cancel");
+                waitFor(@"address");
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+                assert(find(root, @"address") && !find(root, @"Cancel"));
+                return 0;
+            }
+            if ([mode isEqual:@"wake-retry"]) waitFor(@"Reconnecting in 2 s…");
+        } else [start performClick:nil];
         waitFor(@"Connection failed");
-        if ([mode isEqual:@"stale"]) waitFor(@"No app is running. Refresh the app list to launch it.");
+        if ([mode isEqual:@"stale"] || [mode isEqual:@"wake-idle"]) waitFor(@"No app is running. Refresh the app list to launch it.");
         else if ([mode isEqual:@"replaced"]) waitFor(@"No matching Sunshine app. Check the app list.");
         else waitFor(@"Sunshine request failed (XML status 503).");
         click(@"Edit Address");

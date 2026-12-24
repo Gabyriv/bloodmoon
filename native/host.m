@@ -139,6 +139,12 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
             [self fail:error];
             return NO;
         }
+        // A pairing may be replaced between library selection and resume.
+        // Compare before sending anything to the new identity.
+        if (_expectedCredential && ![_credential isEqual:_expectedCredential]) {
+            [self fail:@"This pairing changed. Refresh the app list before reconnecting."];
+            return NO;
+        }
         _clientID = record[@"id"];
         _cert = record[@"cert"];
         _key = record[@"key"];
@@ -205,6 +211,9 @@ done:
         [self fail:@"Server identity changed. Verify the host before pairing again."];
     }
     if (result != CURLE_OK || status != 200) {
+        _retryable = result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT ||
+            result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
+            result == CURLE_GOT_NOTHING || result == CURLE_PARTIAL_FILE;
         fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", path.UTF8String, status,
                 curl_easy_strerror(result));
         if (!_errorMessage) _errorMessage = result == CURLE_OPERATION_TIMEDOUT ?
@@ -267,7 +276,8 @@ done:
 
 - (NSXMLElement *)get:(NSString *)path arguments:(NSString *)args {
     NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@%@", _clientID, token(), args];
-    return [self responseRoot:[self request:path query:query tls:YES timeout:args.length ? 120000 : 5000]];
+    long timeout = args.length ? (_recovering ? 10000 : 120000) : 5000;
+    return [self responseRoot:[self request:path query:query tls:YES timeout:timeout]];
 }
 
 - (NSArray<BMApp *> *)apps {
@@ -321,6 +331,9 @@ done:
 - (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
     resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
     config:(PSTREAM_CONFIGURATION)config server:(PSERVER_INFORMATION)server {
+    if (_recovering && (!resumeOnly || appID <= 0 || !_expectedCredential)) {
+        return [self fail:@"Reconnect needs the original pairing and app."];
+    }
     if (!config || !server || active.address) return [self fail:@"Invalid or already active stream."];
     if (![self prepare:endpoint pairing:NO]) return -1;
     NSArray *apps = [self apps];

@@ -32,12 +32,16 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(5)
             self.server.cancelled = not self.rfile.read(1)
             return
+        if (url.path == "/resume" and getattr(self.server, "library", None) == "wake-retry"
+                and sum(path == "/resume" for path, _ in self.server.seen) == 1):
+            self.close_connection = True  # Lose the first recovery response.
+            return
         if url.path == "/applist":
             xml = "<App><AppTitle>Desktop</AppTitle><ID>42</ID></App>"
             if getattr(self.server, "library", False):
                 # A numeric title must not collide with the GUI's selection by ID.
                 xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
-                if self.server.library == "stale":
+                if self.server.library in ("stale", "wake-idle"):
                     self.server.running = 0
                 if self.server.library == "replaced" and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
@@ -207,8 +211,12 @@ def run(state, server, plain):
     gui_profile.chmod(0o600)
     assert gui("busy", 11) == library
     assert set(plistlib.loads(gui_profile.read_bytes())) == {"version", "credential"}
+    assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
+    assert gui("wake-cancel", 42) == library
+    assert gui("wake-idle", 42) == validated
+    assert gui("wake-retry", 42) == library + ["/applist", "/serverinfo", "/resume"] * 2
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     assert gui("restored") == library + library
@@ -264,4 +272,4 @@ if __name__ == "__main__":
                         if (folder / f"127.0.0.1-{plain.server_port}.plist").is_file():
                             subprocess.run(cmd, env={**os.environ, "BLOODMOON_STATE_DIR": str(folder)},
                                            capture_output=True, timeout=15, check=True)
-        print("PASS: CLI and AppKit Keychain migration, per-host settings, forgetting, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")
+        print("PASS: CLI and AppKit Keychain migration, per-host settings, forgetting, wake recovery, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")

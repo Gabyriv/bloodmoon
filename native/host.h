@@ -26,6 +26,9 @@ BOOL BMPrivateDirectory(NSString *path);
 // The main thread can cancel a transfer without accessing its credentials.
 @interface BMHost : NSObject
 @property (atomic) BOOL cancelled;
+@property (copy) NSString *expectedCredential;
+@property BOOL recovering;
+@property (readonly) BOOL retryable;
 @property (readonly) NSString *errorMessage;
 @property (readonly) int runningID;
 @property (readonly) NSString *credential;
