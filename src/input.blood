@@ -3,8 +3,7 @@ namespace bloodmoon
 // Index by macOS hardware key code, independent of the current keyboard layout.
 // Low byte is the US Win32 virtual key. Bit 8 denotes an extended scan code.
 // Leave left Command, Fn, media keys and unsupported positions to macOS.
-@export("bm_virtual_key")
-pub fn virtual_key(code: u16) -> u16 {
+fn virtual_key(code: u16) -> u16 {
     let keys: [u16; 128] = [
         // A S D F H G Z X C V ISO B Q W E R
         0x41, 0x53, 0x44, 0x46, 0x48, 0x47, 0x5a, 0x58, 0x43, 0x56, 0xe2, 0x42, 0x51, 0x57, 0x45, 0x52,
@@ -89,4 +88,83 @@ test "controller axes round and saturate" {
     assert stick(-1.0) == -32768 && stick(1.0) == 32767 && stick(0.0) == 0
     assert stick(-1.1) == -32768 && stick(1.1) == 32767
     assert trigger(-0.1) == 0 && trigger(0.5) == 128 && trigger(1.1) == 255
+}
+
+@repr(C) @derive(Copy)
+pub struct Motion {
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+// Keep signed subpixel remainders for each axis. The scroll direction on
+// the horizontal axis differs from Moonlight's high-resolution wheel API.
+@export("bm_motion")
+pub fn motion(mut rest: Motion, dx: f64, dy: f64, wheel: i32, precise: i32) -> HostPoint {
+    let scale = if wheel == 0 { 1.0 } else if precise != 0 { 3.0 } else { 120.0 }
+    let x = rest.x + (if wheel != 0 { -dx } else { dx }) * scale
+    let y = rest.y + dy * scale
+    rest.x = x.fract()
+    rest.y = y.fract()
+    HostPoint { x: x.to_i16(), y: y.to_i16() }
+}
+
+@repr(C) @derive(Copy)
+pub struct ButtonChange {
+    button: i32
+    mask: u32
+}
+
+// AppKit numbers right before middle. Moonlight numbers them in reverse.
+// Zero consumes a duplicate, negative leaves unsupported events local.
+// The sender commits the proposed mask only after a successful send.
+@export("bm_button")
+pub fn mouse_button(mask: u32, index: u64, down: i32) -> ButtonChange {
+    let buttons: [i32; 5] = [1, 3, 2, 4, 5]
+    if index >= buttons.len() { return ButtonChange { button: -1, mask } }
+    let bit = 1u32 << index.to_u32()
+    if ((mask & bit) != 0) == (down != 0) { return ButtonChange { button: 0, mask } }
+    ButtonChange { button: buttons[index], mask: mask ^ bit }
+}
+
+@repr(C) @derive(Copy)
+pub struct GamepadSlot { index: i32, mask: u16 }
+
+// Never move the other players when someone disconnects. A new device can
+// only reuse a vacant slot, and a failed arrival does not reserve the slot.
+@export("bm_join_gamepad")
+pub fn join_gamepad(mask: u16) -> GamepadSlot {
+    for i in 0..16 {
+        let bit = 1u16 << i.to_u16()
+        if (mask & bit) == 0 { return GamepadSlot { index: i.to_i32(), mask: mask | bit } }
+    }
+    GamepadSlot { index: -1, mask }
+}
+
+test "mouse and scroll accumulation preserve fractions, direction and saturation" {
+    let rest = Motion {}
+    let first = motion(mut rest, 0.5, -1.5, 0, 0)
+    let next = motion(mut rest, 0.5, -1.5, 0, 0)
+    assert first.x == 0 && first.y == -1 && next.x == 1 && next.y == -2
+    assert motion(mut rest, 1.0, 0.0, 1, 0).x == -120
+    assert motion(mut rest, -0.5, 0.0, 1, 1).x == 1
+    assert motion(mut rest, -0.5, 0.0, 1, 1).x == 2
+    let fast = motion(mut rest, 90000.0, -90000.0, 0, 0)
+    assert fast.x == 32767 && fast.y == -32768
+}
+
+test "mouse button transitions only commit on acceptance" {
+    let press = mouse_button(0, 1, 1)
+    assert press.button == 3 && press.mask == 2
+    assert mouse_button(press.mask, 1, 1).button == 0
+    assert mouse_button(press.mask, 1, 0).mask == 0
+    assert mouse_button(0, 2, 1).button == 2
+    assert mouse_button(0, 4, 1).button == 5
+    assert mouse_button(0, 5, 1).button == -1
+}
+
+test "gamepad slot assignment fills holes without renumbering" {
+    let pair = join_gamepad(2)
+    assert pair.index == 0 && pair.mask == 3
+    assert join_gamepad(0x7fff).index == 15
+    assert join_gamepad(0xffff).index == -1
 }

@@ -1,0 +1,130 @@
+namespace bloodmoon
+
+// AppKit physical key codes and NX device-side bits. Keep track of physical
+// Command separately. Pressing left Command releases the host Windows key,
+// so the forwarded key state alone cannot describe a two-Command chord.
+const right_command: u16 = 54
+const left_command: u16 = 55
+const shift: u16 = 56
+const option: u16 = 58
+const control: u16 = 59
+const right_shift: u16 = 60
+const right_option: u16 = 61
+const right_control: u16 = 62
+const left_cmd_mask: u64 = 0x08
+const right_cmd_mask: u64 = 0x10
+const command_flag: u64 = 0x100000
+
+@repr(C)
+pub struct Keyboard {
+    down: [u8; 128] = [0; 128]
+    commands: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct KeyEvent {
+    key: u16 = 0
+    modifiers: u8 = 0
+    handled: u8 = 0
+}
+
+fn held(k: Keyboard, code: u16) -> bool { k.down[code.to_u64()] != 0 }
+
+fn modifiers(k: Keyboard, extended: bool) -> u8 {
+    let mask: u8 = 0
+    if held(k, shift) || held(k, right_shift) { mask |= 1 }
+    if held(k, control) || held(k, right_control) { mask |= 2 }
+    if held(k, option) || held(k, right_option) { mask |= 4 }
+    if held(k, right_command) { mask |= 8 }
+    if extended { mask |= 16 }
+    mask
+}
+
+// Update state before computing modifiers. A failed Moonlight send rolls
+// back the single changed byte. Local shortcuts never mutate the key map.
+@export("bm_key_event")
+pub fn key_event(mut k: Keyboard, code: u16, down: u8, flags: u64, repeated: i32) -> KeyEvent {
+    if (flags & left_cmd_mask) != 0 { return KeyEvent {} }
+    if (flags & command_flag) != 0 && (k.commands != right_cmd_mask || !held(k, right_command)) {
+        return KeyEvent {}
+    }
+    if repeated != 0 { return KeyEvent { handled: 1 } }
+    let key = virtual_key(code)
+    if key == 0 { return KeyEvent {} }
+    if k.down[code.to_u64()] == down { return KeyEvent { handled: 1 } }
+    k.down[code.to_u64()] = down
+    KeyEvent { key: key & 0xff, modifiers: modifiers(k, (key & 0x100) != 0), handled: 1 }
+}
+
+fn command_keys(previous: u64, flags: u64, changed: i32) -> u64 {
+    let sides = flags & (left_cmd_mask | right_cmd_mask)
+    if sides != 0 || (flags & command_flag) == 0 { return sides }
+    // Aggregate-only events toggle the side that changed. Capture in the
+    // middle of an unknown chord leaves shortcuts local until both lift.
+    if previous == command_flag { return previous }
+    let next = previous
+    if changed == left_command.to_i32() { next ^= left_cmd_mask }
+    if changed == right_command.to_i32() { next ^= right_cmd_mask }
+    if next != 0 { next } else { command_flag }
+}
+
+// One bit per side. If capture sees only an aggregate flag, prefer a known
+// side, falling back to the left until a more precise snapshot arrives.
+fn sides(k: Keyboard, flags: u64, changed: i32, aggregate: u64, left_mask: u64,
+         right_mask: u64, left: u16, right: u16) -> u8 {
+    let bits: u8 = 0
+    if (flags & left_mask) != 0 { bits |= 1 }
+    if (flags & right_mask) != 0 { bits |= 2 }
+    if bits != 0 || (flags & aggregate) == 0 { return bits }
+    if held(k, left) != (changed == left.to_i32()) { bits |= 1 }
+    if held(k, right) != (changed == right.to_i32()) { bits |= 2 }
+    if bits == 0 { 1 } else { bits }
+}
+
+@repr(C) @derive(Copy)
+pub struct ModifierPlan {
+    shift: u8 = 0
+    control: u8 = 0
+    option: u8 = 0
+    command: u8 = 0
+    release: u8 = 0
+    handled: u8 = 0
+}
+
+@export("bm_sync_modifiers")
+pub fn sync_modifiers(mut k: Keyboard, flags: u64, changed: i32) -> ModifierPlan {
+    k.commands = command_keys(k.commands, flags, changed)
+    if k.commands != 0 && k.commands != right_cmd_mask { return ModifierPlan { release: 1 } }
+    let handled = changed == right_command.to_i32() ||
+        (changed >= shift.to_i32() && changed <= right_control.to_i32())
+    ModifierPlan {
+        shift: sides(k, flags, changed, 0x20000, 0x02, 0x04, shift, right_shift),
+        control: sides(k, flags, changed, 0x40000, 0x01, 0x2000, control, right_control),
+        option: sides(k, flags, changed, 0x80000, 0x20, 0x40, option, right_option),
+        command: if k.commands == right_cmd_mask { 1 } else { 0 },
+        handled: if handled { 1 } else { 0 },
+    }
+}
+
+test "keyboard state includes the transition itself and filters repeats and local shortcuts" {
+    let k = Keyboard {}
+    assert key_event(mut k, right_shift, 1, 0, 0).modifiers == 1
+    assert key_event(mut k, 13, 1, 0, 0).key == 0x57
+    assert key_event(mut k, 13, 1, 0, 0).key == 0
+    assert key_event(mut k, 13, 1, 0, 1).key == 0
+    assert key_event(mut k, 13, 0, command_flag, 0).handled == 0 && held(k, 13)
+    assert key_event(mut k, right_shift, 0, 0, 0).modifiers == 0
+    assert key_event(mut k, 13, 0, 0, 0).key == 0x57
+    assert key_event(mut k, 255, 1, 0, 0).handled == 0
+}
+
+test "unknown and two-sided Command chords stay local" {
+    let k = Keyboard {}
+    assert sync_modifiers(mut k, command_flag, -1).release == 1
+    assert sync_modifiers(mut k, command_flag, 54).release == 1
+    assert sync_modifiers(mut k, 0, 54).command == 0
+    assert sync_modifiers(mut k, command_flag, 54).command == 1
+    assert sync_modifiers(mut k, command_flag, 55).release == 1
+    assert sync_modifiers(mut k, command_flag, 54).release == 1
+    assert sync_modifiers(mut k, 0, 55).release == 0
+}

@@ -54,16 +54,15 @@ enum { Slots = 16 };
 - (void)connect:(GCController *)device {
     GCExtendedGamepad *pad = device.extendedGamepad;
     if (!_connected || !pad) return;
-    int slot = -1;
     for (int i = 0; i < Slots; i++) {
         if (_devices[i] == device) return;
-        if (!_devices[i] && slot < 0) slot = i;
     }
+    bloodmoon_GamepadSlot arrival = bm_join_gamepad(_mask);
+    int slot = arrival.index;
     if (slot < 0) return;
-    uint16_t mask = _mask | (1u << slot);
-    if (LiSendControllerArrivalEvent(slot, mask, controllerType(pad), buttons(pad, true),
+    if (LiSendControllerArrivalEvent(slot, arrival.mask, controllerType(pad), buttons(pad, true),
                                      LI_CCAP_ANALOG_TRIGGERS)) return;
-    _mask = mask;
+    _mask = arrival.mask;
     _devices[slot] = device;
     __weak BMControllers *owner = self;
     pad.valueChangedHandler = ^(GCExtendedGamepad *current, GCControllerElement *element) {
