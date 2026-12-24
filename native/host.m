@@ -29,6 +29,17 @@ static int number(NSString *value) {
     return (int)n;
 }
 
+// The host capability bits differ from the client's VIDEO_FORMAT bits for AV1.
+static int serverFormats(int codecs) {
+    int formats = 0;
+    if (codecs & SCM_H264) formats |= VIDEO_FORMAT_H264;
+    if (codecs & SCM_HEVC) formats |= VIDEO_FORMAT_H265;
+    if (codecs & SCM_HEVC_MAIN10) formats |= VIDEO_FORMAT_H265_MAIN10;
+    if (codecs & SCM_AV1_MAIN8) formats |= VIDEO_FORMAT_AV1_MAIN8;
+    if (codecs & SCM_AV1_MAIN10) formats |= VIDEO_FORMAT_AV1_MAIN10;
+    return formats;
+}
+
 static size_t receiveBody(char *bytes, size_t size, size_t count, void *context) {
     NSMutableData *data = (__bridge NSMutableData *)context;
     if (!size || count > (1024 * 1024 - data.length) / size) return 0;
@@ -357,7 +368,18 @@ done:
     NSString *version = field(info, @"appversion");
     NSString *gfe = field(info, @"GfeVersion");
     int codecs = number(field(info, @"ServerCodecModeSupport"));
-    if (!version.length || codecs < 0 || !(codecs & SCM_H264)) return [self fail:@"H.264 hosting unavailable."];
+    if (!version.length || codecs < 0) return [self fail:@"Sunshine did not report valid video capabilities."];
+    BOOL hdr = (config->supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0;
+    config->supportedVideoFormats &= serverFormats(codecs);
+    if (!config->supportedVideoFormats) {
+        return [self fail:hdr ? @"Sunshine cannot stream HDR with this codec. Check the host or turn off HDR." :
+            @"Sunshine and this Mac have no shared codec for this setting. Try Automatic."];
+    }
+    // Preserve the original default. For other automatic modes, the core
+    // negotiates AV1, then HEVC, then H.264 from the mutually supported set.
+    if (config->height == 1080 && config->fps == 60 && (config->supportedVideoFormats & VIDEO_FORMAT_H264)) {
+        config->supportedVideoFormats = VIDEO_FORMAT_H264;
+    }
 
     arc4random_buf(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));
     uint32_t keyID = arc4random();
@@ -369,9 +391,9 @@ done:
         [key appendFormat:@"%02x", (unsigned char)config->remoteInputAesKey[i]];
     }
     NSString *args = [NSString stringWithFormat:
-        @"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%d"
+        @"&appid=%d&mode=%dx%dx%d&hdrMode=%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%d"
          "&localAudioPlayMode=%d&surroundAudioInfo=%d&remoteControllersBitmap=0&gcmap=0&gcpersist=0%s",
-        chosen, config->width, config->height, config->fps, key, (int32_t)keyID, hostAudio,
+        chosen, config->width, config->height, config->fps, hdr, key, (int32_t)keyID, hostAudio,
         SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(config->audioConfiguration),
         LiGetLaunchUrlQueryParameters()];
     NSXMLElement *reply = [self get:resume ? @"/resume" : @"/launch" arguments:args];

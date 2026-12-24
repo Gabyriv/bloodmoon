@@ -50,7 +50,7 @@ int LiSendKeyboardEvent(short key, char event, char modifiers) {
     return 0;
 }
 int LiSendMousePositionEvent(short px, short py, short w, short h) {
-    assert(w == 1920 && h == 1080);
+    assert(w == 3840 && h == 2160);
     x = px; y = py;
     return 0;
 }
@@ -111,7 +111,7 @@ int main(void) {
         [TestApplication sharedApplication];
         TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        TestInput *input = [[TestInput alloc] initWithWindow:window];
+        TestInput *input = [[TestInput alloc] initWithWindow:window width:3840 height:2160];
         __block NSUInteger clickFlags = 0;
         BOOL (^mouse)(NSEventType, double, double) = ^BOOL(NSEventType type, double px, double py) {
             return [input handleEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(px, py)
@@ -130,9 +130,9 @@ int main(void) {
         assert(mouse(NSEventTypeLeftMouseDown, 480, 360) && input.controlling);
         assert(mouse(NSEventTypeLeftMouseUp, 480, 360) && !buttonEvents);
         assert(mouse(NSEventTypeLeftMouseDown, 480, 360) && button == BUTTON_LEFT);
-        assert(x == 960 && y == 540 && action == BUTTON_ACTION_PRESS);
+        assert(x == 1920 && y == 1080 && action == BUTTON_ACTION_PRESS);
         assert(mouse(NSEventTypeLeftMouseUp, 980, 0) && action == BUTTON_ACTION_RELEASE);
-        assert(x == 1919 && y == 1079);
+        assert(x == 3839 && y == 2159);
         assert(mouse(NSEventTypeRightMouseDown, 480, 360) && button == BUTTON_RIGHT);
         assert(mouse(NSEventTypeRightMouseUp, 480, 360) && action == BUTTON_ACTION_RELEASE);
         Motion *motion = [Motion new];

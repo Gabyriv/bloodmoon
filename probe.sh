@@ -13,14 +13,19 @@ if [[ ! -f $core/enet/CMakeLists.txt || ! -f $core/nanors/rs.c ]]; then
     exit 1
 fi
 
-# Homebrew bottles target the local macOS major release. Match their
+# Homebrew bottles can target the local macOS minor release. Match their
 # deployment target unless the caller selected a different compatible SDK.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1).0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1,2)}"
 blood=${BLOOD:-blood}
 cmake=${CMAKE:-cmake}
 openssl=${OPENSSL_ROOT_DIR:-$(brew --prefix openssl@3)}
 curl=${CURL_ROOT_DIR:-$(brew --prefix curl)}
 opus=${OPUS_ROOT_DIR:-$(brew --prefix opus)}
+dav1d=${DAV1D_ROOT_DIR:-$(brew --prefix dav1d)}
+if [[ ! -r $dav1d/lib/libdav1d.dylib || ! -r $dav1d/include/dav1d/dav1d.h ]]; then
+    echo "Missing AV1 header parser. Install dav1d or set DAV1D_ROOT_DIR." >&2
+    exit 1
+fi
 if [[ ! -r $opus/lib/libopus.dylib || ! -r $opus/include/opus/opus_multistream.h ]]; then
     echo "Missing libopus. Install opus or set OPUS_ROOT_DIR." >&2
     exit 1
@@ -40,16 +45,17 @@ done
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
 ln -sfn "$opus/lib/libopus.dylib" .build/libbm-opus.dylib
+ln -sfn "$dav1d/lib/libdav1d.dylib" .build/libbm-dav1d.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -Inative)
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -Inative)
 objects=()
 for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
-for unit in media endpoint host stream video controllers controls discovery artwork library; do
+for unit in media endpoint host stream video format controllers controls discovery artwork library; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -73,10 +79,13 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .b
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
 .build/discovery-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/format.o .build/libbm-dav1d.dylib \
+    -framework Foundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -o .build/format-test
+.build/format-test
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
-    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus}.dylib -lexpat \
+    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
     -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
     -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
     -framework CoreMedia -framework QuartzCore -o .build/library-test

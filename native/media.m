@@ -1,3 +1,6 @@
+#import "callback.h"
+#import "video.h"
+#include <pthread.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -57,58 +60,119 @@ static int map_luma(CVPixelBufferRef image) {
     return status;
 }
 
-int bm_probe_media(const uint8_t *sps, size_t sps_length, const uint8_t *pps, size_t pps_length,
-                   const uint8_t *nal, size_t length) {
-    enum { fixtureSize = 26 };
-    if (!nal || length != fixtureSize || (nal[0] & 0x1f) != 5) return -1;
-    @autoreleasepool {
-        const uint8_t *sets[] = {sps, pps};
-        const size_t sizes[] = {sps_length, pps_length};
-        CMVideoFormatDescriptionRef format = NULL;
-        CMBlockBufferRef data = NULL;
-        CMSampleBufferRef sample = NULL;
-        VTDecompressionSessionRef decoder = NULL;
-        NSDictionary *options = @{
-            (__bridge NSString *)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: @YES
-        };
-        NSDictionary *attributes = @{
-            (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
-            (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        };
+static int checkH264(void) {
+    // Annex B with start codes normalized to four bytes. Generated with:
+    // ffmpeg -f lavfi -i 'color=black:s=64x64,drawbox=x=16:y=32:w=48:h=32:color=white:t=fill'
+    //        -frames:v 1 -c:v libx264 -profile:v baseline -preset ultrafast -qp 12
+    //        -bsf:v filter_units=remove_types=6 -f h264 -
+    uint8_t sps[] = {
+        0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x0a, 0xda, 0x10, 0x9b, 0x01, 0x10, 0x00, 0x00,
+        0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xf1, 0x22, 0x6a
+    };
+    uint8_t pps[] = {0, 0, 0, 1, 0x68, 0xce, 0x03, 0xbc, 0x80};
+    uint8_t idr[] = {
+        0, 0, 0, 1, 0x65, 0x88, 0x84, 0x3a, 0x26, 0x28, 0x00, 0x0b, 0xef,
+        0xc9, 0xc9, 0xc9, 0xd7, 0x5d, 0x75, 0xd7, 0x58, 0xa0, 0x00, 0x3f,
+        0x05, 0x7d, 0xf5, 0xd7, 0x5d, 0x78
+    };
+    // Exercise the same fragmented picture path used by live video.
+    LENTRY tail = {NULL, (char *)idr + 12, sizeof(idr) - 12, BUFFER_TYPE_PICDATA};
+    LENTRY picture = {&tail, (char *)idr, 12, BUFFER_TYPE_PICDATA};
+    LENTRY params = {&picture, (char *)pps, sizeof(pps), BUFFER_TYPE_PPS};
+    LENTRY sequence = {&params, (char *)sps, sizeof(sps), BUFFER_TYPE_SPS};
+    DECODE_UNIT unit = {
+        .frameType = FRAME_TYPE_IDR,
+        .fullLength = sizeof(sps) + sizeof(pps) + sizeof(idr),
+        .bufferList = &sequence,
+    };
+    return bm_submit_decode_unit(&unit);
+}
 
-        // CoreMedia expects a big-endian NAL length. The stack buffer is borrowed
-        // only for this synchronous decode, with neither async nor reordering enabled.
-        uint8_t avcc[4 + fixtureSize] = {0, 0, 0, fixtureSize};
-        memcpy(avcc + 4, nal, length);
-        const size_t size = sizeof(avcc);
-        __block int result = -1;
-        OSStatus status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-            NULL, 2, sets, sizes, 4, &format);
-        if (status) goto done;
-        status = CMBlockBufferCreateWithMemoryBlock(
-            NULL, avcc, size, kCFAllocatorNull, NULL, 0, size, 0, &data);
-        if (status) goto done;
-        status = CMSampleBufferCreateReady(NULL, data, format, 1, 0, NULL, 1, &size, &sample);
-        if (status) goto done;
-        status = VTDecompressionSessionCreate(NULL, format, (__bridge CFDictionaryRef)options,
-                                               (__bridge CFDictionaryRef)attributes, NULL, &decoder);
-        if (status) goto done;
-        status = VTDecompressionSessionDecodeFrameWithOutputHandler(
-            decoder, sample, 0, NULL, ^(OSStatus error, VTDecodeInfoFlags flags,
-                                        CVImageBufferRef image, __unused CMTime pts, __unused CMTime duration) {
-                if (error) result = error;
-                else if (image && !(flags & kVTDecodeInfo_FrameDropped)) result = map_luma(image);
-            });
+// Single gray 10-bit 4:2:0 keyframes generated from FFmpeg's color filter.
+// HEVC uses libx265 at 128x128 with info=0. AV1 uses libsvtav1 at 3840x2160
+// with pred-struct=1. Both encode 505 in the upper ten bits of each luma word.
+static uint8_t hevc[] = {
+    0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00,
+    0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x3c, 0xba, 0x02, 0x40, 0x00, 0x00, 0x00, 0x01,
+    0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+    0x00, 0x3c, 0xa0, 0x10, 0x20, 0x20, 0x4d, 0x96, 0xe9, 0x29, 0x30, 0xbc, 0x05, 0xa8, 0x10, 0x10,
+    0x48, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x07, 0x81, 0x00, 0x00, 0x00, 0x01, 0x44,
+    0x01, 0xc0, 0x71, 0x83, 0x12, 0x00, 0x00, 0x01, 0x28, 0x01, 0xad, 0xc8, 0xf4, 0x70, 0xc7, 0xa7,
+    0x86, 0x35, 0xfb, 0xcb, 0xe8, 0x12, 0xc4, 0x6e, 0xed, 0x20, 0x07, 0x27, 0x5d, 0xd9, 0x09, 0x64,
+    0x0d, 0xf0,
+};
+static uint8_t av1[] = {
+    0x12, 0x00, 0x0a, 0x0f, 0x02, 0x00, 0x00, 0x72, 0x57, 0x7d, 0xff, 0x0d, 0xe2, 0x57, 0xca, 0x81,
+    0x01, 0x04, 0x82, 0x32, 0x2b, 0x10, 0x00, 0x86, 0xc0, 0x08, 0x20, 0x41, 0x00, 0x00, 0x00, 0x00,
+    0xed, 0x08, 0x76, 0xf9, 0xb6, 0x69, 0xc0, 0x9b, 0x71, 0x75, 0x77, 0x52, 0x9d, 0xef, 0xc1, 0x67,
+    0x0c, 0x81, 0xba, 0x66, 0xf6, 0x7e, 0xf8, 0xef, 0x95, 0x6b, 0x4c, 0x96, 0xa1, 0x00, 0xc6, 0x38,
+};
 
-    done:
-        if (decoder) {
-            VTDecompressionSessionInvalidate(decoder);
-            CFRelease(decoder);
+static int sendTenBit(int format, bool hdr) {
+    bool isAV1 = format == VIDEO_FORMAT_AV1_MAIN10;
+    char *data = (char *)(isAV1 ? av1 : hevc);
+    int length = isAV1 ? sizeof(av1) : sizeof(hevc);
+    LENTRY tail = {NULL, data + 5, length - 5, BUFFER_TYPE_PICDATA};
+    LENTRY head = {&tail, data, 5, BUFFER_TYPE_PICDATA};
+    DECODE_UNIT unit = {.frameType = FRAME_TYPE_IDR, .fullLength = length, .bufferList = &head, .hdrActive = hdr};
+    return bm_submit_decode_unit(&unit);
+}
+
+static void *deliver(void *context) {
+    STREAM_CONFIGURATION *config = context;
+    int format = config->supportedVideoFormats;
+    int status = bm_video_setup(format, config->width, config->height, config->fps, config, 0);
+    if (!status) {
+        if (format == VIDEO_FORMAT_H264) status = checkH264();
+        else {
+            // Simulate a refresh that spans two decoded frames. Only the
+            // newest one should reach the consumer, with its own HDR state.
+            status = sendTenBit(format, false);
+            if (!status) status = sendTenBit(format, true);
         }
-        if (sample) CFRelease(sample);
-        if (data) CFRelease(data);
-        if (format) CFRelease(format);
-        if (status || result) fprintf(stderr, "Media probe failed (decode %d, output %d)\n", status, result);
-        return status ? status : result;
+    }
+    bm_video_reset();
+    return (void *)(intptr_t)status;
+}
+
+static bool checkTenBit(CMSampleBufferRef sample, int width, int height) {
+    CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
+    CMFormatDescriptionRef desc = CMSampleBufferGetFormatDescription(sample);
+    CFTypeRef transfer = CMFormatDescriptionGetExtension(desc, kCMFormatDescriptionExtension_TransferFunction);
+    if (!transfer || !CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) ||
+        CVPixelBufferGetWidth(image) != (size_t)width || CVPixelBufferGetHeight(image) != (size_t)height ||
+        CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+        CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return false;
+    uint16_t *luma = CVPixelBufferGetBaseAddressOfPlane(image, 0);
+    bool ok = luma && (luma[0] >> 6) == 505;
+    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+    return ok;
+}
+
+static int probe(int format, int width, int height) {
+    STREAM_CONFIGURATION config = {.width = width, .height = height, .fps = 120, .supportedVideoFormats = format};
+    void *result;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, deliver, &config) || pthread_join(thread, &result)) return -1;
+    CMSampleBufferRef sample = bm_video_take();
+    if (!sample) return -1;
+    bool ok = !result && (format == VIDEO_FORMAT_H264 ? map_luma(CMSampleBufferGetImageBuffer(sample)) == 0 :
+        checkTenBit(sample, width, height));
+    CFRelease(sample);
+    return ok ? 0 : -1;
+}
+
+int bm_run_callback(void) {
+    @autoreleasepool {
+        if (probe(VIDEO_FORMAT_H264, 64, 64)) return -1;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
+            if (probe(VIDEO_FORMAT_H265_MAIN10, 128, 128)) return -1;
+            puts("PASS: HEVC Main 10 hardware decode and HDR metadata");
+        }
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) {
+            if (probe(VIDEO_FORMAT_AV1_MAIN10, 3840, 2160)) return -1;
+            puts("PASS: 4K AV1 Main 10 hardware decode and HDR metadata");
+        } else puts("SKIP: AV1 hardware decode unavailable");
+        return 0;
     }
 }

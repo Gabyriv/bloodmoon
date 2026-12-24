@@ -36,16 +36,18 @@ pub struct HostPoint {
 // AppKit points originate at bottom left. The host starts at the top left.
 // Ignore letterbox bars except when finishing a drag beyond the picture.
 @export("bm_host_point")
-pub fn host_point(x: f64, y: f64, width: f64, height: f64, dragging: i32) -> HostPoint {
+pub fn host_point(x: f64, y: f64, width: f64, height: f64, video_w: i16, video_h: i16, dragging: i32) -> HostPoint {
     let outside = HostPoint { x: -1, y: -1 }
-    if width <= 0.0 || height <= 0.0 { return outside }
-    let sx = width / 1920.0
-    let sy = height / 1080.0
+    if width <= 0.0 || height <= 0.0 || video_w <= 0 || video_h <= 0 { return outside }
+    let w = video_w.to_f64()
+    let h = video_h.to_f64()
+    let sx = width / w
+    let sy = height / h
     let scale = if sx < sy { sx } else { sy }
-    let u = (x - width / 2.0) / scale + 960.0
-    let v = (height / 2.0 - y) / scale + 540.0
-    if dragging == 0 && (u < 0.0 || u >= 1920.0 || v < 0.0 || v > 1080.0) { return outside }
-    HostPoint { x: std.num.clamp(u.to_i16(), 0, 1919), y: std.num.clamp(v.to_i16(), 0, 1079) }
+    let u = (x - width / 2.0) / scale + w / 2.0
+    let v = (height / 2.0 - y) / scale + h / 2.0
+    if dragging == 0 && (u < 0.0 || u >= w || v < 0.0 || v > h) { return outside }
+    HostPoint { x: std.num.clamp(u.to_i16(), 0, video_w - 1), y: std.num.clamp(v.to_i16(), 0, video_h - 1) }
 }
 
 @export("bm_stick")
@@ -68,16 +70,19 @@ test "physical keys preserve handedness and distinguish keypad Enter" {
 }
 
 test "pointer coordinates respect aspect fit, flip Y and clamp drags" {
-    let center = host_point(480.0, 270.0, 960.0, 540.0, 0)
+    let center = host_point(480.0, 270.0, 960.0, 540.0, 1920, 1080, 0)
     assert center.x == 960 && center.y == 540
-    let top = host_point(0.0, 750.0, 960.0, 960.0, 0)
+    let top = host_point(0.0, 750.0, 960.0, 960.0, 1920, 1080, 0)
     assert top.x == 0 && top.y == 0
-    assert host_point(0.0, 751.0, 960.0, 960.0, 0).x == -1
-    assert host_point(19.0, 270.0, 1000.0, 540.0, 0).x == -1
-    assert host_point(20.0, 270.0, 1000.0, 540.0, 0).x == 0
-    let drag = host_point(1000.0, -2.0, 960.0, 540.0, 1)
+    assert host_point(0.0, 751.0, 960.0, 960.0, 1920, 1080, 0).x == -1
+    assert host_point(19.0, 270.0, 1000.0, 540.0, 1920, 1080, 0).x == -1
+    assert host_point(20.0, 270.0, 1000.0, 540.0, 1920, 1080, 0).x == 0
+    let drag = host_point(1000.0, -2.0, 960.0, 540.0, 1920, 1080, 1)
     assert drag.x == 1919 && drag.y == 1079
-    assert host_point(0.0, 0.0, 0.0, 0.0, 1).x == -1
+    let pixel = host_point(960.5, 539.5, 1920.0, 1080.0, 3840, 2160, 0)
+    assert pixel.x == 1921 && pixel.y == 1081
+    assert host_point(960.0, 30.0, 960.0, 600.0, 2560, 1440, 1).x == 2559
+    assert host_point(0.0, 0.0, 0.0, 0.0, 1920, 1080, 1).x == -1
 }
 
 test "controller axes round and saturate" {

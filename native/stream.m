@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <VideoToolbox/VideoToolbox.h>
 #import "audio.h"
 #import "callback.h"
 #import "controls.h"
@@ -10,7 +11,9 @@
 // main thread and keep the window and connection state on the main thread.
 @interface BMPlayer ()
 @property NSWindow *window;
+@property NSScreen *screen;
 @property AVSampleBufferDisplayLayer *layer;
+@property CADisplayLink *displayLink;
 @property NSProgressIndicator *spinner;
 @property BMInput *input;
 @property NSTimer *timer;
@@ -20,12 +23,20 @@
 @property NSMenu *libraryMenu;
 @property id monitor;
 @property (copy) void (^completion)(int result);
-@property double lastProgress, lastReport, firstFrame, fps;
-@property uint64_t lastDecoded, reportedFrames;
+@property double lastProgress, lastReport, firstFrame, fps, lastRefresh;
+@property uint64_t lastDecoded, lastSubmitted, reportedFrames;
 - (void)finish:(int)result;
 @end
 
 static __weak BMPlayer *currentPlayer; // Main thread only.
+
+int bm_hardware_formats(void) {
+    int formats = 0;
+    if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) formats |= VIDEO_FORMAT_H264;
+    if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) formats |= VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_MAIN10;
+    if (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) formats |= VIDEO_FORMAT_AV1_MAIN8 | VIDEO_FORMAT_AV1_MAIN10;
+    return formats;
+}
 
 static void terminated(int error) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -61,11 +72,12 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     events.connectionTerminated = terminated;
     DECODER_RENDERER_CALLBACKS video;
     LiInitializeVideoCallbacks(&video);
+    video.setup = bm_video_setup;
     video.submitDecodeUnit = receive_frame;
     video.cleanup = bm_video_reset;
     AUDIO_RENDERER_CALLBACKS audio = bm_audio_callbacks();
     // Without DIRECT_SUBMIT Moonlight gives each decoder its own thread.
-    return LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, NULL, 0, NULL, 0);
+    return LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
 }
 
 @implementation BMPlayer {
@@ -77,7 +89,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 540)
                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                    NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-                                           backing:NSBackingStoreBuffered defer:NO];
+                                           backing:NSBackingStoreBuffered defer:NO screen:_screen];
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
     _window.title = @"Bloodmoon — Connecting…";
@@ -87,6 +99,16 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     NSView *view = _window.contentView;
     view.wantsLayer = YES;
     _layer = [AVSampleBufferDisplayLayer layer];
+    if (_config.supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) {
+#if __MAC_OS_X_VERSION_MIN_REQUIRED >= 260000
+        _layer.preferredDynamicRange = CADynamicRangeHigh;
+#elif __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) _layer.preferredDynamicRange = CADynamicRangeHigh;
+        else _layer.wantsExtendedDynamicRangeContent = YES;
+#else
+        _layer.wantsExtendedDynamicRangeContent = YES;
+#endif
+    }
     _layer.videoGravity = AVLayerVideoGravityResizeAspect;
     _layer.frame = view.bounds;
     _layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
@@ -101,7 +123,34 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [view addSubview:_spinner];
     [_window center];
     [_window makeKeyAndOrderFront:nil];
+    _displayLink = [_window displayLinkWithTarget:self selector:@selector(displayFrame:)];
+    [self updateRefreshRate];
+    [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [NSApp activate];
+}
+
+- (void)updateRefreshRate {
+    float peak = _window.screen.maximumFramesPerSecond ?: _config.fps;
+    float rate = fminf(peak, _config.fps);
+    _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(fminf(60, rate), rate, rate);
+}
+
+- (void)windowDidChangeScreen:(NSNotification *)note {
+    (void)note;
+    [self updateRefreshRate];
+}
+
+- (void)displayFrame:(CADisplayLink *)link {
+    _lastRefresh = link.timestamp;
+    bm_video_present();
+}
+
+- (NSString *)videoDescription {
+    int format = bm_video_format();
+    NSString *codec = (format & VIDEO_FORMAT_MASK_AV1) ? @"AV1" :
+        (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
+    NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
+    return [NSString stringWithFormat:@"%dx%d %@%@", _config.width, _config.height, codec, range];
 }
 
 - (void)updateTitle {
@@ -110,7 +159,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (_input.controlling) controls = _input.relative ? @"Relative mouse  ·  ⌘I to release" :
                                                        @"⌘I to release  ·  ⌘G for relative mouse";
     NSString *rate = _fps ? [NSString stringWithFormat:@"  ·  %.0f fps", _fps] : @"";
-    _window.title = [NSString stringWithFormat:@"Bloodmoon — 1080p%@  ·  %@", rate, controls];
+    _window.title = [NSString stringWithFormat:@"Bloodmoon — %@%@  ·  %@", self.videoDescription, rate, controls];
 }
 
 - (void)releaseControl:(id)sender {
@@ -154,20 +203,28 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     double now = CACurrentMediaTime();
+    // AppKit suspends the display link for an offscreen window. Keep the
+    // first-frame handshake and timed runs alive without an unbounded queue.
+    if (now - _lastRefresh > 0.1) bm_video_present();
     uint64_t frames = bm_video_frames();
     uint64_t decoded = bm_video_decoded();
-    if (decoded != _lastDecoded) {
-        _lastDecoded = decoded;
+    // While visible, a stuck renderer must time out even if the decoder is
+    // healthy. An obscured window may stop receiving refresh callbacks.
+    BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (frames != _lastSubmitted || (!visible && decoded != _lastDecoded)) {
         _lastProgress = now;
     }
+    _lastSubmitted = frames;
+    _lastDecoded = decoded;
     if (!_firstFrame && frames && _layer.readyForDisplay) {
         [_spinner stopAnimation:nil];
         [_spinner removeFromSuperview];
         _firstFrame = _lastReport = now;
         _reportedFrames = frames;
-        if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window];
+        if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
-        fprintf(stderr, "Playing 1920x1080 H.264. Close the window or press Command-W to disconnect.\n");
+        fprintf(stderr, "Playing %s. Requested %d fps at %d Mbps. Command-W disconnects.\n",
+                self.videoDescription.UTF8String, _config.fps, _config.bitrate / 1000);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     }
@@ -192,6 +249,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [_input releaseControl];
     _result = result;
     [_timer invalidate];
+    [_displayLink invalidate];
+    _displayLink = nil;
     _window.title = @"Bloodmoon — Disconnecting…";
     if (!_connected) LiInterruptConnection();
     dispatch_async(_worker, ^{
@@ -206,8 +265,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
             NSApp.mainMenu = self.libraryMenu;
             bm_host_cleanup();
             fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "
-                            "Decoded %llu, submitted %llu to the renderer (%.1f fps).\n",
-                    delivered, skipped, bm_video_decoded(), bm_video_frames(), bm_video_average_fps());
+                            "Decoded %llu, submitted %llu to the renderer (%.1f fps). "
+                            "Skipped %llu after decode. Mean display wait %.2f ms.\n",
+                    delivered, skipped, bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
+                    bm_video_decoded() - bm_video_frames(), bm_video_average_wait_ms());
             fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
             self.completion(self.result);
             self.completion = nil;
@@ -251,20 +312,31 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [self finish:0];
 }
 
-- (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection
-          appID:(int)appID resumeOnly:(BOOL)resumeOnly {
+- (NSString *)configureVideo:(BMVideoProfile)profile screen:(NSScreen *)screen {
+    int formats = profile.formats & bm_hardware_formats();
+    if (!formats) return @"This Mac cannot decode the selected codec in hardware. Choose Automatic or another codec.";
+    if ((formats & VIDEO_FORMAT_MASK_10BIT) && screen.maximumPotentialExtendedDynamicRangeColorComponentValue <= 1) {
+        return @"HDR needs a compatible display. Enable HDR in Displays settings or select SDR.";
+    }
     LiInitializeStreamConfiguration(&_config);
-    _config.width = 1920;
-    _config.height = 1080;
-    _config.fps = 60;
-    _config.bitrate = 20000;
+    _screen = screen;
+    _config.width = profile.height * 16 / 9;
+    _config.height = profile.height;
+    _config.fps = profile.fps;
+    _config.bitrate = profile.kbps;
+    _config.clientRefreshRateX100 = (int)screen.maximumFramesPerSecond * 100;
     _config.packetSize = 1392;
     _config.streamingRemotely = STREAM_CFG_AUTO;
-    _config.supportedVideoFormats = VIDEO_FORMAT_H264;
+    _config.supportedVideoFormats = formats;
     _config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
     _config.colorSpace = COLORSPACE_REC_709;
     _config.colorRange = COLOR_RANGE_LIMITED;
     _config.encryptionFlags = ENCFLG_ALL;
+    return nil;
+}
+
+- (BOOL)prepare:(BMHost *)request endpoint:(BMEndpoint *)endpoint selection:(NSString *)selection
+          appID:(int)appID resumeOnly:(BOOL)resumeOnly {
     LiInitializeServerInformation(&_server);
     return [request launch:endpoint selection:selection appID:appID resumeOnly:resumeOnly
                 hostAudio:_mute config:&_config server:&_server] == 0;
@@ -300,9 +372,14 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 @end
 
 int bm_stream(const char *host, int port, const char *app, int seconds, int resume_only,
-              int mute, int view_only) {
+              int mute, int view_only, const BMVideoProfile *profile) {
     @autoreleasepool {
         BMPlayer *player = [BMPlayer new];
+        NSString *error = [player configureVideo:*profile screen:NSScreen.mainScreen];
+        if (error) {
+            fprintf(stderr, "%s\n", error.UTF8String);
+            return 1;
+        }
         player.seconds = seconds;
         player.mute = mute != 0;
         player.viewOnly = view_only != 0;

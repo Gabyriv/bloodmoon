@@ -2,7 +2,6 @@
 #import "artwork.h"
 #import "discovery.h"
 #import "stream.h"
-#import <VideoToolbox/VideoToolbox.h>
 
 static NSColor *accent(void) {
     return [NSColor colorWithSRGBRed:0.94 green:0.26 blue:0.28 alpha:1];
@@ -89,6 +88,18 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
     return view;
 }
 
+static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id target, SEL action) {
+    NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [menu addItemsWithTitles:choices];
+    [menu setAccessibilityLabel:name];
+    menu.identifier = [@"quality." stringByAppendingString:name];
+    menu.autoenablesItems = NO;
+    menu.target = target;
+    menu.action = action;
+    [menu.widthAnchor constraintEqualToConstant:172].active = YES;
+    return menu;
+}
+
 @interface BMHostButton : NSButton
 @property BMEndpoint *endpoint;
 @end
@@ -106,6 +117,11 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
     NSView *_detail;
     NSStackView *_hosts;
     NSButton *_add, *_find, *_viewOnly, *_mute;
+    NSButton *_video, *_hdr;
+    NSPopUpButton *_resolution, *_rate, *_codec, *_bitrate;
+    NSPopover *_quality;
+    NSTextField *_displayInfo;
+    BMVideoProfile _profile;
     NSTextField *_address, *_hint;
     BMDiscovery *_discovery;
     BMEndpoint *_selected;
@@ -166,10 +182,15 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
     _viewOnly.toolTip = @"Disable keyboard, pointer and gamepad control";
     _mute = [NSButton checkboxWithTitle:@"Audio on host" target:nil action:nil];
     _mute.toolTip = @"Skip playback on this Mac and request audio on the computer";
+    _video = sidebarButton(@"", @"slider.horizontal.3", self, @selector(showQuality:));
+    _video.identifier = @"quality";
+    _video.toolTip = @"Video quality";
+    [self buildQuality];
     NSBox *divider = [NSBox new];
     divider.boxType = NSBoxSeparator;
     NSStackView *options = stack(@[label(@"Stream options", 12, NSFontWeightSemibold, NSColor.secondaryLabelColor),
-        _viewOnly, _mute], YES, 10);
+        _video, _viewOnly, _mute], YES, 10);
+    [options setCustomSpacing:3 afterView:options.arrangedSubviews.firstObject];
     NSStackView *column = stack(@[brand, _add, _find, list, divider, options], YES, 4);
     [column setCustomSpacing:20 afterView:brand];
     [column setCustomSpacing:22 afterView:_find];
@@ -195,6 +216,73 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
         [sidebar.leadingAnchor constraintEqualToAnchor:_sky.leadingAnchor constant:10],
         [sidebar.widthAnchor constraintEqualToConstant:_sky.sidebarWidth - 14]
     ]];
+}
+
+- (void)buildQuality {
+    SEL change = @selector(changeQuality:);
+    _resolution = picker(@"Resolution", @[@"1080p", @"1440p", @"4K"], self, change);
+    [_resolution itemAtIndex:0].tag = 1080;
+    [_resolution itemAtIndex:1].tag = 1440;
+    [_resolution itemAtIndex:2].tag = 2160;
+    _rate = picker(@"Frame rate", @[@"60 fps", @"120 fps"], self, change);
+    _codec = picker(@"Codec", @[@"Automatic", @"H.264", @"HEVC", @"AV1"], self, change);
+    _bitrate = picker(@"Bitrate", @[@"Auto"], self, change);
+    for (NSNumber *mbps in @[@10, @20, @35, @50, @75, @100, @150]) {
+        [_bitrate addItemWithTitle:[NSString stringWithFormat:@"%@ Mbps", mbps]];
+        _bitrate.lastItem.tag = mbps.integerValue;
+    }
+    _hdr = [NSButton checkboxWithTitle:@"Enable HDR" target:self action:change];
+    _displayInfo = label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    NSGridView *grid = [NSGridView gridViewWithViews:@[
+        @[[NSTextField labelWithString:@"Resolution"], _resolution],
+        @[[NSTextField labelWithString:@"Frame rate"], _rate],
+        @[[NSTextField labelWithString:@"Codec"], _codec],
+        @[[NSTextField labelWithString:@"Bitrate"], _bitrate],
+        @[NSGridCell.emptyContentView, _hdr]
+    ]];
+    grid.columnSpacing = 22;
+    grid.rowSpacing = 10;
+    grid.yPlacement = NSGridCellPlacementCenter;
+    NSStackView *content = stack(@[label(@"Video quality", 16, NSFontWeightSemibold, NSColor.labelColor),
+        grid, _displayInfo], YES, 15);
+    NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 312, 265)];
+    panel.appearance = _window.appearance;
+    inset(panel, content, 20, 20);
+    _quality = [NSPopover new];
+    _quality.behavior = NSPopoverBehaviorTransient;
+    _quality.contentViewController = [NSViewController new];
+    _quality.contentViewController.view = panel;
+    [self changeQuality:nil];
+}
+
+- (void)changeQuality:(id)sender {
+    (void)sender;
+    NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
+    BOOL edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
+    int hardware = bm_hardware_formats();
+    [_codec itemAtIndex:1].enabled = (hardware & VIDEO_FORMAT_H264) && !_hdr.state;
+    [_codec itemAtIndex:2].enabled = (hardware & VIDEO_FORMAT_MASK_H265) != 0;
+    [_codec itemAtIndex:3].enabled = (hardware & VIDEO_FORMAT_MASK_AV1) != 0;
+    _hdr.enabled = _hdr.state || (edr && _codec.indexOfSelectedItem != 1 && (hardware & VIDEO_FORMAT_MASK_10BIT));
+    _hdr.toolTip = @"Requires an HDR display and a 10-bit HEVC or AV1 host";
+    _displayInfo.stringValue = [NSString stringWithFormat:@"This display   ·   Up to %ld Hz   ·   %@",
+        (long)screen.maximumFramesPerSecond, edr ? @"HDR" : @"SDR"];
+    int height = (int)_resolution.selectedTag;
+    int fps = _rate.indexOfSelectedItem ? 120 : 60;
+    int codec = (int)_codec.indexOfSelectedItem;
+    int mbps = (int)_bitrate.selectedTag;
+    BMVideoProfile suggested = bm_profile(height, fps, codec, (int)_hdr.state, 0);
+    [_bitrate itemAtIndex:0].title = [NSString stringWithFormat:@"Auto · %d Mbps", suggested.kbps / 1000];
+    [_bitrate synchronizeTitleAndSelectedItem];
+    _profile = mbps ? bm_profile(height, fps, codec, (int)_hdr.state, mbps) : suggested;
+    _video.title = [NSString stringWithFormat:@"%@ · %@%@", _resolution.titleOfSelectedItem,
+        _rate.titleOfSelectedItem, _hdr.state ? @" · HDR" : @""];
+    [_video setAccessibilityLabel:[@"Video quality, " stringByAppendingString:_video.title]];
+}
+
+- (void)showQuality:(NSButton *)sender {
+    [self changeQuality:nil];
+    [_quality showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMaxX];
 }
 
 - (void)appendHostView:(NSView *)view {
@@ -230,7 +318,7 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
 
 - (void)reloadSidebar {
     _add.enabled = !_request;
-    _viewOnly.enabled = _mute.enabled = !_request;
+    _video.enabled = _viewOnly.enabled = _mute.enabled = !_request;
     _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
     _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
     for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
@@ -481,7 +569,7 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
     refresh.toolTip = @"Refresh apps (⌘R)";
     [refresh setAccessibilityLabel:@"Refresh apps"];
     NSStackView *title = stack(@[name, refresh], NO, 14);
-    NSString *status = @"Paired   ·   1080p at 60 fps";
+    NSString *status = @"Paired   ·   Choose an app to play";
     if (running) status = _apps.firstObject.identifier == running ?
         @"Session active   ·   Resume to reconnect" : @"Close the current app in Sunshine before switching.";
     NSTextField *subtitle = [NSTextField wrappingLabelWithString:status];
@@ -567,13 +655,11 @@ static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL a
     BMApp *app = _apps[row];
     BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
     if (action == BMHostBusy) return;
-    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) {
-        [self error:@"Hardware decoding for H.264 is unavailable on this Mac."];
-        return;
-    }
+    BMPlayer *player = [BMPlayer new];
+    NSString *error = [player configureVideo:_profile screen:_window.screen ?: NSScreen.mainScreen];
+    if (error) { [self error:error]; return; }
     BMEndpoint *host = _selected;
     BMHost *request = _request = [BMHost new];
-    BMPlayer *player = [BMPlayer new];
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
     [self progress:action == BMResume ? @"Resuming session…" : @"Starting stream…" pin:nil];

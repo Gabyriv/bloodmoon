@@ -1,0 +1,72 @@
+namespace bloodmoon
+
+@derive(Copy)
+struct Sequence {
+    start: u64
+    end: u64
+}
+
+// Sunshine sends low-overhead AV1 temporal units, not Annex B. Walk the
+// sized OBUs without copying the picture. Only the sequence header goes
+// into the decoder configuration record, including its OBU header and size.
+fn av1_sequence(data: [u8], keyframe: bool) -> Option<Sequence> {
+    let seq = Sequence { start: 0, end: 0 }
+    let at: u64 = 0
+    let picture = false
+    while at < data.len() {
+        let start = at
+        let header = data[at]
+        at += 1
+        if (header & 0x83) != 2 { return .None } // forbidden, has_size, reserved
+        if (header & 4) != 0 {
+            if at == data.len() || (data[at] & 7) != 0 { return .None }
+            at += 1
+        }
+        // AV1 permits padded LEB128 lengths up to eight bytes.
+        let size: u64 = 0
+        let shift: u64 = 0
+        loop {
+            if at == data.len() || shift >= 56 { return .None }
+            let byte = data[at]
+            at += 1
+            size |= (byte & 127).to_u64() << shift
+            if byte < 128 { break }
+            shift += 7
+        }
+        if size > data.len() - at { return .None }
+        at += size
+        match (header >> 3) & 15 {
+            1 if keyframe && !picture && seq.end == 0 && size > 0 && size <= 4096 => {
+                seq = Sequence { start: start, end: at }
+            },
+            2 if start == 0 && size == 0 => {}, // temporal delimiter
+            3 | 6 if size > 0 => picture = true, // frame header or complete frame
+            4 | 7 if picture && size > 0 => {}, // tile group or redundant frame header
+            5 | 15 => {}, // metadata or padding
+            _ => return .None,
+        }
+    }
+    if !picture || (keyframe && seq.end == 0) { return .None }
+    .Some(seq)
+}
+
+test "AV1 extracts one sized sequence OBU and accepts padded length and extension fields" {
+    let bytes = b"\x12\x00\x0a\x82\x00\xaa\xbb\x36\x00\x01\x10"
+    let parsed = av1_sequence(bytes, true)
+    assert parsed.is_some()
+    if parsed is .Some(seq) { assert seq.start == 2 && seq.end == 7 }
+    assert av1_sequence(b"\x12\x00\x1a\x01\x10\x22\x01\x01", false).is_some()
+}
+
+test "AV1 rejects truncated, oversized, unsized or ambiguous units before decode" {
+    assert av1_sequence(b"\x32\x01\x00", true).is_none()
+    assert av1_sequence(b"\x0a\x01\xff", true).is_none()
+    assert av1_sequence(b"\x0a\x01\xff\x0a\x01\xff\x32\x01\x00", true).is_none()
+    assert av1_sequence(b"\x0a\x01\xff\x32\x01\x00", false).is_none()
+    assert av1_sequence(b"\x32\x80\x80\x80\x80\x80\x80\x80\x80\x01", false).is_none()
+    assert av1_sequence(b"\x32\x81", false).is_none()
+    assert av1_sequence(b"\x32\x02\xff", false).is_none()
+    assert av1_sequence(b"\x36", false).is_none()
+    assert av1_sequence(b"\x30\x01\x00", false).is_none()
+    assert av1_sequence(b"\xb2\x00", false).is_none()
+}

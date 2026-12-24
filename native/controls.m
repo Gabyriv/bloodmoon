@@ -6,7 +6,8 @@
 
 // Implemented in src/input.blood.
 typedef struct { int16_t x, y; } HostPoint;
-extern HostPoint bm_host_point(double x, double y, double width, double height, int32_t dragging);
+extern HostPoint bm_host_point(double x, double y, double width, double height,
+                               int16_t videoWidth, int16_t videoHeight, int32_t dragging);
 extern uint16_t bm_virtual_key(uint16_t code);
 
 static const int mouseButtons[] = {BUTTON_LEFT, BUTTON_RIGHT, BUTTON_MIDDLE, BUTTON_X1, BUTTON_X2};
@@ -47,6 +48,7 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
 
 @implementation BMInput {
     __weak NSWindow *_window;
+    short _width, _height;
     BMControllers *_controllers;
     BOOL _keys[128];
     NSEventModifierFlags _commandKeys;
@@ -54,9 +56,13 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
     double _moveX, _moveY, _scrollX, _scrollY;
 }
 
-- (instancetype)initWithWindow:(NSWindow *)window {
+- (instancetype)initWithWindow:(NSWindow *)window width:(short)width height:(short)height {
     self = [super init];
-    if (self) _window = window;
+    if (self) {
+        _window = window;
+        _width = width;
+        _height = height;
+    }
     return self;
 }
 
@@ -192,7 +198,7 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
         if (!_buttons && !NSPointInRect(p, view.bounds)) return NO;
-        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _buttons != 0);
+        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, _buttons != 0);
         if (pos.x < 0) return NO;
     }
     if (!_controlling) {
@@ -215,7 +221,7 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
                 short y = accumulate(&_moveY, event.deltaY);
                 if (x || y) LiSendMouseMoveEvent(x, y);
             } else {
-                LiSendMousePositionEvent(pos.x, pos.y, 1920, 1080);
+                LiSendMousePositionEvent(pos.x, pos.y, _width, _height);
             }
             return YES;
         case NSEventTypeScrollWheel: {
@@ -238,7 +244,7 @@ static NSEventModifierFlags commandKeys(NSEventModifierFlags previous, NSEventMo
                         event.type == NSEventTypeOtherMouseDown;
             unsigned bit = 1u << i;
             if (!!(_buttons & bit) == down) return YES;
-            if (!_relative) LiSendMousePositionEvent(pos.x, pos.y, 1920, 1080);
+            if (!_relative) LiSendMousePositionEvent(pos.x, pos.y, _width, _height);
             if (!LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, mouseButtons[i]))
                 _buttons ^= bit;
             return YES;
