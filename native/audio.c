@@ -6,7 +6,7 @@
 
 // One Moonlight decoder thread and one real-time Core Audio consumer. Only
 // the owner advances each counter. Publish a whole packet before it is read.
-enum { CAPACITY = 8192, MAX_PACKET = 960, RESERVE = 480, MAX_DELAY = 1920 };
+enum { CAPACITY = 8192, MAX_PACKET = 960, RESERVE = 480, RECOVERY = 960, MAX_DELAY = 1920 };
 static struct {
     OpusMSDecoder *decoder;
     int packetFrames;
@@ -66,17 +66,17 @@ void bm_audio_render(float *samples, uint32_t frames) {
     uint64_t read = atomic_load_explicit(&audio.readAt, memory_order_relaxed);
     uint64_t write = atomic_load_explicit(&audio.writeAt, memory_order_acquire);
     uint32_t available = (uint32_t)(write - read);
-    // Retain 10 ms after the first pull, even on devices requesting 512 or
-    // more frames per callback. Avoid waiting for an unfillable partial packet.
-    uint32_t threshold = frames + RESERVE;
+    // Retain 10 ms after the first pull. After starvation, rebuffer 20 ms
+    // so the next device callback can be serviced even if a packet is late.
+    uint32_t threshold = frames + (audio.underruns ? RECOVERY : RESERVE);
     if (threshold > CAPACITY - MAX_PACKET) threshold = CAPACITY - MAX_PACKET;
     if (!audio.playing && available < threshold) {
         memset(samples, 0, 2 * frames * sizeof(float));
         return;
     }
-    // Discard stale frames after a device stall.
+    // Drop stale audio after a device stall, keeping the same recovery margin.
     if (available > frames + MAX_DELAY) {
-        uint32_t skip = available - frames - RESERVE;
+        uint32_t skip = available - frames - RECOVERY;
         audio.trimmed += skip;
         read += skip;
         available -= skip;

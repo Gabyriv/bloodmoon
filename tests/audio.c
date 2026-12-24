@@ -25,7 +25,7 @@ int main(void) {
     int error;
     OpusEncoder *encoder = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &error);
     assert(encoder && error == OPUS_OK);
-    float source[960], samples[960];
+    float source[960], samples[1024];
     for (int i = 0; i < 480; i++) {
         source[2 * i] = 0.5f * sinf(2 * M_PI * i / 48);
         source[2 * i + 1] = 0;
@@ -54,9 +54,23 @@ int main(void) {
             assert(left > frames * 0.1 && right < left * 0.1);
         }
         for (int i = 0; i < 80; i++) callbacks.decodeAndPlaySample((char *)packet, length);
-        // A backlog is trimmed on the consumer, then an underrun outputs silence.
-        for (int i = 0; i < 5; i++) bm_audio_render(samples, 480);
+        // After trimming a backlog, survive a second 512-frame device pull
+        // before the next network packet. A true underrun must output silence.
+        bm_audio_render(samples, 512);
+        bm_audio_render(samples, 512);
+        double tail = 0;
+        for (int i = 480; i < 512; i++) tail += fabs(samples[2 * i]);
+        assert(tail > 0.5);
+        for (int i = 0; i < 3; i++) bm_audio_render(samples, 480);
         check_silence(480);
+        // 30 ms queued is just short of a 512-frame pull plus 20 ms of recovery.
+        for (int i = 0; i < 1440 / frames; i++) callbacks.decodeAndPlaySample((char *)packet, length);
+        check_silence(512);
+        callbacks.decodeAndPlaySample((char *)packet, length);
+        bm_audio_render(samples, 512);
+        double resumed = 0;
+        for (int i = 0; i < 512; i++) resumed += fabs(samples[2 * i]);
+        assert(resumed > 1);
         callbacks.stop();
         callbacks.decodeAndPlaySample(NULL, 0);
         callbacks.cleanup();
