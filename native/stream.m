@@ -1,0 +1,237 @@
+#import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import "callback.h"
+#import "host.h"
+#import "video.h"
+
+// Moonlight owns a single global connection. Serialize start/stop off the
+// main thread and keep the window and connection state on the main thread.
+@interface BMPlayer : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@property NSWindow *window;
+@property AVSampleBufferDisplayLayer *layer;
+@property NSProgressIndicator *spinner;
+@property NSTimer *timer;
+@property dispatch_queue_t worker;
+@property BOOL stopping, connected;
+@property int result, seconds;
+@property double lastProgress, lastReport, firstFrame;
+@property uint64_t lastDecoded, reportedFrames;
+- (void)finish:(int)result;
+@end
+
+static void terminated(int error) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BMPlayer *player = (BMPlayer *)NSApp.delegate;
+        if (error) fprintf(stderr, "Sunshine disconnected (%d).\n", error);
+        [player finish:error || !player.firstFrame ? 1 : 0];
+    });
+}
+
+static void stage_failed(int stage, int error) {
+    fprintf(stderr, "Moonlight failed during %s (%d).\n", LiGetStageName(stage), error);
+}
+
+// Only Moonlight's serial decoder thread writes these counters. Read them
+// after LiStopConnection joins it. Gaps can include recovery and queue drops.
+static uint64_t delivered, skipped;
+static uint32_t previousFrame;
+
+static int receive_frame(PDECODE_UNIT unit) {
+    uint32_t number = (uint32_t)unit->frameNumber;
+    uint32_t distance = number - previousFrame;
+    if (delivered && distance > 1 && distance <= INT32_MAX) skipped += distance - 1;
+    previousFrame = number;
+    delivered++;
+    return bm_submit_decode_unit(unit);
+}
+
+static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config) {
+    delivered = skipped = 0;
+    CONNECTION_LISTENER_CALLBACKS events;
+    LiInitializeConnectionCallbacks(&events);
+    events.stageFailed = stage_failed;
+    events.connectionTerminated = terminated;
+    DECODER_RENDERER_CALLBACKS video;
+    LiInitializeVideoCallbacks(&video);
+    video.submitDecodeUnit = receive_frame;
+    video.cleanup = bm_video_reset;
+    // Without DIRECT_SUBMIT Moonlight gives us a dedicated decoder thread.
+    return LiStartConnection(server, config, &events, &video, NULL, NULL, 0, NULL, 0);
+}
+
+@implementation BMPlayer {
+    BOOL _didStart; // Accessed only on the session queue.
+}
+- (void)openWindow {
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 540)
+                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                           backing:NSBackingStoreBuffered defer:NO];
+    _window.releasedWhenClosed = NO;
+    _window.delegate = self;
+    _window.title = @"Bloodmoon — Connecting…";
+    _window.contentMinSize = NSMakeSize(480, 270);
+    _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    _window.backgroundColor = NSColor.blackColor;
+    NSView *view = _window.contentView;
+    view.wantsLayer = YES;
+    _layer = [AVSampleBufferDisplayLayer layer];
+    _layer.videoGravity = AVLayerVideoGravityResizeAspect;
+    _layer.frame = view.bounds;
+    _layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    [view.layer addSublayer:_layer];
+    bm_video_attach(_layer);
+
+    _spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(464, 254, 32, 32)];
+    _spinner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
+    _spinner.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _spinner.style = NSProgressIndicatorStyleSpinning;
+    [_spinner startAnimation:nil];
+    [view addSubview:_spinner];
+    [_window center];
+    [_window makeKeyAndOrderFront:nil];
+    [NSApp activate];
+}
+
+- (void)tick:(NSTimer *)timer {
+    (void)timer;
+    double now = CACurrentMediaTime();
+    uint64_t frames = bm_video_frames();
+    uint64_t decoded = bm_video_decoded();
+    if (decoded != _lastDecoded) {
+        _lastDecoded = decoded;
+        _lastProgress = now;
+    }
+    if (!_firstFrame && frames && _layer.readyForDisplay) {
+        [_spinner stopAnimation:nil];
+        [_spinner removeFromSuperview];
+        _window.title = @"Bloodmoon — 1080p";
+        _firstFrame = _lastReport = now;
+        _reportedFrames = frames;
+        fprintf(stderr, "Playing 1920x1080 H.264. Close the window or press Escape to disconnect.\n");
+    }
+    if (!_firstFrame && _window.miniaturized) _lastReport = now;
+    if (now - _lastProgress > 12 || (!_firstFrame && now - _lastReport > 12)) {
+        fprintf(stderr, "No playable video for 12 seconds.\n");
+        [self finish:1];
+        return;
+    }
+    if (_firstFrame && now - _lastReport >= 1) {
+        double fps = (frames - _reportedFrames) / (now - _lastReport);
+        _window.title = [NSString stringWithFormat:@"Bloodmoon — 1080p  ·  %.0f fps", fps];
+        _reportedFrames = frames;
+        _lastReport = now;
+    }
+    if (_seconds && _firstFrame && now - _firstFrame >= _seconds) [self finish:0];
+}
+
+- (void)finish:(int)result {
+    if (_stopping) return;
+    _stopping = YES;
+    _result = result;
+    [_timer invalidate];
+    _window.title = @"Bloodmoon — Disconnecting…";
+    if (!_connected) LiInterruptConnection();
+    dispatch_async(_worker, ^{
+        // LiStartConnection unwinds its own resources on failure.
+        if (self->_didStart) LiStopConnection();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            bm_video_attach(nil);
+            [self.window orderOut:nil];
+            [NSApp stop:nil];
+            // Wake the application loop even if no more input events arrive.
+            [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                      location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
+                      context:nil subtype:0 data1:0 data2:0] atStart:NO];
+        });
+    });
+}
+
+- (void)start:(SERVER_INFORMATION *)server config:(STREAM_CONFIGURATION *)config {
+    _worker = dispatch_queue_create("bloodmoon.session", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(_worker, ^{
+        int status = start_session(server, config);
+        self->_didStart = status == 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.stopping) return;
+            if (status) {
+                fprintf(stderr, "Could not start Moonlight (%d).\n", status);
+                [self finish:1];
+                return;
+            }
+            self.connected = YES;
+            self.lastProgress = self.lastReport = CACurrentMediaTime();
+            self.timer = [NSTimer timerWithTimeInterval:0.1 target:self selector:@selector(tick:)
+                                                   userInfo:nil repeats:YES];
+            [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
+        });
+    });
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    [self finish:0];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    [self finish:0];
+    return NSTerminateCancel;
+}
+@end
+
+int bm_stream(const char *host, int port, const char *app, int seconds, int resume_only) {
+    @autoreleasepool {
+        STREAM_CONFIGURATION config;
+        LiInitializeStreamConfiguration(&config);
+        config.width = 1920;
+        config.height = 1080;
+        config.fps = 60;
+        config.bitrate = 20000;
+        config.packetSize = 1392;
+        config.streamingRemotely = STREAM_CFG_AUTO;
+        config.supportedVideoFormats = VIDEO_FORMAT_H264;
+        config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+        config.colorSpace = COLORSPACE_REC_709;
+        config.colorRange = COLOR_RANGE_LIMITED;
+        config.encryptionFlags = ENCFLG_ALL;
+        SERVER_INFORMATION server;
+        LiInitializeServerInformation(&server);
+        if (bm_launch(host, port, app, resume_only != 0, &config, &server)) return 1;
+
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        BMPlayer *player = [BMPlayer new];
+        NSApp.delegate = player;
+        player.seconds = seconds;
+        NSMenu *menu = [NSMenu new];
+        NSMenu *actions = [NSMenu new];
+        [actions addItemWithTitle:@"Disconnect" action:@selector(performClose:) keyEquivalent:@"w"];
+        [actions addItemWithTitle:@"Quit Bloodmoon" action:@selector(terminate:) keyEquivalent:@"q"];
+        [menu addItemWithTitle:@"Bloodmoon" action:nil keyEquivalent:@""].submenu = actions;
+        NSApp.mainMenu = menu;
+        [player openWindow];
+        id keys = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            if (event.keyCode != 53) return event;
+            [player finish:0];
+            return nil;
+        }];
+        dispatch_source_t interrupt = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
+                                                            dispatch_get_main_queue());
+        void (*previous)(int) = signal(SIGINT, SIG_IGN);
+        dispatch_source_set_event_handler(interrupt, ^{ [player finish:0]; });
+        dispatch_resume(interrupt);
+        [player start:&server config:&config];
+        [NSApp run];
+        dispatch_source_cancel(interrupt);
+        signal(SIGINT, previous);
+        [NSEvent removeMonitor:keys];
+        NSApp.delegate = nil;
+        bm_host_cleanup();
+        fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "
+                        "Decoded %llu, submitted %llu to the renderer (%.1f fps).\n",
+                delivered, skipped, bm_video_decoded(), bm_video_frames(), bm_video_average_fps());
+        fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
+        return player.result;
+    }
+}

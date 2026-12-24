@@ -1,27 +1,14 @@
 namespace bloodmoon
 
 extern service Native {
+    fn pair(host: std.ffi.CStr, port: i32) -> i32 = "bm_pair";
+    fn list(host: std.ffi.CStr, port: i32) -> i32 = "bm_list";
+    fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32) -> i32 = "bm_stream";
     fn port(index: i32) -> u16 = "LiGetPortFromPortFlagIndex";
     fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported";
     fn run_callback() -> i32 = "bm_run_callback";
+    fn video_decode(sps: [u8], pps: [u8], avcc: [u8]) -> i32 = "bm_video_decode";
     fn decode(sps: [u8], pps: [u8], nal: [u8]) -> i32 = "bm_probe_media";
-}
-
-// The fixture uses a four-byte Annex B start code per entry.
-fn is_nal(data: [u8], kind: u8) -> bool {
-    data.len() >= 6 && data[0] == 0 && data[1] == 0 && data[2] == 0 &&
-        data[3] == 1 && (data[4] & 0x9f) == kind
-}
-
-// Borrow Moonlight's buffers only during this synchronous callback.
-// Return DR_OK (0) or DR_NEED_IDR (-1).
-@export("bm_submit")
-pub fn submit(sps: [u8], pps: [u8], pic: [u8]) -> i32 needs { Native } {
-    if !is_nal(sps, 7) || !is_nal(pps, 8) || !is_nal(pic, 5) {
-        return -1
-    }
-    let result = Native.decode(sps[4..sps.len()], pps[4..pps.len()], pic[4..pic.len()])
-    if result == 0 { 0 } else { -1 }
 }
 
 fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
@@ -43,26 +30,101 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { Native } { probe()? }
+const usage: str = "Usage\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n"
+
+struct Request {
+    command: str
+    host: str
+    port: i32 = 47989
+    app: str = "Desktop"
+    seconds: i32 = 0
 }
 
-test "recognizes IDR and rejects unexpected NAL headers" {
-    assert is_nal(b"\x00\x00\x00\x01\x65\x88", 5)
-    assert !is_nal(b"\x00\x00\x00\x01\x65\x88", 7)
-    assert !is_nal(b"\x00\x00\x00\x01\xe5\x88", 5)
-    assert !is_nal(b"\x00\x00\x00\x02\x65\x88", 5)
+fn positive(value: str, limit: i32) -> Option<i32> {
+    let n = try { std.num.parse_u32(value)? } catch {
+        std.Malformed { .. } | std.Overflow {} => return .None,
+    }
+    if n == 0 || n > limit.to_u32() { return .None }
+    .Some(n.to_i32())
 }
 
-test "short buffers cannot reach the decoder" {
-    assert !is_nal(b"", 5)
-    assert !is_nal(b"\x00\x00\x00\x01\x65", 5)
+fn parse_request(args: Vec<str>) -> Option<Request> {
+    if args.len() < 2 { return .None }
+    let parts = args[1].split(":")
+    if parts.is_empty() || parts.len() > 2 || parts[0].is_empty() { return .None }
+    let request = Request { command: args[0].clone(), host: parts[0].clone() }
+    if parts.len() == 2 {
+        let .Some(port) = positive(parts[1], 65535) else { return .None }
+        request.port = port
+    }
+    if request.command == "stream" || request.command == "resume" {
+        let at: u64 = 2
+        if at < args.len() && !args[at].starts_with("--") {
+            if args[at].is_empty() { return .None }
+            request.app = args[at].clone()
+            at += 1
+        }
+        if at < args.len() {
+            if args.len() != at + 2 || args[at] != "--seconds" { return .None }
+            let .Some(duration) = positive(args[at + 1], 86400) else { return .None }
+            request.seconds = duration
+        }
+    } else if args.len() != 2 || (request.command != "pair" && request.command != "list") {
+        return .None
+    }
+    .Some(request)
 }
 
-test "a non-IDR picture requests a new keyframe" {
-    let sps = b"\x00\x00\x00\x01\x67\x42"
-    let pps = b"\x00\x00\x00\x01\x68\xce"
-    let pic = b"\x00\x00\x00\x01\x41\x88"
-    let status = provide { Native } { submit(sps, pps, pic) }
-    assert status == -1
+fn execute(request: Request) -> i32 needs { Native, std.mem.Arena, std.sys.Stdio } fails { std.Malformed } {
+    let host = std.ffi.CStr.from_str(request.host)?
+    if request.command == "pair" { return Native.pair(host, request.port) }
+    if request.command == "list" { return Native.list(host, request.port) }
+    if Native.has_decoder(0x61766331) == 0 {
+        std.sys.Stdio.eprintln("VideoToolbox H.264 hardware decode unavailable")
+        return -1
+    }
+    let app = std.ffi.CStr.from_str(request.app)?
+    Native.stream(host, request.port, app, request.seconds, if request.command == "resume" { 1 } else { 0 })
+}
+
+fn run(args: Vec<str>) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.is_empty() || (args.len() == 1 && args[0] == "probe") { return probe()? }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(usage)?
+        return 0
+    }
+    let .Some(request) = parse_request(args) else {
+        std.sys.Stdio.eprintln(usage)
+        return 2
+    }
+    let status = provide { std.mem.Arena } {
+        try { execute(request)? } catch { std.Malformed { .. } => -1 }
+    }
+    if status == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { Native } { run(std.os.args())? }
+}
+
+test "stream defaults and explicit app, port and duration" {
+    let default_request = parse_request(["stream", "studio.local"])
+    assert default_request.is_some()
+    if default_request is .Some(r) {
+        assert r.host == "studio.local" && r.port == 47989 && r.app == "Desktop" && r.seconds == 0
+    }
+    let custom = parse_request(["stream", "127.0.0.1:48989", "Big Picture", "--seconds", "10"])
+    assert custom.is_some()
+    if custom is .Some(r) {
+        assert r.host == "127.0.0.1" && r.port == 48989 && r.app == "Big Picture" && r.seconds == 10
+    }
+}
+
+test "reject unknown commands, bad ports and incomplete flags" {
+    assert parse_request(["pair", "host:65536"]).is_none()
+    assert parse_request(["pair", "host:0"]).is_none()
+    assert parse_request(["list", "host", "app"]).is_none()
+    assert parse_request(["stream", "host", "--seconds"]).is_none()
+    assert parse_request(["stream", "host", "--seconds", "-4"]).is_none()
+    assert parse_request(["launch", "host"]).is_none()
 }
