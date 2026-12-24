@@ -123,7 +123,8 @@ static NSString *locatorFor(NSDictionary *record) {
     return [uuid.UUIDString isEqual:ref] ? ref : nil;
 }
 
-static BOOL store(int dir, BMEndpoint *host, NSDictionary *identity, BOOL migrating, NSString **error) {
+static BOOL store(int dir, BMEndpoint *host, NSDictionary *identity, BOOL migrating,
+                  NSDictionary **index, NSString **error) {
     if (!validIdentity(identity, error)) return NO;
     NSData *data = encode(identity);
     if (!data || data.length > 65536) return fail(error, @"Couldn’t encode the pairing.");
@@ -136,8 +137,9 @@ static BOOL store(int dir, BMEndpoint *host, NSDictionary *identity, BOOL migrat
         return fail(error, @"Couldn’t save this pairing. Unlock Keychain and try again.");
     }
     // A failed read-back or file write leaves the original file untouched.
-    if ([secret(item, error) isEqual:data] &&
-        publish(dir, host.recordPath.lastPathComponent, @{@"version": @2, @"credential": locator}, migrating)) {
+    NSDictionary *record = @{@"version": @2, @"credential": locator};
+    if ([secret(item, error) isEqual:data] && publish(dir, host.recordPath.lastPathComponent, record, migrating)) {
+        if (index) *index = record;
         return YES;
     }
     SecItemDelete((__bridge CFDictionaryRef)item);
@@ -147,21 +149,22 @@ static BOOL store(int dir, BMEndpoint *host, NSDictionary *identity, BOOL migrat
 BOOL BMSavePairing(BMEndpoint *host, NSDictionary *identity, NSString **error) {
     int dir = lockState(error);
     if (dir < 0) return NO;
-    BOOL ok = store(dir, host, identity, NO, error);
+    BOOL ok = store(dir, host, identity, NO, NULL, error);
     close(dir);
     return ok;
 }
 
-NSDictionary *BMLoadPairing(BMEndpoint *host, NSString **error) {
+NSDictionary *BMLoadPairing(BMEndpoint *host, NSDictionary **index, NSString **error) {
     int dir = lockState(error);
     if (dir < 0) return nil;
     NSDictionary *record = readFile(dir, host.recordPath.lastPathComponent, error);
     NSDictionary *identity = nil;
     if (record && !record[@"credential"] && !record[@"version"]) {
-        if (store(dir, host, record, YES, error)) identity = record;
+        if (store(dir, host, record, YES, index, error)) identity = record;
     } else if (record) {
         NSString *locator = locatorFor(record);
         if (locator) {
+            if (index) *index = record;
             NSData *data = secret(query(host, locator), error);
             if (data) {
                 NSDictionary *saved = decode(data);
@@ -171,6 +174,19 @@ NSDictionary *BMLoadPairing(BMEndpoint *host, NSString **error) {
     }
     close(dir);
     return identity;
+}
+
+// Never revive a forgotten pairing or attach delayed UI changes to a
+// newly paired identity. Only this host’s nonsecret choices go on disk.
+BOOL BMStoreSettings(BMEndpoint *host, NSString *credential, NSDictionary *settings) {
+    int dir = lockState(NULL);
+    if (dir < 0) return NO;
+    NSString *file = host.recordPath.lastPathComponent;
+    NSDictionary *old = readFile(dir, file, NULL);
+    BOOL ok = [locatorFor(old) isEqual:credential] &&
+        publish(dir, file, @{@"version": @2, @"credential": credential, @"settings": settings}, YES);
+    close(dir);
+    return ok;
 }
 
 BOOL BMForgetHost(BMEndpoint *host, NSString **error) {

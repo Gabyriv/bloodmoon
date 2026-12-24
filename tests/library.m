@@ -1,7 +1,7 @@
 // Drive the real AppKit controls against tests/host.py's temporary loopback
 // server. All successful API responses stop before opening a player window.
 #import "library.h"
-#import "host.h"
+#import "state.h"
 #include <assert.h>
 
 static NSView *root;
@@ -66,6 +66,10 @@ int main(int argc, const char **argv) {
             // Exercise the sidebar even for a host that is offline.
             [library.window setFrameOrigin:NSMakePoint(-4000, -4000)];
             [library.window orderBack:nil];
+            BMEndpoint *host = [BMEndpoint parse:address];
+            NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:host.recordPath]
+                                                                         error:NULL];
+            assert(!BMStoreSettings(host, NSUUID.UUID.UUIDString, @{}));
             NSButton *row = waitFor(address);
             for (NSString *action in @[@"Cancel", @"Forget Host"]) {
                 [row.menu performActionForItemAtIndex:0];
@@ -81,6 +85,7 @@ int main(int argc, const char **argv) {
             }
             waitFor(@"address");
             assert(!BMEndpoint.saved.count && !find(root, address));
+            assert(!BMStoreSettings(host, record[@"credential"], @{}) && !host.paired);
             return 0;
         }
         click(address);
@@ -98,11 +103,30 @@ int main(int argc, const char **argv) {
             return 0;
         }
         BOOL quality = [mode isEqual:@"quality"];
-        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || quality;
+        BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || [mode isEqual:@"restored"] || quality;
         NSButton *start = find(row, idle ? @"Play" : @"Resume");
         assert(start.enabled);
-        click(@"Audio on host");
-        click(@"View only");
+        NSButton *audio = waitFor(@"Audio on host");
+        NSButton *input = waitFor(@"View only");
+        NSButton *relative = waitFor(@"Relative mouse");
+        if ([mode isEqual:@"restored"]) {
+            assert(audio.state && input.state && relative.state && !relative.enabled);
+            assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
+            click(@"Add Computer");
+            assert(!audio.state && !input.state && !relative.state && relative.enabled);
+            assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
+            click(address);
+            waitFor(@"apps");
+            assert(audio.state && input.state && relative.state && !relative.enabled);
+            return 0;
+        }
+        if ([mode isEqual:@"idle"]) assert(input.state && !relative.enabled);
+        if (!audio.state) click(@"Audio on host");
+        if (quality) {
+            if (input.state) click(@"View only");
+            click(@"Relative mouse");
+        }
+        if (!input.state) click(@"View only");
         if (quality) {
             NSButton *summary = waitFor(@"quality");
             assert([summary.title isEqual:@"1080p · 60 fps"]);

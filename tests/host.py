@@ -78,10 +78,10 @@ def run(state, server, plain):
     gui_state = state / "gui"
     gui_state.mkdir(mode=0o700)
 
-    def cli(command, *args, success=False):
+    def cli(command, *args, success=False, port=http_port):
         server.seen, plain.seen = [], []
         result = subprocess.run(
-            [".build/bloodmoon", command, f"127.0.0.1:{http_port}", *args],
+            [".build/bloodmoon", command, f"127.0.0.1:{port}", *args],
             env={**os.environ, "BLOODMOON_STATE_DIR": str(state)},
             capture_output=True, text=True, timeout=15)
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
@@ -142,6 +142,12 @@ def run(state, server, plain):
     assert set(migrated) == {"version", "credential"} and migrated["version"] == 2
     assert profile.stat().st_mode & 0o777 == 0o600
     assert cli("forget").returncode == 2 and profile.read_bytes() == locator
+    # Even an exact copy cannot address a different endpoint's Keychain item.
+    wrong = state / f"127.0.0.1-{server.server_port}.plist"
+    wrong.write_bytes(locator)
+    wrong.chmod(0o600)
+    assert "missing from Keychain" in cli("list", port=server.server_port).stderr and not server.seen
+    wrong.unlink()
     # A stale locator must fail before any network access.
     profile.write_bytes(plistlib.dumps(migrated | {"credential": "00000000-0000-4000-8000-000000000000"}))
     try:
@@ -205,9 +211,17 @@ def run(state, server, plain):
     assert gui("replaced") == library + ["/applist"]
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
+    assert gui("restored") == library + library
+    saved = plistlib.loads(gui_profile.read_bytes())
+    assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0,
+                                 "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
+    # Malformed video settings must not disable view-only.
+    saved["settings"]["codec"] = ["invalid"]
+    gui_profile.write_bytes(plistlib.dumps(saved))
     for mode, running, path in [("idle", 0, "/launch"), ("active", 42, "/resume")]:
         assert gui(mode, running) == validated + [path]
         assert server.seen[-1][1]["appid"] == ["42"]
+        assert server.seen[-1][1]["mode"] == ["1920x1080x60"]
         assert server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     assert not gui("forget") and not gui_profile.exists() and not plain.seen
     cli("forget", "--confirm", success=True)
@@ -250,4 +264,4 @@ if __name__ == "__main__":
                         if (folder / f"127.0.0.1-{plain.server_port}.plist").is_file():
                             subprocess.run(cmd, env={**os.environ, "BLOODMOON_STATE_DIR": str(folder)},
                                            capture_output=True, timeout=15, check=True)
-        print("PASS: CLI and AppKit Keychain migration, forgetting, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")
+        print("PASS: CLI and AppKit Keychain migration, per-host settings, forgetting, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")

@@ -2,6 +2,7 @@
 #import "artwork.h"
 #import "discovery.h"
 #import "stream.h"
+#import "state.h"
 
 static NSColor *accent(void) {
     return [NSColor colorWithSRGBRed:0.94 green:0.26 blue:0.28 alpha:1];
@@ -116,7 +117,10 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMNightSky *_sky;
     NSView *_detail;
     NSStackView *_hosts;
-    NSButton *_add, *_find, *_viewOnly, *_mute;
+    NSButton *_add, *_find, *_viewOnly, *_mute, *_relative;
+    NSTextField *_optionsLabel;
+    NSString *_credential;
+    NSUInteger _saving;
     NSButton *_video, *_hdr;
     NSPopUpButton *_resolution, *_rate, *_codec, *_bitrate;
     NSPopover *_quality;
@@ -178,9 +182,11 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     _hosts.translatesAutoresizingMaskIntoConstraints = NO;
     NSScrollView *list = scrollView(_hosts);
     [_hosts.widthAnchor constraintEqualToAnchor:list.contentView.widthAnchor].active = YES;
-    _viewOnly = [NSButton checkboxWithTitle:@"View only" target:nil action:nil];
+    _viewOnly = [NSButton checkboxWithTitle:@"View only" target:self action:@selector(changeQuality:)];
     _viewOnly.toolTip = @"Disable keyboard, pointer and gamepad control";
-    _mute = [NSButton checkboxWithTitle:@"Audio on host" target:nil action:nil];
+    _mute = [NSButton checkboxWithTitle:@"Audio on host" target:self action:@selector(changeQuality:)];
+    _relative = [NSButton checkboxWithTitle:@"Relative mouse" target:self action:@selector(changeQuality:)];
+    _relative.toolTip = @"Use relative motion after you click to take control (⌘G)";
     _mute.toolTip = @"Skip playback on this Mac and request audio on the computer";
     _video = sidebarButton(@"", @"slider.horizontal.3", self, @selector(showQuality:));
     _video.identifier = @"quality";
@@ -188,8 +194,8 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     [self buildQuality];
     NSBox *divider = [NSBox new];
     divider.boxType = NSBoxSeparator;
-    NSStackView *options = stack(@[label(@"Stream options", 12, NSFontWeightSemibold, NSColor.secondaryLabelColor),
-        _video, _viewOnly, _mute], YES, 10);
+    _optionsLabel = label(@"Stream options", 12, NSFontWeightSemibold, NSColor.secondaryLabelColor);
+    NSStackView *options = stack(@[_optionsLabel, _video, _viewOnly, _relative, _mute], YES, 9);
     [options setCustomSpacing:3 afterView:options.arrangedSubviews.firstObject];
     NSStackView *column = stack(@[brand, _add, _find, list, divider, options], YES, 4);
     [column setCustomSpacing:20 afterView:brand];
@@ -255,8 +261,67 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     [self changeQuality:nil];
 }
 
+// Only semantic values are persisted. Combo box indexes for resolution,
+// bitrate and frame rate would change when new choices are inserted.
+- (NSDictionary *)settings {
+    return @{@"height": @(_resolution.selectedTag), @"fps": @(_rate.indexOfSelectedItem ? 120 : 60),
+             @"codec": @(_codec.indexOfSelectedItem), @"mbps": @(_bitrate.selectedTag),
+             @"hdr": @(_hdr.state), @"viewOnly": @(_viewOnly.state), @"hostAudio": @(_mute.state),
+             @"relative": @(_relative.state)};
+}
+
+static int setting(NSDictionary *settings, NSString *name) {
+    id value = settings[name];
+    if (![value isKindOfClass:NSNumber.class]) return -1;
+    NSData *digits = [[value stringValue] dataUsingEncoding:NSUTF8StringEncoding];
+    return bm_number(digits.bytes, digits.length);
+}
+
+- (void)restoreSettings:(NSDictionary *)saved {
+    int height = setting(saved, @"height"), fps = setting(saved, @"fps");
+    int codec = setting(saved, @"codec"), mbps = setting(saved, @"mbps");
+    BOOL hdr = setting(saved, @"hdr") == 1;
+    if (!bm_profile(height, fps, codec, hdr, mbps).formats || ![_bitrate.menu itemWithTag:mbps]) {
+        height = 1080;
+        fps = 60;
+        codec = mbps = 0;
+        hdr = NO;
+    }
+    [_resolution selectItemWithTag:height];
+    [_rate selectItemAtIndex:fps == 120 ? 1 : 0];
+    [_codec selectItemAtIndex:codec];
+    [_bitrate selectItemWithTag:mbps];
+    _hdr.state = hdr;
+    _viewOnly.state = setting(saved, @"viewOnly") == 1;
+    _mute.state = setting(saved, @"hostAudio") == 1;
+    _relative.state = setting(saved, @"relative") == 1;
+    [self changeQuality:nil];
+    [self savedStatus:YES];
+}
+
+- (void)savedStatus:(BOOL)saved {
+    _optionsLabel.stringValue = saved ? @"Stream options" : @"Settings not saved";
+    _optionsLabel.textColor = saved ? NSColor.secondaryLabelColor : NSColor.systemOrangeColor;
+    _optionsLabel.toolTip = saved ? nil : @"Check the saved host and folder permissions.";
+}
+
+- (void)saveSettings {
+    if (!_credential || !_selected) return;
+    BMEndpoint *host = _selected;
+    NSString *credential = _credential;
+    NSDictionary *settings = self.settings;
+    _saving++;
+    dispatch_async(_worker, ^{
+        BOOL saved = BMStoreSettings(host, credential, settings);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_saving--;
+            if ([credential isEqual:self->_credential]) [self savedStatus:saved];
+        });
+    });
+}
+
 - (void)changeQuality:(id)sender {
-    (void)sender;
+    _relative.enabled = !_request && !_viewOnly.state;
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
     BOOL edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
     int hardware = bm_hardware_formats();
@@ -280,6 +345,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     _video.title = [NSString stringWithFormat:@"%@ · %@%@", _resolution.titleOfSelectedItem,
         _rate.titleOfSelectedItem, _hdr.state ? @" · HDR" : @""];
     [_video setAccessibilityLabel:[@"Video quality, " stringByAppendingString:_video.title]];
+    if (sender) [self saveSettings];
 }
 
 - (void)showQuality:(NSButton *)sender {
@@ -327,6 +393,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 - (void)reloadSidebar {
     _add.enabled = !_request;
     _video.enabled = _viewOnly.enabled = _mute.enabled = !_request;
+    _relative.enabled = !_request && !_viewOnly.state;
     _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
     _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
     for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
@@ -385,6 +452,8 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     (void)sender;
     if (_request || _player) return;
     _selected = nil;
+    _credential = nil;
+    [self restoreSettings:nil];
     NSTextField *address = [NSTextField new];
     address.identifier = @"address";
     address.placeholderString = @"Hostname or IPv4 address";
@@ -437,10 +506,15 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
             [_address selectText:nil];
             break;
         case bloodmoon_HostTask_Pair:
+            _credential = nil;
             _selected = host;
             [self pair];
             break;
         case bloodmoon_HostTask_Library:
+            if (![_selected.address isEqual:host.address] || !_credential) {
+                _credential = nil;
+                [self restoreSettings:nil];
+            }
             _selected = host;
             [self loadApps];
             break;
@@ -578,7 +652,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self finished:request]) return;
             if (status) [self error:request.errorMessage];
-            else [self loadApps];
+            else [self loadAppsAfterPairing:YES];
         });
     });
 }
@@ -589,6 +663,10 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 }
 
 - (void)loadApps {
+    [self loadAppsAfterPairing:NO];
+}
+
+- (void)loadAppsAfterPairing:(BOOL)pairedNow {
     BMEndpoint *host = _selected;
     BMHost *request = _request = [BMHost new];
     [self progress:@"Loading apps…" pin:nil];
@@ -596,6 +674,11 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
         NSArray *apps = [request library:host];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self finished:request]) return;
+            if (request.credential && ![request.credential isEqual:self->_credential]) {
+                self->_credential = request.credential;
+                if (pairedNow) [self saveSettings];
+                else [self restoreSettings:request.settings];
+            }
             if (!apps) [self error:request.errorMessage];
             else [self displayApps:apps running:request.runningID];
         });
@@ -717,6 +800,14 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMHost *request = _request = [BMHost new];
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
+    player.relativeMouse = _relative.state == NSControlStateValueOn;
+    __weak BMLibrary *weakSelf = self;
+    player.relativeChanged = ^(BOOL relative) {
+        BMLibrary *library = weakSelf;
+        if (!library) return;
+        library->_relative.state = relative;
+        [library saveSettings];
+    };
     [self progress:action == BMResume ? @"Resuming session…" : @"Starting stream…" pin:nil];
     dispatch_async(_worker, ^{
         BOOL ready = [player prepare:request endpoint:host selection:app.name appID:app.identifier
@@ -754,8 +845,14 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
     [_discovery stop];
-    if (!_request && !_player) return NSTerminateNow;
+    if (!_request && !_player && !_saving) return NSTerminateNow;
     _quitting = YES;
+    if (!_request && !_player) {
+        dispatch_async(_worker, ^{
+            dispatch_async(dispatch_get_main_queue(), ^{ [NSApp replyToApplicationShouldTerminate:YES]; });
+        });
+        return NSTerminateLater;
+    }
     _request.cancelled = YES;
     [_player disconnect];
     return NSTerminateLater;

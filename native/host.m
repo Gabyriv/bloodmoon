@@ -131,7 +131,10 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         _clientID = [token() substringToIndex:16];
     } else {
         NSString *error = nil;
-        NSDictionary *record = BMLoadPairing(endpoint, &error);
+        NSDictionary *index = nil;
+        NSDictionary *record = BMLoadPairing(endpoint, &index, &error);
+        _credential = index[@"credential"];
+        if ([index[@"settings"] isKindOfClass:NSDictionary.class]) _settings = index[@"settings"];
         if (!record) {
             [self fail:error];
             return NO;

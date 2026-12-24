@@ -177,7 +177,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)toggleRelative:(id)sender {
     (void)sender;
+    if (!_input.controlling) return;
     [_input toggleRelative];
+    _relativeMouse = _input.relative;
+    if (_relativeChanged) _relativeChanged(_relativeMouse);
     [self updateTitle];
 }
 
@@ -196,7 +199,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (_stopping) return event;
     BOOL wasControlling = _input.controlling;
     if ([_input handleEvent:event]) {
-        if (wasControlling != _input.controlling) [self updateTitle];
+        if (wasControlling != _input.controlling) {
+            if (_input.controlling && _relativeMouse) [_input toggleRelative];
+            [self updateTitle];
+        }
         return nil;
     }
     if (!_input.controlling && event.type == NSEventTypeKeyDown && event.keyCode == 53 &&

@@ -28,6 +28,8 @@ BOOL BMPrivateDirectory(NSString *path);
 @property (atomic) BOOL cancelled;
 @property (readonly) NSString *errorMessage;
 @property (readonly) int runningID;
+@property (readonly) NSString *credential;
+@property (readonly) NSDictionary *settings;
 - (int)pair:(BMEndpoint *)endpoint showPIN:(void (^)(NSString *pin))show;
 - (int)forget:(BMEndpoint *)endpoint;
 - (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint;
