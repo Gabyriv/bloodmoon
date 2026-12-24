@@ -1,0 +1,666 @@
+#import "library.h"
+#import "artwork.h"
+#import "discovery.h"
+#import "stream.h"
+#import <VideoToolbox/VideoToolbox.h>
+
+static NSColor *accent(void) {
+    return [NSColor colorWithSRGBRed:0.94 green:0.26 blue:0.28 alpha:1];
+}
+
+static NSTextField *label(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) {
+    NSTextField *field = [NSTextField labelWithString:text];
+    field.font = [NSFont systemFontOfSize:size weight:weight];
+    field.textColor = color;
+    field.lineBreakMode = NSLineBreakByTruncatingTail;
+    return field;
+}
+
+static NSImage *symbol(NSString *name, CGFloat size) {
+    NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    return [image imageWithSymbolConfiguration:
+        [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium]];
+}
+
+static NSStackView *stack(NSArray<NSView *> *views, BOOL vertical, CGFloat spacing) {
+    NSStackView *view = [NSStackView stackViewWithViews:views];
+    view.orientation = vertical ? NSUserInterfaceLayoutOrientationVertical : NSUserInterfaceLayoutOrientationHorizontal;
+    view.alignment = vertical ? NSLayoutAttributeLeading : NSLayoutAttributeCenterY;
+    view.spacing = spacing;
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    return view;
+}
+
+static void inset(NSView *parent, NSView *view, CGFloat x, CGFloat y) {
+    [parent addSubview:view];
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [view.leadingAnchor constraintEqualToAnchor:parent.leadingAnchor constant:x],
+        [view.trailingAnchor constraintEqualToAnchor:parent.trailingAnchor constant:-x],
+        [view.topAnchor constraintEqualToAnchor:parent.topAnchor constant:y],
+        [view.bottomAnchor constraintEqualToAnchor:parent.bottomAnchor constant:-y]
+    ]];
+}
+
+static NSView *glass(NSView *content, CGFloat radius) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        NSGlassEffectView *view = [NSGlassEffectView new];
+        view.cornerRadius = radius;
+        view.contentView = content;
+        return view;
+    }
+#endif
+    NSVisualEffectView *view = [NSVisualEffectView new];
+    view.material = NSVisualEffectMaterialSidebar;
+    view.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    view.wantsLayer = YES;
+    view.layer.cornerRadius = radius;
+    view.layer.masksToBounds = YES;
+    inset(view, content, 0, 0);
+    return view;
+}
+
+static NSScrollView *scrollView(NSView *document) {
+    NSScrollView *scroll = [NSScrollView new];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.documentView = document;
+    return scroll;
+}
+
+static NSButton *button(NSString *title, id target, SEL action) {
+    NSButton *view = [NSButton buttonWithTitle:title target:target action:action];
+    view.controlSize = NSControlSizeLarge;
+    [view setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return view;
+}
+
+static NSButton *sidebarButton(NSString *title, NSString *icon, id target, SEL action) {
+    NSButton *view = [NSButton buttonWithTitle:title image:symbol(icon, 14) target:target action:action];
+    view.bordered = NO;
+    view.alignment = NSTextAlignmentLeft;
+    view.imageHugsTitle = YES;
+    view.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    view.imagePosition = NSImageLeading;
+    view.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [view.heightAnchor constraintEqualToConstant:30].active = YES;
+    return view;
+}
+
+@interface BMHostButton : NSButton
+@property BMEndpoint *endpoint;
+@end
+@implementation BMHostButton
+@end
+
+@interface BMList : NSStackView
+@end
+@implementation BMList
+- (BOOL)isFlipped { return YES; }
+@end
+
+@implementation BMLibrary {
+    BMNightSky *_sky;
+    NSView *_detail;
+    NSStackView *_hosts;
+    NSButton *_add, *_find, *_viewOnly, *_mute;
+    NSTextField *_address, *_hint;
+    BMDiscovery *_discovery;
+    BMEndpoint *_selected;
+    NSArray<BMApp *> *_apps;
+    int _runningID;
+    dispatch_queue_t _worker;
+    BMHost *_request;
+    BMPlayer *_player;
+    BOOL _quitting;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _worker = dispatch_queue_create("bloodmoon.host", DISPATCH_QUEUE_SERIAL);
+    _discovery = [BMDiscovery new];
+    __weak BMLibrary *weakSelf = self;
+    _discovery.changed = ^{ [weakSelf reloadSidebar]; };
+
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 600)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
+                  NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
+    _window.title = @"Bloodmoon";
+    _window.releasedWhenClosed = NO;
+    _window.delegate = self;
+    _window.titleVisibility = NSWindowTitleHidden;
+    _window.titlebarAppearsTransparent = YES;
+    _window.toolbarStyle = NSWindowToolbarStyleUnified;
+    _window.toolbar = [[NSToolbar alloc] initWithIdentifier:@"Library"];
+    _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    _window.contentMinSize = NSMakeSize(790, 510);
+    _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _sky = [BMNightSky new];
+    _sky.sidebarWidth = 246;
+    _window.contentView = _sky;
+    [self buildSidebar];
+    [self addComputer:nil];
+    [_window center];
+    return self;
+}
+
+- (void)buildSidebar {
+    NSImageView *mark = [NSImageView imageViewWithImage:BMMoonMark(30)];
+    NSTextField *name = label(@"Bloodmoon", 19, NSFontWeightBold, NSColor.labelColor);
+    NSStackView *brand = stack(@[mark, name], NO, 8);
+    _add = sidebarButton(@"Add Computer", @"plus.circle", self, @selector(addComputer:));
+    _find = sidebarButton(@"Find Nearby", @"dot.radiowaves.left.and.right", self, @selector(find:));
+    _find.toolTip = @"Look for Sunshine computers on this local network using Bonjour";
+    _hosts = [BMList new];
+    _hosts.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _hosts.alignment = NSLayoutAttributeLeading;
+    _hosts.spacing = 3;
+    _hosts.translatesAutoresizingMaskIntoConstraints = NO;
+    NSScrollView *list = scrollView(_hosts);
+    [_hosts.widthAnchor constraintEqualToAnchor:list.contentView.widthAnchor].active = YES;
+    _viewOnly = [NSButton checkboxWithTitle:@"View only" target:nil action:nil];
+    _viewOnly.toolTip = @"Disable keyboard, pointer and gamepad control";
+    _mute = [NSButton checkboxWithTitle:@"Audio on host" target:nil action:nil];
+    _mute.toolTip = @"Skip playback on this Mac and request audio on the computer";
+    NSBox *divider = [NSBox new];
+    divider.boxType = NSBoxSeparator;
+    NSStackView *options = stack(@[label(@"Stream options", 12, NSFontWeightSemibold, NSColor.secondaryLabelColor),
+        _viewOnly, _mute], YES, 10);
+    NSStackView *column = stack(@[brand, _add, _find, list, divider, options], YES, 4);
+    [column setCustomSpacing:20 afterView:brand];
+    [column setCustomSpacing:22 afterView:_find];
+    [column setCustomSpacing:16 afterView:divider];
+    [column setCustomSpacing:12 afterView:list];
+    for (NSView *view in @[_add, _find, list, divider]) {
+        [view.widthAnchor constraintEqualToAnchor:column.widthAnchor].active = YES;
+    }
+    NSView *panel = [NSView new];
+    [panel addSubview:column];
+    [NSLayoutConstraint activateConstraints:@[
+        [column.topAnchor constraintEqualToAnchor:panel.topAnchor constant:42],
+        [column.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:19],
+        [column.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],
+        [column.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-23],
+    ]];
+    NSView *sidebar = glass(panel, 22);
+    sidebar.translatesAutoresizingMaskIntoConstraints = NO;
+    [_sky addSubview:sidebar];
+    [NSLayoutConstraint activateConstraints:@[
+        [sidebar.topAnchor constraintEqualToAnchor:_sky.topAnchor constant:10],
+        [sidebar.bottomAnchor constraintEqualToAnchor:_sky.bottomAnchor constant:-10],
+        [sidebar.leadingAnchor constraintEqualToAnchor:_sky.leadingAnchor constant:10],
+        [sidebar.widthAnchor constraintEqualToConstant:_sky.sidebarWidth - 14]
+    ]];
+}
+
+- (void)appendHostView:(NSView *)view {
+    [_hosts addArrangedSubview:view];
+    [view.widthAnchor constraintEqualToAnchor:_hosts.widthAnchor].active = YES;
+}
+
+- (void)appendHosts:(NSArray<BMEndpoint *> *)hosts title:(NSString *)title empty:(NSString *)empty {
+    NSTextField *header = label(title, 12, NSFontWeightSemibold, NSColor.secondaryLabelColor);
+    [self appendHostView:header];
+    [_hosts setCustomSpacing:8 afterView:header];
+    if (!hosts.count) {
+        NSTextField *message = [NSTextField wrappingLabelWithString:empty];
+        message.textColor = NSColor.secondaryLabelColor;
+        message.font = [NSFont systemFontOfSize:12];
+        [self appendHostView:message];
+    }
+    for (BMEndpoint *endpoint in hosts) {
+        BMHostButton *row = [BMHostButton buttonWithTitle:endpoint.address image:symbol(@"desktopcomputer", 14)
+            target:self action:@selector(selectHost:)];
+        row.endpoint = endpoint;
+        row.toolTip = endpoint.address;
+        row.alignment = NSTextAlignmentLeft;
+        row.imageHugsTitle = YES;
+        row.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        row.bordered = NO;
+        row.enabled = !_request;
+        if ([endpoint.address isEqual:_selected.address]) row.contentTintColor = NSColor.systemOrangeColor;
+        [row.heightAnchor constraintEqualToConstant:30].active = YES;
+        [self appendHostView:row];
+    }
+}
+
+- (void)reloadSidebar {
+    _add.enabled = !_request;
+    _viewOnly.enabled = _mute.enabled = !_request;
+    _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
+    _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
+    for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
+    [self appendHosts:BMEndpoint.saved title:@"My computers" empty:@"Paired computers appear here."];
+    if (_discovery.browsing || _discovery.errorMessage) {
+        [_hosts setCustomSpacing:22 afterView:_hosts.arrangedSubviews.lastObject];
+        NSMutableArray *nearby = [NSMutableArray array];
+        for (BMEndpoint *endpoint in _discovery.endpoints) {
+            if (!endpoint.paired) [nearby addObject:endpoint];
+        }
+        [self appendHosts:nearby title:@"Nearby" empty:_discovery.errorMessage ?: @"Searching the local network…"];
+    }
+}
+
+- (void)resetDetail:(BOOL)compact {
+    [_detail removeFromSuperview];
+    _address = _hint = nil;
+    _apps = nil;
+    _sky.compact = compact;
+    _sky.needsDisplay = YES;
+    _detail = [NSView new];
+    _detail.translatesAutoresizingMaskIntoConstraints = NO;
+    [_sky addSubview:_detail];
+    [NSLayoutConstraint activateConstraints:@[
+        [_detail.leadingAnchor constraintEqualToAnchor:_sky.leadingAnchor constant:_sky.sidebarWidth],
+        [_detail.trailingAnchor constraintEqualToAnchor:_sky.trailingAnchor],
+        [_detail.topAnchor constraintEqualToAnchor:_sky.topAnchor],
+        [_detail.bottomAnchor constraintEqualToAnchor:_sky.bottomAnchor],
+    ]];
+    [self reloadSidebar];
+}
+
+- (void)message:(NSString *)title text:(NSString *)text controls:(NSArray<NSView *> *)controls {
+    [self resetDetail:NO];
+    NSTextField *heading = label(title, 27, NSFontWeightBold, NSColor.labelColor);
+    NSTextField *subtitle = [NSTextField wrappingLabelWithString:text];
+    subtitle.font = [NSFont systemFontOfSize:14];
+    subtitle.alignment = NSTextAlignmentCenter;
+    subtitle.textColor = NSColor.secondaryLabelColor;
+    NSStackView *content = stack(@[heading, subtitle], YES, 9);
+    content.alignment = NSLayoutAttributeCenterX;
+    [content setCustomSpacing:23 afterView:subtitle];
+    for (NSView *view in controls) [content addArrangedSubview:view];
+    [_detail addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.widthAnchor constraintEqualToConstant:452],
+        [content.centerXAnchor constraintEqualToAnchor:_detail.centerXAnchor],
+        [NSLayoutConstraint constraintWithItem:content attribute:NSLayoutAttributeCenterY relatedBy:NSLayoutRelationEqual
+                                        toItem:_detail attribute:NSLayoutAttributeCenterY multiplier:1.38 constant:0],
+        [heading.widthAnchor constraintLessThanOrEqualToAnchor:content.widthAnchor],
+        [subtitle.widthAnchor constraintEqualToAnchor:content.widthAnchor]
+    ]];
+}
+
+- (void)addComputer:(id)sender {
+    (void)sender;
+    if (_request || _player) return;
+    _selected = nil;
+    NSTextField *address = [NSTextField new];
+    address.identifier = @"address";
+    address.placeholderString = @"Hostname or IPv4 address";
+    address.font = [NSFont systemFontOfSize:15];
+    address.bordered = NO;
+    address.drawsBackground = NO;
+    address.focusRingType = NSFocusRingTypeNone;
+    address.target = self;
+    address.action = @selector(connect:);
+    [address setAccessibilityLabel:@"Sunshine host address"];
+    NSButton *connect = button(@"Connect", self, @selector(connect:));
+    connect.bezelColor = accent();
+    connect.keyEquivalent = @"\r";
+    NSImageView *icon = [NSImageView imageViewWithImage:symbol(@"desktopcomputer", 17)];
+    icon.contentTintColor = NSColor.secondaryLabelColor;
+    NSStackView *row = stack(@[icon, address, connect], NO, 12);
+    row.distribution = NSStackViewDistributionFill;
+    [address setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [address setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSView *container = [NSView new];
+    row.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 0);
+    inset(container, row, 9, 9);
+    NSView *form = glass(container, 24);
+    [form.widthAnchor constraintEqualToConstant:444].active = YES;
+    [form.heightAnchor constraintEqualToConstant:56].active = YES;
+    NSTextField *hint = label(@"For a custom port, use a name like studio.local:48989.", 12,
+                              NSFontWeightRegular, NSColor.secondaryLabelColor);
+    [self message:@"Add a computer" text:@"Enter the address of a computer running Sunshine." controls:@[form, hint]];
+    _address = address;
+    _hint = hint;
+    [_window makeFirstResponder:address];
+}
+
+- (void)find:(id)sender {
+    (void)sender;
+    if (_discovery.browsing) {
+        [_discovery stop];
+        [self reloadSidebar];
+    } else {
+        [_discovery startOnInterface:0];
+    }
+}
+
+- (void)selectHost:(BMHostButton *)sender {
+    if (_request || _player) return;
+    if (sender.endpoint.paired) {
+        _selected = sender.endpoint;
+        [self loadApps];
+    } else {
+        BMEndpoint *target = sender.endpoint;
+        [self addComputer:nil];
+        _address.stringValue = target.address;
+        [_address selectText:nil];
+    }
+}
+
+- (void)editAddress:(id)sender {
+    (void)sender;
+    NSString *previous = _selected.address;
+    [self addComputer:nil];
+    _address.stringValue = previous ?: @"";
+    [_address selectText:nil];
+}
+
+- (void)connect:(id)sender {
+    (void)sender;
+    if (_request || _player || !_address) return;
+    NSString *value = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    _selected = [BMEndpoint parse:value];
+    if (!_selected) {
+        _hint.stringValue = @"Enter a DNS name or IPv4 address and an optional port from 1 to 65535.";
+        _hint.textColor = NSColor.systemOrangeColor;
+        [_address selectText:nil];
+        return;
+    }
+    if (_selected.paired) [self loadApps];
+    else [self pair];
+}
+
+- (void)progress:(NSString *)title pin:(NSString *)pin {
+    NSButton *cancel = button(@"Cancel", self, @selector(cancel:));
+    cancel.keyEquivalent = @"\e";
+    if (pin) {
+        NSTextField *digits = label(pin, 42, NSFontWeightSemibold, NSColor.labelColor);
+        digits.font = [NSFont monospacedDigitSystemFontOfSize:42 weight:NSFontWeightSemibold];
+        digits.identifier = @"pairingPIN";
+        [digits setAccessibilityLabel:@"Pairing PIN"];
+        [self message:title text:[NSString stringWithFormat:
+            @"On %@, open Sunshine’s PIN page and enter this code for Bloodmoon.", _selected.address]
+            controls:@[digits, cancel]];
+    } else {
+        NSProgressIndicator *spinner = [NSProgressIndicator new];
+        spinner.style = NSProgressIndicatorStyleSpinning;
+        spinner.controlSize = NSControlSizeSmall;
+        [spinner startAnimation:nil];
+        [self message:title text:_selected.address controls:@[stack(@[spinner, cancel], NO, 12)]];
+    }
+}
+
+- (void)cancel:(id)sender {
+    (void)sender;
+    _request.cancelled = YES;
+    [self message:@"Cancelling…" text:_selected.address controls:@[]];
+}
+
+- (BOOL)finished:(BMHost *)request {
+    _request = nil;
+    if (_quitting) {
+        [NSApp replyToApplicationShouldTerminate:YES];
+        return NO;
+    }
+    if (request.cancelled) {
+        [self editAddress:nil];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)error:(NSString *)message {
+    NSButton *retry = button(_selected.paired ? @"Refresh Apps" : @"Pair Again", self, @selector(retry:));
+    retry.bezelColor = accent();
+    NSTextField *host = label(_selected.address, 13, NSFontWeightMedium, NSColor.secondaryLabelColor);
+    host.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    [host.widthAnchor constraintLessThanOrEqualToConstant:444].active = YES;
+    [self message:@"Connection failed" text:message ?: @"Check that Sunshine is running and try again."
+         controls:@[host, stack(@[button(@"Edit Address", self, @selector(editAddress:)), retry], NO, 12)]];
+}
+
+- (void)retry:(id)sender {
+    (void)sender;
+    if (_request || _player || !_selected) return;
+    if (_selected.paired) [self loadApps];
+    else [self pair];
+}
+
+- (void)pair {
+    BMEndpoint *host = _selected;
+    BMHost *request = _request = [BMHost new];
+    [self progress:@"Requesting a PIN…" pin:nil];
+    dispatch_async(_worker, ^{
+        int status = [request pair:host showPIN:^(NSString *pin) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_request == request && !request.cancelled) [self progress:@"Pair with Sunshine" pin:pin];
+            });
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self finished:request]) return;
+            if (status) [self error:request.errorMessage];
+            else [self loadApps];
+        });
+    });
+}
+
+- (void)refresh:(id)sender {
+    (void)sender;
+    if (_request || _player) return;
+    if (_selected.paired) [self loadApps];
+    else [self reloadSidebar];
+}
+
+- (void)loadApps {
+    BMEndpoint *host = _selected;
+    BMHost *request = _request = [BMHost new];
+    [self progress:@"Loading apps…" pin:nil];
+    dispatch_async(_worker, ^{
+        NSArray *apps = [request library:host];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self finished:request]) return;
+            if (!apps) [self error:request.errorMessage];
+            else [self displayApps:apps running:request.runningID];
+        });
+    });
+}
+
+- (void)displayApps:(NSArray<BMApp *> *)apps running:(int)running {
+    [self resetDetail:YES];
+    NSMutableArray *ordered = apps.mutableCopy;
+    for (BMApp *app in apps) {
+        if (app.identifier != running) continue;
+        [ordered removeObject:app];
+        [ordered insertObject:app atIndex:0];
+        break;
+    }
+    _apps = ordered;
+    _runningID = running;
+    NSTextField *name = label(_selected.address, 25, NSFontWeightBold, NSColor.labelColor);
+    name.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    name.toolTip = _selected.address;
+    NSButton *refresh = [NSButton buttonWithImage:symbol(@"arrow.clockwise", 16) target:self action:@selector(refresh:)];
+    refresh.toolTip = @"Refresh apps (⌘R)";
+    [refresh setAccessibilityLabel:@"Refresh apps"];
+    NSStackView *title = stack(@[name, refresh], NO, 14);
+    NSString *status = @"Paired   ·   1080p at 60 fps";
+    if (running) status = _apps.firstObject.identifier == running ?
+        @"Session active   ·   Resume to reconnect" : @"Close the current app in Sunshine before switching.";
+    NSTextField *subtitle = [NSTextField wrappingLabelWithString:status];
+    subtitle.textColor = NSColor.secondaryLabelColor;
+
+    NSTableView *table = [NSTableView new];
+    table.headerView = nil;
+    table.identifier = @"apps";
+    table.backgroundColor = NSColor.clearColor;
+    table.style = NSTableViewStylePlain;
+    table.rowHeight = 62;
+    table.intercellSpacing = NSMakeSize(0, 8);
+    table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+    table.allowsEmptySelection = YES;
+    table.doubleAction = @selector(playSelected:);
+    table.target = self;
+    [table setAccessibilityLabel:@"Sunshine applications"];
+    NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"app"];
+    column.resizingMask = NSTableColumnAutoresizingMask;
+    [table addTableColumn:column];
+    table.delegate = self;
+    table.dataSource = self;
+    NSScrollView *list = scrollView(table);
+    NSTextField *caption = label(apps.count ? @"Applications" : @"No apps available. Add an app in Sunshine, then refresh.",
+                                 15, NSFontWeightSemibold, NSColor.labelColor);
+    NSStackView *content = stack(@[title, subtitle, caption, list], YES, 8);
+    [content setCustomSpacing:50 afterView:subtitle];
+    content.edgeInsets = NSEdgeInsetsMake(67, 40, 24, 40);
+    inset(_detail, content, 0, 0);
+    [NSLayoutConstraint activateConstraints:@[
+        [title.widthAnchor constraintLessThanOrEqualToAnchor:_detail.widthAnchor constant:-80],
+        [subtitle.widthAnchor constraintEqualToAnchor:_detail.widthAnchor constant:-80],
+        [list.widthAnchor constraintEqualToAnchor:_detail.widthAnchor constant:-80],
+    ]];
+    [table reloadData];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table {
+    (void)table;
+    return _apps.count;
+}
+
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    (void)table; (void)column;
+    BMApp *app = _apps[row];
+    BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
+    NSView *card = [NSView new];
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = 13;
+    card.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.065].CGColor;
+    NSImageView *icon = [NSImageView imageViewWithImage:symbol(
+        [app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame ? @"display" : @"gamecontroller", 23)];
+    [icon.widthAnchor constraintEqualToConstant:34].active = YES;
+    icon.contentTintColor = action == BMResume ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+    NSTextField *title = label(app.name, 15, NSFontWeightMedium, NSColor.labelColor);
+    title.toolTip = app.name;
+    [title setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSButton *play = button(action == BMResume ? @"Resume" : @"Play", self, @selector(play:));
+    play.enabled = action != BMHostBusy;
+    play.tag = row;
+    play.image = symbol(@"play.fill", 11);
+    play.imagePosition = NSImageLeading;
+    play.imageHugsTitle = YES;
+    if (action == BMResume) play.bezelColor = accent();
+    [play setAccessibilityLabel:[NSString stringWithFormat:@"%@ %@", play.title, app.name]];
+    [play.widthAnchor constraintEqualToConstant:108].active = YES;
+    NSStackView *items = stack(@[icon, title, play], NO, 14);
+    items.distribution = NSStackViewDistributionFill;
+    inset(card, items, 16, 4);
+    return card;
+}
+
+- (void)playSelected:(NSTableView *)table {
+    [self startApp:table.clickedRow];
+}
+
+- (void)play:(NSButton *)sender {
+    [self startApp:sender.tag];
+}
+
+- (void)startApp:(NSInteger)row {
+    if (_request || _player || row < 0 || (NSUInteger)row >= _apps.count) return;
+    BMApp *app = _apps[row];
+    BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
+    if (action == BMHostBusy) return;
+    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) {
+        [self error:@"Hardware decoding for H.264 is unavailable on this Mac."];
+        return;
+    }
+    BMEndpoint *host = _selected;
+    BMHost *request = _request = [BMHost new];
+    BMPlayer *player = [BMPlayer new];
+    player.mute = _mute.state == NSControlStateValueOn;
+    player.viewOnly = _viewOnly.state == NSControlStateValueOn;
+    [self progress:action == BMResume ? @"Resuming session…" : @"Starting stream…" pin:nil];
+    dispatch_async(_worker, ^{
+        BOOL ready = [player prepare:request endpoint:host selection:app.name appID:app.identifier
+                          resumeOnly:action == BMResume];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ready && request.cancelled) bm_host_cleanup();
+            if (![self finished:request]) return;
+            if (!ready) { [self error:request.errorMessage]; return; }
+            self->_player = player;
+            [self.window orderOut:nil];
+            [player play:^(int result) {
+                self->_player = nil;
+                if (self->_quitting) {
+                    [NSApp replyToApplicationShouldTerminate:YES];
+                    return;
+                }
+                [self.window makeKeyAndOrderFront:nil];
+                if (result) [self error:@"The video connection ended. Check the host and network, then reconnect."];
+                else [self loadApps];
+            }];
+        });
+    });
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    [NSApp terminate:nil];
+    return NO;
+}
+
+- (void)applicationDidResignActive:(NSNotification *)notification {
+    [_player applicationDidResignActive:notification];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    [_discovery stop];
+    if (!_request && !_player) return NSTerminateNow;
+    _quitting = YES;
+    _request.cancelled = YES;
+    [_player disconnect];
+    return NSTerminateLater;
+}
+@end
+
+static void installMenus(BMLibrary *library) {
+    NSMenu *main = [NSMenu new];
+    NSMenu *app = [NSMenu new];
+    [app addItemWithTitle:@"About Bloodmoon" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [app addItem:NSMenuItem.separatorItem];
+    [app addItemWithTitle:@"Hide Bloodmoon" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItemWithTitle:@"Quit Bloodmoon" action:@selector(terminate:) keyEquivalent:@"q"];
+    [main addItemWithTitle:@"Bloodmoon" action:nil keyEquivalent:@""].submenu = app;
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
+    [file addItemWithTitle:@"Add Computer" action:@selector(addComputer:) keyEquivalent:@"n"].target = library;
+    [file addItemWithTitle:@"Refresh" action:@selector(refresh:) keyEquivalent:@"r"].target = library;
+    [file addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
+    [main addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+    NSApp.mainMenu = main;
+}
+
+int bm_bundled(void) {
+    @autoreleasepool {
+        return [NSBundle.mainBundle.bundleIdentifier isEqual:@"io.github.gabyriv.Bloodmoon"];
+    }
+}
+
+int bm_library(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        // NSApplication.delegate and menu targets do not retain the library.
+        __attribute__((objc_precise_lifetime)) BMLibrary *library = [BMLibrary new];
+        NSApp.delegate = library;
+        installMenus(library);
+        [library.window makeKeyAndOrderFront:nil];
+        [NSApp activate];
+        [NSApp run];
+        return 0;
+    }
+}

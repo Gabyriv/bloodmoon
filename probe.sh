@@ -49,7 +49,7 @@ for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
-for unit in media host stream video controllers controls; do
+for unit in media endpoint host stream video controllers controls discovery artwork library; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -70,5 +70,28 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/controls.o .b
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
 .build/input-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
+    .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
+.build/discovery-test
+# tests/host.py drives this off-screen window against its loopback fixture.
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
+    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus}.dylib -lexpat \
+    -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
+    -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
+    -framework CoreMedia -framework QuartzCore -o .build/library-test
 "$blood" build --release -o .build/bloodmoon
+
+# Finder and the command line share the same executable and host records.
+app=.build/Bloodmoon.app
+mkdir -p "$app/Contents/"{MacOS,Resources} .build/Bloodmoon.iconset
+cp native/Info.plist "$app/Contents/Info.plist"
+plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks -DBM_BUILD_ICON native/artwork.m -framework AppKit -o .build/draw-icon
+.build/draw-icon .build/Bloodmoon.iconset
+iconutil -c icns .build/Bloodmoon.iconset -o "$app/Contents/Resources/Bloodmoon.icns"
+cp .build/bloodmoon "$app/Contents/MacOS/Bloodmoon"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+echo "Built $app"
 exec .build/bloodmoon probe

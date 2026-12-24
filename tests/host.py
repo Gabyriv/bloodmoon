@@ -1,4 +1,4 @@
-"""Exercise Bloodmoon's CLI against a private, authenticated loopback endpoint."""
+"""Exercise the CLI and AppKit library against private, authenticated loopback endpoints."""
 
 import base64
 import hashlib
@@ -27,8 +27,19 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         self.server.seen.append((url.path, parse_qs(url.query)))
+        if url.path == "/pair" and getattr(self.server, "wait_for_pin", False):
+            self.connection.settimeout(5)
+            self.server.cancelled = not self.rfile.read(1)
+            return
         if url.path == "/applist":
             xml = "<App><AppTitle>Desktop</AppTitle><ID>42</ID></App>"
+            if getattr(self.server, "library", False):
+                # A numeric title must not collide with the GUI's selection by ID.
+                xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
+                if self.server.library == "stale":
+                    self.server.running = 0
+                if self.server.library == "replaced" and len(self.server.seen) > 2:
+                    xml = xml.replace("Desktop", "Different App")
         elif url.path == "/serverinfo":
             game = self.server.running
             state = "BUSY" if game else "FREE"
@@ -70,6 +81,19 @@ def run(state, server, plain):
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
         return result
 
+    def gui(mode, running=0):
+        server.seen, plain.seen = [], []
+        server.library, server.running = mode, running
+        plain.wait_for_pin = mode == "cancel"
+        result = subprocess.run(
+            [".build/library-test", mode, f"127.0.0.1:{http_port}"],
+            env={**os.environ, "BLOODMOON_STATE_DIR": str(state)},
+            capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, f"{mode}: {result.stderr}"
+        assert "pairing PIN:" not in result.stderr
+        plain.wait_for_pin = server.library = False
+        return [path for path, _ in server.seen]
+
     key, cert = state / "client.key", state / "client.crt"
     openssl("req", "-x509", "-newkey", "rsa:4096", "-nodes", "-subj", "/CN=Test Client",
             "-keyout", key, "-out", cert, "-days", "1")
@@ -87,6 +111,7 @@ def run(state, server, plain):
     certificate = bytes.fromhex(plain.seen[1][1]["clientcert"][0])
     assert b"4096 bit" in openssl("x509", "-text", "-noout", data=certificate)
     assert not profile.exists()  # The fixture declined pairing.
+    assert not gui("cancel") and plain.cancelled and not profile.exists()
     profile.write_bytes(plistlib.dumps(record, fmt=plistlib.FMT_BINARY))
     profile.chmod(0o600)
     assert "Refusing to overwrite" in cli("pair").stderr
@@ -110,10 +135,20 @@ def run(state, server, plain):
         assert args["rikey"][0] not in result.stderr + result.stdout
     cli("resume", "Desktop", "--view-only", "--mute", "--seconds", "15")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["localAudioPlayMode"] == ["1"]
+    library = ["/serverinfo", "/applist"]
+    validated = library + ["/applist", "/serverinfo"]
+    assert gui("busy", 11) == library
+    assert gui("stale", 42) == validated
+    assert gui("replaced") == library + ["/applist"]
+    for mode, running, path in [("idle", 0, "/launch"), ("active", 42, "/resume")]:
+        assert gui(mode, running) == validated + [path]
+        assert server.seen[-1][1]["appid"] == ["42"]
+        assert server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     record["pin"] = base64.b64encode(bytes(32)).decode()
     profile.write_bytes(plistlib.dumps(record))
     assert "/applist failed" in cli("list").stderr
     assert not server.seen and not plain.seen  # A bad pin must fail without HTTP fallback.
+    assert not gui("identity") and not plain.seen
 
 
 if __name__ == "__main__":
@@ -130,4 +165,4 @@ if __name__ == "__main__":
             server.running = plain.running = 0
             with serving(server), serving(plain):
                 run(state, server, plain)
-        print("PASS: refused pairing, mutual TLS, app selection, launch, resume, busy host and pin mismatch")
+        print("PASS: CLI and AppKit pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")

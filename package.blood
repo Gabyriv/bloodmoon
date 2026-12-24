@@ -5,7 +5,7 @@ Package {
     src: "src"
     ffi: Ffi {
         symbols: [
-            "bm_pair", "bm_list", "bm_stream",
+            "bm_pair", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
             "bm_virtual_key", "bm_host_point", "bm_stick", "bm_trigger",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
             "bm_run_callback", "bm_submit", "bm_probe_media", "bm_video_decode"

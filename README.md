@@ -1,11 +1,11 @@
 # Bloodmoon
 
 Bloodmoon is an experimental Apple Silicon client for [Sunshine](https://github.com/SunshineStream/Sunshine).
-It pairs from the terminal and plays a 1920 × 1080 H.264 stream in a resizable macOS window.
-It requests 60 fps at 20 Mbps. Actual frame rate depends on the host, network and display.
+Choose a computer, pair with a PIN and start or resume an app in a native macOS window.
+Bloodmoon requests 1920 × 1080 H.264 at 60 fps and 20 Mbps with stereo audio.
+Actual frame rate depends on the host, network and display.
 
-Phase 2 adds stereo audio and keyboard, mouse and gamepad input. Playback starts
-with control released. Click the video to take control and press **⌘I** to release it.
+![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
 ## Build and verify
 
@@ -20,22 +20,49 @@ brew install cmake opus openssl@3 curl
 git clone --recurse-submodules https://github.com/Gabyriv/bloodmoon.git
 cd bloodmoon
 ./probe.sh
+open .build/Bloodmoon.app
 ```
 
 For an existing checkout, first run `git submodule update --init --recursive`.
 The script takes optional `BLOOD` and `CMAKE` executable paths and `CURL_ROOT_DIR`,
 `OPUS_ROOT_DIR` and `OPENSSL_ROOT_DIR` installation prefixes. Build on the Mac where
-you plan to run the client. The binary dynamically links curl, Opus and OpenSSL.
+you plan to run the client. The build signs the app locally with an ad hoc
+signature. It still needs the installed curl, Opus and OpenSSL libraries.
 
 The build runs Blood checks, lint, unit tests and an offline hardware probe.
 It exercises Opus with an in-memory audio device and checks input delivery with
 a hidden window, controller snapshots and local substitutes for Moonlight sends.
+The Bonjour test advertises temporary services visible only to the same Mac.
 The probe sends a fragmented keyframe through the same callback and H.264 parser
 as a stream. VideoToolbox decodes it in hardware, then Metal reads back all 4,096
 luma samples for comparison with a known pattern. Repeat it with `.build/bloodmoon probe`
-or run the executable with no arguments.
+or run the standalone executable with no arguments.
 
-## Pair and play
+## Use the Mac app
+
+Open `.build/Bloodmoon.app` in Finder or run `.build/bloodmoon gui`. The app
+and CLI share pairings. Opening the library does not contact saved computers.
+
+1. Select a paired computer in **My computers** or choose **Find Nearby** to
+   look for Sunshine hosts on the local network. If macOS asks, allow Local
+   Network access for discovery. Choose a result to fill in its address.
+2. For manual entry, use **Add Computer** (⌘N). Enter a DNS name, IPv4 address
+   or `host:port`. This also works over a VPN where Bonjour may be unavailable.
+3. Check the address and click **Connect**. For a new computer, enter the
+   four digits shown in Bloodmoon on Sunshine’s PIN page. **Cancel** stops
+   waiting for the PIN. On success, the app list opens automatically.
+4. Optionally select **View only** or **Audio on host**, then click **Play**.
+   If a session is active, its app appears first with **Resume**. Use **⌘R**
+   to refresh the list. Bloodmoon won’t switch away from an active app.
+5. Click the video to take control. Use **⌘I** to release it. Close the stream
+   with **⌘W** to return to the library and leave the host app running.
+
+Discovery listens for `_nvstream._tcp` on the local network until you select
+**Stop Searching** or quit. An advertisement supplies an address and a port.
+It does not grant access to the computer. If nothing appears, check **System
+Settings → Privacy & Security → Local Network** or enter the address manually.
+
+## Pair and play from the terminal
 
 Replace `studio.local` with your host's DNS name or IPv4 address. For a custom
 Sunshine base port, use the same `HOST:PORT` in every command. The default is 47989.
@@ -112,14 +139,16 @@ reinstalled or pairing is revoked, verify the host first, move its old
 the connection. Bloodmoon will not overwrite an existing record.
 
 Set `BLOODMOON_VERBOSE=1` for Moonlight diagnostics on stderr. Avoid publishing raw
-logs. Run `python3 tests/host.py` after building to test the CLI with temporary
-certificates, local HTTP and mutual TLS endpoints. It uses Python 3 and the
-`openssl` CLI. No Sunshine host is needed for these tests.
+logs. Run `python3 tests/host.py` after building to exercise the CLI and the
+AppKit window with temporary certificates, local HTTP and mutual TLS endpoints.
+The tests cover cancellation, app selection, stale sessions and certificate pin
+mismatches. They use Python 3 and the `openssl` CLI. No Sunshine host is needed.
 
 ## Playback path
 
-[Blood](https://github.com/anomalyco/blood) handles commands, keyboard translation,
-pointer coordinates and gamepad axis conversion. It converts complete Annex B
+[Blood](https://github.com/anomalyco/blood) handles commands, address parsing,
+session selection, keyboard translation, pointer coordinates and gamepad axis
+conversion. It converts complete Annex B
 access units into length-prefixed slices. The pinned
 [Moonlight core](https://github.com/moonlight-stream/moonlight-common-c) handles
 pairing and the streaming protocol with its matching ENet and nanors revisions.

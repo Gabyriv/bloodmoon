@@ -1,11 +1,42 @@
 #pragma once
 
+#import <Foundation/Foundation.h>
 #include <Limelight.h>
 
-// Calls are synchronous. One client process owns one active stream.
+NSString *BMStateDirectory(void);
+BOOL BMPrivateDirectory(NSString *path);
+
+// Address data is safe for the library to keep. Only a request reads the key.
+@interface BMEndpoint : NSObject
+@property (readonly) NSString *name, *address, *recordPath;
+@property (readonly) int port;
+@property (readonly) BOOL paired;
++ (instancetype)parse:(NSString *)text;
++ (NSArray<BMEndpoint *> *)saved;
+@end
+
+@interface BMApp : NSObject
+@property (readonly) NSString *name;
+@property (readonly) int identifier;
+@end
+
+// One synchronous transaction per instance, run on the library's serial queue.
+// The main thread can cancel a transfer without accessing its credentials.
+@interface BMHost : NSObject
+@property (atomic) BOOL cancelled;
+@property (readonly) NSString *errorMessage;
+@property (readonly) int runningID;
+- (int)pair:(BMEndpoint *)endpoint showPIN:(void (^)(NSString *pin))show;
+- (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint;
+- (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
+    resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
+    config:(PSTREAM_CONFIGURATION)config server:(PSERVER_INFORMATION)server;
+@end
+
+typedef enum { BMHostBusy = -1, BMNoSession = 0, BMLaunch = 1, BMResume = 2 } BMSessionAction;
+extern BMSessionAction bm_session_action(int running, int selected, int resumeOnly);
+BMEndpoint *BMCLIEndpoint(const char *host, int port);
 int bm_pair(const char *host, int http_port);
 int bm_list(const char *host, int http_port);
-int bm_launch(const char *host, int http_port, const char *app, bool resume_only, bool host_audio,
-              PSTREAM_CONFIGURATION config, PSERVER_INFORMATION server);
 // Releases the strings returned in server after LiStopConnection().
 void bm_host_cleanup(void);

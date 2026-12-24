@@ -14,11 +14,6 @@ static void moonlightLog(const char *format, ...) {
     va_end(args);
 }
 
-static int fail(const char *message) {
-    fprintf(stderr, "Bloodmoon: %s\n", message);
-    return -1;
-}
-
 static NSString *token(void) {
     return [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
 }
@@ -32,24 +27,6 @@ static int number(NSString *value) {
     NSInteger n = value.integerValue;
     if (n < 0 || n > INT_MAX || ![value isEqualToString:@(n).stringValue]) return -1;
     return (int)n;
-}
-
-static NSXMLElement *responseRoot(NSData *data) {
-    if (!data) return nil;
-    NSString *xml = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (!xml || [xml containsString:@"<!DOCTYPE"]) {
-        fail("Invalid Sunshine XML.");
-        return nil;
-    }
-    NSXMLDocument *document = [[NSXMLDocument alloc] initWithXMLString:xml
-        options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
-    NSXMLElement *root = document.rootElement;
-    int status = number([root attributeForName:@"status_code"].stringValue);
-    if (![root.name isEqualToString:@"root"] || status != 200) {
-        fprintf(stderr, "Bloodmoon: Sunshine request failed (XML status %d).\n", status);
-        return nil;
-    }
-    return root;
 }
 
 static size_t receiveBody(char *bytes, size_t size, size_t count, void *context) {
@@ -77,57 +54,91 @@ static NSString *serverPin(const char *pem) {
     return ok ? [[NSData dataWithBytes:hash length:sizeof(hash)] base64EncodedStringWithOptions:0] : nil;
 }
 
-@interface BMHost : NSObject
+static SERVER_INFORMATION active;
+
+void bm_host_cleanup(void) {
+    free((void *)active.address);
+    free((void *)active.serverInfoAppVersion);
+    free((void *)active.serverInfoGfeVersion);
+    free((void *)active.rtspSessionUrl);
+    LiInitializeServerInformation(&active);
+}
+
+@interface BMApp ()
+@property (readwrite) NSString *name;
+@property (readwrite) int identifier;
+@end
+@implementation BMApp
+@end
+
+static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t sent, curl_off_t uploaded) {
+    (void)total; (void)now; (void)sent; (void)uploaded;
+    return ((__bridge BMHost *)context).cancelled;
+}
+
+@interface BMHost ()
 @property NSString *name, *path, *clientID, *cert, *key, *pin;
 @property int httpPort, httpsPort;
 @end
 
 @implementation BMHost
-- (instancetype)initWithHost:(const char *)host port:(int)port pairing:(BOOL)pairing {
-    self = [super init];
-    if (!self) return nil;
-    if (!host || !*host || strlen(host) > 240 || port < 1 || port > 65535 ||
-        strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != strlen(host) ||
-        *host == '.' || strstr(host, "..")) {
-        fail("Expected a bare DNS name or IPv4 address and a valid HTTP port.");
+- (int)fail:(NSString *)message {
+    if (!_errorMessage) _errorMessage = message;
+    fprintf(stderr, "Bloodmoon: %s\n", message.UTF8String);
+    return -1;
+}
+
+- (NSXMLElement *)responseRoot:(NSData *)data {
+    if (!data) return nil;
+    NSString *xml = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!xml || [xml containsString:@"<!DOCTYPE"]) {
+        [self fail:@"Invalid Sunshine XML."];
         return nil;
     }
+    NSXMLDocument *document = [[NSXMLDocument alloc] initWithXMLString:xml
+        options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
+    NSXMLElement *root = document.rootElement;
+    int status = number([root attributeForName:@"status_code"].stringValue);
+    if (![root.name isEqualToString:@"root"] || status != 200) {
+        [self fail:[NSString stringWithFormat:@"Sunshine request failed (XML status %d).", status]];
+        return nil;
+    }
+    return root;
+}
+
+- (BOOL)prepare:(BMEndpoint *)endpoint pairing:(BOOL)pairing {
+    if (!endpoint || self.cancelled) return NO;
     LiSetLoggingCallback(moonlightLog);
-    _name = @(host).lowercaseString;
-    _httpPort = port;
-    NSString *dir = NSProcessInfo.processInfo.environment[@"BLOODMOON_STATE_DIR"] ?:
-        [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Bloodmoon"];
-    struct stat st;
+    _name = endpoint.name;
+    _httpPort = endpoint.port;
+    _path = endpoint.recordPath;
+    NSString *dir = BMStateDirectory();
     if (pairing) {
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
             attributes:@{NSFilePosixPermissions: @0700} error:NULL];
     }
-    _path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%d.plist", _name, port]];
-    if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode) ||
-        st.st_uid != geteuid() || (st.st_mode & 077)) {
-        fail(pairing ? "Use a private state directory owned by you (mode 0700)." :
-                       "No private Bloodmoon state directory. Pair with this host first.");
-        return nil;
+    if (!BMPrivateDirectory(dir)) {
+        [self fail:pairing ? @"Use a private state directory owned by you (mode 0700)." :
+                              @"No private Bloodmoon state directory. Pair with this host first."];
+        return NO;
     }
-    int stateStatus = lstat(_path.fileSystemRepresentation, &st);
     if (pairing) {
-        if (stateStatus == 0 || errno != ENOENT) {
-            fprintf(stderr, "Refusing to overwrite pairing state at %s. "
-                            "To pair again, move this file to a private backup first.\n", _path.fileSystemRepresentation);
-            return nil;
+        struct stat st;
+        if (!lstat(_path.fileSystemRepresentation, &st) || errno != ENOENT) {
+            [self fail:@"Refusing to overwrite pairing state. Verify the host and back up its record first."];
+            return NO;
         }
         _clientID = [token() substringToIndex:16];
     } else {
-        if (stateStatus != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) ||
-            st.st_size > 65536) {
-            fail("Missing or insecure pairing file. Pair with this host and port first.");
-            return nil;
+        if (!endpoint.paired) {
+            [self fail:@"Missing or insecure pairing file. Pair with this host and port first."];
+            return NO;
         }
         NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:_path] error:NULL];
         for (NSString *key in @[@"id", @"cert", @"key", @"pin", @"httpsPort"]) {
             if (![record[key] isKindOfClass:NSString.class] || ![record[key] length]) {
-                fail("Invalid pairing record.");
-                return nil;
+                [self fail:@"Invalid pairing record."];
+                return NO;
             }
         }
         _clientID = record[@"id"];
@@ -138,11 +149,11 @@ static NSString *serverPin(const char *pem) {
         if (_httpsPort < 1 || _httpsPort > 65535 ||
             [[NSData alloc] initWithBase64EncodedString:_pin options:0].length != 32 ||
             _clientID.length != 16 || strspn(_clientID.UTF8String, "0123456789ABCDEF") != 16) {
-            fail("Invalid host pin, port or client ID.");
-            return nil;
+            [self fail:@"Invalid host pin, port or client ID."];
+            return NO;
         }
     }
-    return self;
+    return YES;
 }
 
 - (int)savePairing {
@@ -150,11 +161,11 @@ static NSString *serverPin(const char *pem) {
                              @"pin": _pin, @"httpsPort": @(_httpsPort).stringValue};
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    if (!data) return fail("Could not encode pairing record.");
+    if (!data) return [self fail:@"Could not encode pairing record."];
     // Publish the complete record atomically, without replacing another pairing.
     NSString *temporary = [_path stringByAppendingFormat:@".%@.tmp", token()];
     int fd = open(temporary.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) return fail("Could not create a new pairing record.");
+    if (fd < 0) return [self fail:@"Could not create a new pairing record."];
     size_t offset = 0;
     while (offset < data.length) {
         ssize_t n = write(fd, (const uint8_t *)data.bytes + offset, data.length - offset);
@@ -165,7 +176,7 @@ static NSString *serverPin(const char *pem) {
     if (close(fd) || offset != data.length ||
         renamex_np(temporary.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL)) {
         unlink(temporary.fileSystemRepresentation);
-        return fail("Could not save pairing record.");
+        return [self fail:@"Could not save pairing record."];
     }
     return 0;
 }
@@ -176,7 +187,7 @@ static NSString *serverPin(const char *pem) {
     dispatch_once(&once, ^{ initialized = curl_global_init(CURL_GLOBAL_DEFAULT); });
     CURL *curl = initialized == CURLE_OK ? curl_easy_init() : NULL;
     if (!curl) {
-        fail("Could not initialize libcurl.");
+        [self fail:@"Could not initialize libcurl."];
         return nil;
     }
     NSString *url = [NSString stringWithFormat:@"%@://%@:%d%@?%@", tls ? @"https" : @"http",
@@ -194,6 +205,13 @@ static NSString *serverPin(const char *pem) {
     SET(TIMEOUT_MS, timeout ?: 300000L);
     SET(WRITEFUNCTION, receiveBody);
     SET(WRITEDATA, (__bridge void *)data);
+    // Let Moonlight clean up its own pending pairing on cancellation.
+    if (![path isEqual:@"/unpair"]) {
+        if (self.cancelled) { result = CURLE_ABORTED_BY_CALLBACK; goto done; }
+        SET(NOPROGRESS, 0L);
+        SET(XFERINFOFUNCTION, cancelled);
+        SET(XFERINFODATA, (__bridge void *)self);
+    }
     if (tls) {
         if (!_pin.length) {
             result = CURLE_SSL_PINNEDPUBKEYNOTMATCH;
@@ -217,25 +235,28 @@ static NSString *serverPin(const char *pem) {
 done:
     curl_easy_cleanup(curl);
     if (result == CURLE_SSL_PINNEDPUBKEYNOTMATCH) {
-        fprintf(stderr, "Server identity changed. Verify the host before moving %s and pairing again.\n",
-                _path.fileSystemRepresentation);
+        [self fail:@"Server identity changed. Verify the host before pairing again."];
     }
     if (result != CURLE_OK || status != 200) {
         fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", path.UTF8String, status,
                 curl_easy_strerror(result));
+        if (!_errorMessage) _errorMessage = result == CURLE_OPERATION_TIMEDOUT ?
+            @"The request timed out. Check Sunshine and try again." :
+            @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
         return nil;
     }
     return data;
 }
 
-- (int)pair {
+- (int)pair:(BMEndpoint *)endpoint showPIN:(void (^)(NSString *))show {
+    if (![self prepare:endpoint pairing:YES]) return -1;
     PCLIENT_KEYPAIR client = LiGenerateClientKeyPair(NULL);
-    if (!client) return fail("Could not generate client identity.");
+    if (!client) return [self fail:@"Could not generate client identity."];
     _cert = @(client->clientCertPem);
     _key = @(client->clientKeyPem);
     LiFreeClientKeyPair(client);
     char *pin = LiGeneratePairingPin();
-    if (!pin) return fail("Could not generate pairing PIN.");
+    if (!pin) return [self fail:@"Could not generate pairing PIN."];
     PAIRING_CONFIG config = {.clientCertPem = _cert.UTF8String, .clientKeyPem = _key.UTF8String,
                              .clientDeviceName = "Bloodmoon", .uniqueId = _clientID.UTF8String, .pin = pin};
     PPAIRING_CONTEXT context = LiAllocatePairingContext(&config);
@@ -245,132 +266,158 @@ done:
     while ((status = LiNextPairingStep(context, &request, body.bytes, body.length)) == LI_PS_SEND_REQ) {
         NSString *path = @(request->path);
         if (request->useHttps) _pin = serverPin(request->unverifiedCertPem);
-        if (!request->timeoutMs) fprintf(stderr, "Sunshine pairing PIN: %s\n", pin);
+        if (!request->timeoutMs && !self.cancelled) show(@(pin));
         body = [self request:path query:@(request->query) tls:request->useHttps timeout:request->timeoutMs];
         if ([path isEqualToString:@"/serverinfo"]) {
-            _httpsPort = number(field(responseRoot(body), @"HttpsPort"));
+            _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
             if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
         }
         LiFreeHttpRequestData(request);
     }
     LiFreePairingPin(pin);
     LiFreePairingContext(context);
-    if (status == LI_PS_INCORRECT_PIN) return fail("Incorrect PIN. Run pair again for a new PIN.");
-    if (status != LI_PS_OK || !_pin) {
-        fprintf(stderr, "Bloodmoon: pairing failed (Moonlight status %d).\n", status);
-        return -1;
-    }
-    if ([self savePairing]) return -1;
-    puts("Paired with Sunshine.");
-    return 0;
+    if (status == LI_PS_INCORRECT_PIN) return [self fail:@"Incorrect PIN. Pair again for a new PIN."];
+    if (status == LI_PS_ALREADY_IN_PROGRESS) return [self fail:@"Sunshine already has a pairing request in progress."];
+    if (status != LI_PS_OK || !_pin) return [self fail:@"Pairing failed. Check Sunshine and try again."];
+    return [self savePairing];
 }
 
 - (NSXMLElement *)get:(NSString *)path arguments:(NSString *)args {
     NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@%@", _clientID, token(), args];
-    return responseRoot([self request:path query:query tls:YES timeout:args.length ? 120000 : 5000]);
+    return [self responseRoot:[self request:path query:query tls:YES timeout:args.length ? 120000 : 5000]];
 }
 
-- (int)appID:(NSString *)app {
+- (NSArray<BMApp *> *)apps {
     NSXMLElement *root = [self get:@"/applist" arguments:@""];
-    if (!root) return -1;
-    int chosen = 0;
+    if (!root) return nil;
+    NSMutableArray *result = [NSMutableArray array];
+    NSMutableSet *identifiers = [NSMutableSet set];
     for (NSXMLElement *entry in [root elementsForName:@"App"]) {
         int identifier = number(field(entry, @"ID"));
         NSString *name = field(entry, @"AppTitle");
-        if (identifier <= 0 || !name.length) return fail("Malformed app list.");
-        if (!app) {
-            printf("%d\t%s\n", identifier, name.UTF8String);
-        } else if ([app isEqualToString:name] || number(app) == identifier) {
-            if (chosen) return fail("Ambiguous app name or ID.");
-            chosen = identifier;
+        if (identifier <= 0 || !name.length || [identifiers containsObject:@(identifier)]) {
+            [self fail:@"Malformed app list."];
+            return nil;
+        }
+        BMApp *entryApp = [BMApp new];
+        entryApp.name = name;
+        entryApp.identifier = identifier;
+        [identifiers addObject:@(identifier)];
+        [result addObject:entryApp];
+    }
+    return result;
+}
+
+- (NSXMLElement *)serverInfo {
+    NSXMLElement *info = [self get:@"/serverinfo" arguments:@""];
+    if (!info) return nil;
+    if (number(field(info, @"PairStatus")) != 1) {
+        [self fail:@"Sunshine does not recognize this client."];
+        return nil;
+    }
+    NSString *state = field(info, @"state");
+    BOOL busy = [state hasSuffix:@"_SERVER_BUSY"];
+    _runningID = busy ? number(field(info, @"currentgame")) : 0;
+    if ((busy && _runningID <= 0) || (!busy && ![state hasSuffix:@"_SERVER_FREE"])) {
+        [self fail:@"Unknown Sunshine session state."];
+        return nil;
+    }
+    return info;
+}
+
+- (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint {
+    if (![self prepare:endpoint pairing:NO] || ![self serverInfo]) return nil;
+    return [self apps];
+}
+
+- (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
+    resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
+    config:(PSTREAM_CONFIGURATION)config server:(PSERVER_INFORMATION)server {
+    if (!config || !server || active.address) return [self fail:@"Invalid or already active stream."];
+    if (![self prepare:endpoint pairing:NO]) return -1;
+    NSArray *apps = [self apps];
+    if (!apps) return -1;
+    // The GUI checks both fields in case an ID was reassigned after refresh.
+    // The CLI accepts either an ID or an unambiguous title.
+    int chosen = 0;
+    for (BMApp *app in apps) {
+        if (appID ? (app.identifier == appID && [selection isEqual:app.name]) :
+            ([selection isEqual:app.name] || number(selection) == app.identifier)) {
+            if (chosen) return [self fail:@"Ambiguous app name or ID."];
+            chosen = app.identifier;
         }
     }
-    if (app && !chosen) return fail("No matching Sunshine app. Check the app list.");
-    return chosen;
+    if (!chosen) return [self fail:@"No matching Sunshine app. Check the app list."];
+    NSXMLElement *info = [self serverInfo];
+    if (!info) return -1;
+    BMSessionAction action = bm_session_action(_runningID, chosen, resumeOnly);
+    if (action == BMHostBusy) return [self fail:@"Another app is active. Resume it or quit it in Sunshine before switching apps."];
+    if (action == BMNoSession) return [self fail:@"No app is running. Refresh the app list to launch it."];
+    BOOL resume = action == BMResume;
+    NSString *version = field(info, @"appversion");
+    NSString *gfe = field(info, @"GfeVersion");
+    int codecs = number(field(info, @"ServerCodecModeSupport"));
+    if (!version.length || codecs < 0 || !(codecs & SCM_H264)) return [self fail:@"H.264 hosting unavailable."];
+
+    arc4random_buf(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));
+    uint32_t keyID = arc4random();
+    uint32_t iv = htonl(keyID);
+    memset(config->remoteInputAesIv, 0, sizeof(config->remoteInputAesIv));
+    memcpy(config->remoteInputAesIv, &iv, sizeof(iv));
+    NSMutableString *key = [NSMutableString string];
+    for (size_t i = 0; i < sizeof(config->remoteInputAesKey); i++) {
+        [key appendFormat:@"%02x", (unsigned char)config->remoteInputAesKey[i]];
+    }
+    NSString *args = [NSString stringWithFormat:
+        @"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%d"
+         "&localAudioPlayMode=%d&surroundAudioInfo=%d&remoteControllersBitmap=0&gcmap=0&gcpersist=0%s",
+        chosen, config->width, config->height, config->fps, key, (int32_t)keyID, hostAudio,
+        SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(config->audioConfiguration),
+        LiGetLaunchUrlQueryParameters()];
+    NSXMLElement *reply = [self get:resume ? @"/resume" : @"/launch" arguments:args];
+    if (!reply) return -1;
+    NSString *url = field(reply, @"sessionUrl0");
+    NSURLComponents *session = url ? [NSURLComponents componentsWithString:url] : nil;
+    if (number(field(reply, resume ? @"resume" : @"gamesession")) != 1 ||
+        !session.host.length || session.port.integerValue < 1 || session.port.integerValue > 65535 ||
+        (![session.scheme isEqual:@"rtspenc"] && ![session.scheme isEqual:@"rtsp"])) {
+        return [self fail:@"Sunshine did not return a streaming session."];
+    }
+    active.address = strdup(_name.UTF8String);
+    active.serverInfoAppVersion = strdup(version.UTF8String);
+    active.serverInfoGfeVersion = gfe ? strdup(gfe.UTF8String) : NULL;
+    active.serverCodecModeSupport = codecs;
+    active.rtspSessionUrl = strdup(url.UTF8String);
+    if (!active.address || !active.serverInfoAppVersion || !active.rtspSessionUrl) {
+        bm_host_cleanup();
+        return [self fail:@"Could not retain session information."];
+    }
+    *server = active;
+    return 0;
 }
 @end
 
+BMEndpoint *BMCLIEndpoint(const char *host, int port) {
+    return host ? [BMEndpoint parse:[NSString stringWithFormat:@"%s:%d", host, port]] : nil;
+}
+
 int bm_pair(const char *host, int port) {
     @autoreleasepool {
-        BMHost *client = [[BMHost alloc] initWithHost:host port:port pairing:YES];
-        return client ? [client pair] : -1;
+        int status = [[BMHost new] pair:BMCLIEndpoint(host, port) showPIN:^(NSString *pin) {
+            fprintf(stderr, "Sunshine pairing PIN: %s\n", pin.UTF8String);
+        }];
+        if (!status) puts("Paired with Sunshine.");
+        return status;
     }
 }
 
 int bm_list(const char *host, int port) {
     @autoreleasepool {
-        BMHost *client = [[BMHost alloc] initWithHost:host port:port pairing:NO];
-        return client ? [client appID:nil] : -1;
-    }
-}
-
-static SERVER_INFORMATION active;
-
-void bm_host_cleanup(void) {
-    free((void *)active.address);
-    free((void *)active.serverInfoAppVersion);
-    free((void *)active.serverInfoGfeVersion);
-    free((void *)active.rtspSessionUrl);
-    LiInitializeServerInformation(&active);
-}
-
-int bm_launch(const char *host, int port, const char *app, bool resume_only, bool host_audio,
-              PSTREAM_CONFIGURATION config, PSERVER_INFORMATION server) {
-    @autoreleasepool {
-        if (!config || !server || active.address) return fail("Invalid or already active stream.");
-        BMHost *client = [[BMHost alloc] initWithHost:host port:port pairing:NO];
-        if (!client) return -1;
-        NSString *selection = app && *app ? @(app) : @"Desktop";
-        if (!selection) return fail("Invalid app name.");
-        int appID = [client appID:selection];
-        if (appID <= 0) return -1;
-        NSXMLElement *info = [client get:@"/serverinfo" arguments:@""];
-        if (!info) return -1;
-        if (number(field(info, @"PairStatus")) != 1) return fail("Sunshine does not recognize this client.");
-        NSString *version = field(info, @"appversion");
-        NSString *gfe = field(info, @"GfeVersion");
-        int codecs = number(field(info, @"ServerCodecModeSupport"));
-        if (!version.length || codecs < 0 || !(codecs & SCM_H264)) return fail("H.264 hosting unavailable.");
-        NSString *state = field(info, @"state");
-        BOOL resume = [state hasSuffix:@"_SERVER_BUSY"];
-        if (resume && number(field(info, @"currentgame")) != appID) return fail("Another app is active. Resume it or quit it in Sunshine before switching apps.");
-        if (!resume && ![state hasSuffix:@"_SERVER_FREE"]) return fail("Unknown Sunshine session state.");
-        if (resume_only && !resume) return fail("No app is running. Use stream to launch it.");
-
-        arc4random_buf(config->remoteInputAesKey, sizeof(config->remoteInputAesKey));
-        uint32_t keyID = arc4random();
-        uint32_t iv = htonl(keyID);
-        memset(config->remoteInputAesIv, 0, sizeof(config->remoteInputAesIv));
-        memcpy(config->remoteInputAesIv, &iv, sizeof(iv));
-        NSMutableString *key = [NSMutableString string];
-        for (size_t i = 0; i < sizeof(config->remoteInputAesKey); i++) {
-            [key appendFormat:@"%02x", (unsigned char)config->remoteInputAesKey[i]];
-        }
-        NSString *args = [NSString stringWithFormat:
-            @"&appid=%d&mode=%dx%dx%d&additionalStates=1&sops=0&rikey=%@&rikeyid=%d"
-             "&localAudioPlayMode=%d&surroundAudioInfo=%d&remoteControllersBitmap=0&gcmap=0&gcpersist=0%s",
-            appID, config->width, config->height, config->fps, key, (int32_t)keyID, host_audio,
-            SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(config->audioConfiguration),
-            LiGetLaunchUrlQueryParameters()];
-        NSXMLElement *reply = [client get:resume ? @"/resume" : @"/launch" arguments:args];
-        if (!reply) return -1;
-        NSString *url = field(reply, @"sessionUrl0");
-        NSURLComponents *session = url ? [NSURLComponents componentsWithString:url] : nil;
-        if (number(field(reply, resume ? @"resume" : @"gamesession")) != 1 ||
-            !session.host.length || session.port.integerValue < 1 || session.port.integerValue > 65535 ||
-            (![session.scheme isEqual:@"rtspenc"] && ![session.scheme isEqual:@"rtsp"])) {
-            return fail("Sunshine did not return a streaming session.");
-        }
-        active.address = strdup(host);
-        active.serverInfoAppVersion = strdup(version.UTF8String);
-        active.serverInfoGfeVersion = gfe ? strdup(gfe.UTF8String) : NULL;
-        active.serverCodecModeSupport = codecs;
-        active.rtspSessionUrl = strdup(url.UTF8String);
-        if (!active.address || !active.serverInfoAppVersion || !active.rtspSessionUrl) {
-            bm_host_cleanup();
-            return fail("Could not retain session information.");
-        }
-        *server = active;
+        BMHost *client = [BMHost new];
+        if (![client prepare:BMCLIEndpoint(host, port) pairing:NO]) return -1;
+        NSArray *apps = [client apps];
+        if (!apps) return -1;
+        for (BMApp *app in apps) printf("%d\t%s\n", app.identifier, app.name.UTF8String);
         return 0;
     }
 }

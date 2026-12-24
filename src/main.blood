@@ -1,6 +1,8 @@
 namespace bloodmoon
 
 extern service Native {
+    fn bundled() -> i32 = "bm_bundled";
+    fn library() -> i32 = "bm_library";
     fn pair(host: std.ffi.CStr, port: i32) -> i32 = "bm_pair";
     fn list(host: std.ffi.CStr, port: i32) -> i32 = "bm_list";
     fn stream(host: std.ffi.CStr, port: i32, app: std.ffi.CStr, seconds: i32, resume_only: i32, mute: i32, view_only: i32) -> i32 = "bm_stream";
@@ -30,7 +32,7 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-const usage: str = "Usage\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n--mute keeps audio on the host. --view-only disables input forwarding.\n"
+const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon stream HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n  bloodmoon resume HOST[:PORT] [APP] [--seconds N] [--mute] [--view-only]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\n--mute keeps audio on the host. --view-only disables input forwarding.\n"
 
 struct Request {
     command: str
@@ -52,13 +54,9 @@ fn positive(value: str, limit: i32) -> Option<i32> {
 
 fn parse_request(args: Vec<str>) -> Option<Request> {
     if args.len() < 2 { return .None }
-    let parts = args[1].split(":")
-    if parts.is_empty() || parts.len() > 2 || parts[0].is_empty() { return .None }
-    let request = Request { command: args[0].clone(), host: parts[0].clone() }
-    if parts.len() == 2 {
-        let .Some(port) = positive(parts[1], 65535) else { return .None }
-        request.port = port
-    }
+    let target = endpoint(args[1])
+    if target.port == 0 { return .None }
+    let request = Request { command: args[0].clone(), host: args[1].split(":")[0].clone(), port: target.port }
     if request.command == "stream" || request.command == "resume" {
         let at: u64 = 2
         if at < args.len() && !args[at].starts_with("--") {
@@ -100,6 +98,9 @@ fn execute(request: Request) -> i32 needs { Native, std.mem.Arena, std.sys.Stdio
 }
 
 fn run(args: Vec<str>) -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    if (args.is_empty() && Native.bundled() != 0) || (args.len() == 1 && args[0] == "gui") {
+        return if Native.library() == 0 { 0 } else { 1 }
+    }
     if args.is_empty() || (args.len() == 1 && args[0] == "probe") { return probe()? }
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         std.sys.Stdio.write_out(usage)?
