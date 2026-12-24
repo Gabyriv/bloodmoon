@@ -49,13 +49,13 @@ ln -sfn "$dav1d/lib/libdav1d.dylib" .build/libbm-dav1d.dylib
 ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
-flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
+flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=()
 for unit in callback audio output; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
-for unit in media endpoint host stream video format controllers controls discovery artwork library; do
+for unit in media endpoint state host stream video format controllers controls discovery artwork library; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -93,7 +93,7 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
     .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
-    -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
+    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
     -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
     -framework CoreMedia -framework QuartzCore -o .build/library-test
 "$blood" build --release -o .build/bloodmoon

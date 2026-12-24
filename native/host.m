@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <arpa/inet.h>
 #import <curl/curl.h>
-#import <fcntl.h>
+#import "state.h"
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -78,7 +78,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 }
 
 @interface BMHost ()
-@property NSString *name, *path, *clientID, *cert, *key, *pin;
+@property NSString *name, *clientID, *cert, *key, *pin;
 @property int httpPort, httpsPort;
 @end
 
@@ -112,7 +112,6 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     LiSetLoggingCallback(moonlightLog);
     _name = endpoint.name;
     _httpPort = endpoint.port;
-    _path = endpoint.recordPath;
     NSString *dir = BMStateDirectory();
     if (pairing) {
         [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
@@ -125,61 +124,25 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     }
     if (pairing) {
         struct stat st;
-        if (!lstat(_path.fileSystemRepresentation, &st) || errno != ENOENT) {
+        if (!lstat(endpoint.recordPath.fileSystemRepresentation, &st) || errno != ENOENT) {
             [self fail:@"Refusing to overwrite pairing state. Verify the host and back up its record first."];
             return NO;
         }
         _clientID = [token() substringToIndex:16];
     } else {
-        if (!endpoint.paired) {
-            [self fail:@"Missing or insecure pairing file. Pair with this host and port first."];
+        NSString *error = nil;
+        NSDictionary *record = BMLoadPairing(endpoint, &error);
+        if (!record) {
+            [self fail:error];
             return NO;
-        }
-        NSDictionary *record = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:_path] error:NULL];
-        for (NSString *key in @[@"id", @"cert", @"key", @"pin", @"httpsPort"]) {
-            if (![record[key] isKindOfClass:NSString.class] || ![record[key] length]) {
-                [self fail:@"Invalid pairing record."];
-                return NO;
-            }
         }
         _clientID = record[@"id"];
         _cert = record[@"cert"];
         _key = record[@"key"];
         _pin = record[@"pin"];
         _httpsPort = number(record[@"httpsPort"]);
-        NSData *clientID = [_clientID dataUsingEncoding:NSUTF8StringEncoding];
-        NSData *pin = [[NSData alloc] initWithBase64EncodedString:_pin options:0];
-        if (!bm_valid_identity(clientID.bytes, clientID.length, _httpsPort, pin.length)) {
-            [self fail:@"Invalid host pin, port or client ID."];
-            return NO;
-        }
     }
     return YES;
-}
-
-- (int)savePairing {
-    NSDictionary *record = @{@"id": _clientID, @"cert": _cert, @"key": _key,
-                             @"pin": _pin, @"httpsPort": @(_httpsPort).stringValue};
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:record
-        format:NSPropertyListBinaryFormat_v1_0 options:0 error:NULL];
-    if (!data) return [self fail:@"Could not encode pairing record."];
-    // Publish the complete record atomically, without replacing another pairing.
-    NSString *temporary = [_path stringByAppendingFormat:@".%@.tmp", token()];
-    int fd = open(temporary.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) return [self fail:@"Could not create a new pairing record."];
-    size_t offset = 0;
-    while (offset < data.length) {
-        ssize_t n = write(fd, (const uint8_t *)data.bytes + offset, data.length - offset);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        offset += n;
-    }
-    if (close(fd) || offset != data.length ||
-        renamex_np(temporary.fileSystemRepresentation, _path.fileSystemRepresentation, RENAME_EXCL)) {
-        unlink(temporary.fileSystemRepresentation);
-        return [self fail:@"Could not save pairing record."];
-    }
-    return 0;
 }
 
 - (NSData *)request:(NSString *)path query:(NSString *)query tls:(BOOL)tls timeout:(long)timeout {
@@ -293,7 +256,10 @@ done:
     if (status == LI_PS_INCORRECT_PIN) return [self fail:@"Incorrect PIN. Pair again for a new PIN."];
     if (status == LI_PS_ALREADY_IN_PROGRESS) return [self fail:@"Sunshine already has a pairing request in progress."];
     if (step != bloodmoon_PairStep_Save) return [self fail:@"Pairing failed. Check Sunshine and try again."];
-    return [self savePairing];
+    NSDictionary *identity = @{@"id": _clientID, @"cert": _cert, @"key": _key,
+                               @"pin": _pin, @"httpsPort": @(_httpsPort).stringValue};
+    NSString *error = nil;
+    return BMSavePairing(endpoint, identity, &error) ? 0 : [self fail:error];
 }
 
 - (NSXMLElement *)get:(NSString *)path arguments:(NSString *)args {
@@ -336,6 +302,12 @@ done:
         return nil;
     }
     return info;
+}
+
+- (int)forget:(BMEndpoint *)endpoint {
+    if (!endpoint || self.cancelled) return -1;
+    NSString *error = nil;
+    return BMForgetHost(endpoint, &error) ? 0 : [self fail:error];
 }
 
 - (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint {
@@ -424,6 +396,14 @@ int bm_pair(const char *host, int port) {
         }];
         if (!status) puts("Paired with Sunshine.");
         return status;
+    }
+}
+
+int bm_forget(const char *host, int port) {
+    @autoreleasepool {
+        if ([[BMHost new] forget:BMCLIEndpoint(host, port)]) return -1;
+        puts("Forgot this host on this Mac.");
+        return 0;
     }
 }
 

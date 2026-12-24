@@ -62,6 +62,27 @@ int main(int argc, const char **argv) {
         }
 
         assert(BMEndpoint.saved.count == 1);
+        if ([mode isEqual:@"forget"]) {
+            // Exercise the sidebar even for a host that is offline.
+            [library.window setFrameOrigin:NSMakePoint(-4000, -4000)];
+            [library.window orderBack:nil];
+            NSButton *row = waitFor(address);
+            for (NSString *action in @[@"Cancel", @"Forget Host"]) {
+                [row.menu performActionForItemAtIndex:0];
+                NSWindow *sheet = library.window.attachedSheet;
+                NSButton *choice = find(sheet.contentView, action);
+                assert(choice);
+                [choice performClick:nil];
+                NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+                while (library.window.attachedSheet && end.timeIntervalSinceNow > 0)
+                    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+                assert(!library.window.attachedSheet);
+                if ([action isEqual:@"Cancel"]) assert(BMEndpoint.saved.count == 1);
+            }
+            waitFor(@"address");
+            assert(!BMEndpoint.saved.count && !find(root, address));
+            return 0;
+        }
         click(address);
         if ([mode isEqual:@"identity"]) {
             waitFor(@"Server identity changed. Verify the host before pairing again.");

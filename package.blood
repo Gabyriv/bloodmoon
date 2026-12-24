@@ -5,7 +5,7 @@ Package {
     src: "src"
     ffi: Ffi {
         symbols: [
-            "bm_pair", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
+            "bm_pair", "bm_forget", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
             "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
             "bm_local_formats", "bm_host_formats", "bm_accept_video",
             "bm_number", "bm_running_app", "bm_select_app",
@@ -23,7 +23,7 @@ Package {
         macos: Link {
             lib_dirs: [".build", ".build/moonlight-build", ".build/moonlight-build/enet"]
             libs: ["bridge", "moonlight-common-c", "enet", "bm-curl", "bm-ssl", "bm-crypto", "bm-opus", "bm-dav1d", "expat"]
-            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "AVFoundation", "QuartzCore", "AppKit", "CoreGraphics", "GameController", "AudioToolbox"]
+            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "AVFoundation", "QuartzCore", "AppKit", "CoreGraphics", "GameController", "AudioToolbox", "Security"]
         }
     }
 }

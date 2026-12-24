@@ -307,6 +307,12 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
             target:self action:@selector(selectHost:)];
         row.endpoint = endpoint;
         row.toolTip = endpoint.address;
+        if (endpoint.paired) {
+            row.menu = [NSMenu new];
+            NSMenuItem *forget = [row.menu addItemWithTitle:@"Forget Host…" action:@selector(forget:) keyEquivalent:@""];
+            forget.target = self;
+            forget.representedObject = endpoint;
+        }
         row.alignment = NSTextAlignmentLeft;
         row.imageHugsTitle = YES;
         row.lineBreakMode = NSLineBreakByTruncatingMiddle;
@@ -441,6 +447,41 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
         default:
             [self reloadSidebar];
     }
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(forget:)) {
+        BMEndpoint *host = item.representedObject ?: _selected;
+        return !_request && !_player && host.paired && !_window.attachedSheet;
+    }
+    return YES;
+}
+
+- (void)forget:(id)sender {
+    BMEndpoint *host = [sender isKindOfClass:NSMenuItem.class] ? [sender representedObject] : nil;
+    host = host ?: _selected;
+    if (!host.paired || _request || _player || _window.attachedSheet) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Forget this host?";
+    alert.informativeText = [NSString stringWithFormat:
+        @"Remove the pairing and stream settings for %@ from this Mac? Sunshine and its running apps won’t change.",
+        host.address];
+    [alert addButtonWithTitle:@"Cancel"].keyEquivalent = @"\e";
+    [alert addButtonWithTitle:@"Forget Host"].hasDestructiveAction = YES;
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertSecondButtonReturn || self->_request || self->_player) return;
+        self->_selected = host;
+        BMHost *request = self->_request = [BMHost new];
+        [self message:@"Forgetting host…" text:host.address controls:@[]];
+        dispatch_async(self->_worker, ^{
+            int status = [request forget:host];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (![self finished:request]) return;
+                if (status) [self error:request.errorMessage];
+                else [self addComputer:nil];
+            });
+        });
+    }];
 }
 
 - (void)selectHost:(BMHostButton *)sender {
@@ -578,7 +619,11 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSButton *refresh = [NSButton buttonWithImage:symbol(@"arrow.clockwise", 16) target:self action:@selector(refresh:)];
     refresh.toolTip = @"Refresh apps (⌘R)";
     [refresh setAccessibilityLabel:@"Refresh apps"];
-    NSStackView *title = stack(@[name, refresh], NO, 14);
+    NSButton *forget = [NSButton buttonWithImage:symbol(@"minus.circle", 16) target:self action:@selector(forget:)];
+    forget.identifier = @"forget";
+    forget.toolTip = @"Forget Host…";
+    [forget setAccessibilityLabel:@"Forget Host"];
+    NSStackView *title = stack(@[name, refresh, forget], NO, 10);
     NSString *status = @"Paired   ·   Choose an app to play";
     if (running) status = _apps.firstObject.identifier == running ?
         @"Session active   ·   Resume to reconnect" : @"Close the current app in Sunshine before switching.";
@@ -728,6 +773,7 @@ static void installMenus(BMLibrary *library) {
     NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"];
     [file addItemWithTitle:@"Add Computer" action:@selector(addComputer:) keyEquivalent:@"n"].target = library;
     [file addItemWithTitle:@"Refresh" action:@selector(refresh:) keyEquivalent:@"r"].target = library;
+    [file addItemWithTitle:@"Forget Host…" action:@selector(forget:) keyEquivalent:@""].target = library;
     [file addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
     [main addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
     NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];

@@ -29,6 +29,7 @@ BOOL BMPrivateDirectory(NSString *path);
 @property (readonly) NSString *errorMessage;
 @property (readonly) int runningID;
 - (int)pair:(BMEndpoint *)endpoint showPIN:(void (^)(NSString *pin))show;
+- (int)forget:(BMEndpoint *)endpoint;
 - (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint;
 - (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
     resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
@@ -38,6 +39,7 @@ BOOL BMPrivateDirectory(NSString *path);
 typedef enum { BMHostBusy = -1, BMNoSession = 0, BMLaunch = 1, BMResume = 2 } BMSessionAction;
 BMEndpoint *BMCLIEndpoint(const char *host, int port);
 int bm_pair(const char *host, int http_port);
+int bm_forget(const char *host, int http_port);
 int bm_list(const char *host, int http_port);
 // Releases the strings returned in server after LiStopConnection().
 void bm_host_cleanup(void);
