@@ -94,6 +94,11 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format
     -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
     -framework CoreMedia -framework CoreVideo -o .build/format-test
 .build/format-test
+# Exercise migration rollback with simulated Keychain failures.
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .build/endpoint.o \
+    -DSecItemAdd=testItemAdd -DSecItemCopyMatching=testItemCopy -DSecItemDelete=testItemDelete \
+    .build/input-test.dylib .build/libbm-crypto.dylib -Wl,-rpath,@loader_path \
+    -framework Foundation -framework Security -o .build/state-test
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \

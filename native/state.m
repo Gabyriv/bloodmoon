@@ -90,6 +90,7 @@ static NSData *secret(NSDictionary *item, NSString **error) {
 }
 
 static BOOL validIdentity(NSDictionary *identity, NSString **error) {
+    if (!identity) return fail(error, @"Invalid pairing record.");
     for (NSString *key in @[@"id", @"cert", @"key", @"pin", @"httpsPort"]) {
         id value = identity[key];
         if (![value isKindOfClass:NSString.class] || ![value length] ||

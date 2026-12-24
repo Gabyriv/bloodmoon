@@ -133,7 +133,12 @@ def run(state, server, plain):
     profile.write_bytes(missing_key)
     assert "Invalid client certificate" in cli("list").stderr
     assert profile.read_bytes() == missing_key and not server.seen
-    profile.write_bytes(plistlib.dumps(record, fmt=plistlib.FMT_BINARY))
+    legacy = plistlib.dumps(record, fmt=plistlib.FMT_BINARY)
+    profile.write_bytes(legacy)
+    subprocess.run([".build/state-test", f"127.0.0.1:{http_port}"], check=True, timeout=10,
+                   env={**os.environ, "BLOODMOON_STATE_DIR": str(state)})
+    assert not profile.exists()
+    profile.write_bytes(legacy)
     profile.chmod(0o600)
     assert "Refusing to overwrite" in cli("pair").stderr
     assert not server.seen and not plain.seen
