@@ -22,6 +22,38 @@
 extern "C" {
 #endif
 
+typedef void (*blood_cfn_t)(void);
+
+typedef struct bloodmoon_AudioSpan {
+    uint32_t start;
+    uint32_t first;
+    uint32_t count;
+    uint32_t skipped;
+} bloodmoon_AudioSpan;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_AudioSpan) == 16, "bloodmoon_AudioSpan size mismatch");
+static_assert(alignof(bloodmoon_AudioSpan) == 4, "bloodmoon_AudioSpan alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_AudioSpan) == 16, "bloodmoon_AudioSpan size mismatch");
+_Static_assert(_Alignof(bloodmoon_AudioSpan) == 4, "bloodmoon_AudioSpan alignment mismatch");
+#endif
+
+typedef struct bloodmoon_Playout {
+    uint32_t capacity;
+    uint32_t max_packet;
+    uint32_t playing;
+    uint64_t played;
+    uint64_t trimmed;
+    uint64_t underruns;
+} bloodmoon_Playout;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_Playout) == 40, "bloodmoon_Playout size mismatch");
+static_assert(alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_Playout) == 40, "bloodmoon_Playout size mismatch");
+_Static_assert(_Alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
+#endif
+
 typedef struct bloodmoon_Endpoint {
     uint32_t name_len;
     int32_t port;
@@ -123,6 +155,8 @@ _Static_assert(_Alignof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction 
 #endif
 
 extern int32_t bm_accept_video(int32_t formats, int32_t width, int32_t height, int32_t fps, int32_t chosen, int32_t w, int32_t h, int32_t rate);
+extern blood_cfn_t bm_audio_callback(bloodmoon_Playout *state, uint32_t capacity, uint32_t max_packet);
+extern bloodmoon_AudioSpan bm_audio_write(uint64_t read, uint64_t write, uint32_t frames, uint32_t capacity);
 extern bloodmoon_Endpoint bm_endpoint(const uint8_t *address_ptr, size_t address_len);
 extern int32_t bm_host_formats(int32_t requested, int32_t codecs, int32_t height, int32_t fps);
 extern bloodmoon_HostPoint bm_host_point(double x, double y, double width, double height, int16_t video_w, int16_t video_h, int32_t dragging);

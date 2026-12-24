@@ -17,6 +17,7 @@ static void check_silence(int frames) {
 }
 
 int main(void) {
+    check_silence(256); // No playout callback until initialization.
     AUDIO_RENDERER_CALLBACKS callbacks = bm_audio_callbacks();
     OPUS_MULTISTREAM_CONFIGURATION config = {
         .sampleRate = 48000, .channelCount = 2, .streams = 1, .coupledStreams = 1,

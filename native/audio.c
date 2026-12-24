@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "bloodmoon.h"
 #include <opus/opus_multistream.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -6,15 +7,18 @@
 
 // One Moonlight decoder thread and one real-time Core Audio consumer. Only
 // the owner advances each counter. Publish a whole packet before it is read.
-enum { CAPACITY = 8192, MAX_PACKET = 960, RESERVE = 480, RECOVERY = 960, MAX_DELAY = 1920 };
+enum { CAPACITY = 8192, MAX_PACKET = 960 };
+// Blood 0.0.22 emits an opaque function pointer for a mutable struct argument.
+// This is AudioCallback.pull in src/audio.blood. Resolve it before starting I/O.
+typedef bloodmoon_AudioSpan (*AudioPull)(bloodmoon_Playout *, uint64_t, uint64_t, uint32_t);
 static struct {
     OpusMSDecoder *decoder;
     int packetFrames;
     float pcm[CAPACITY * 2];
     _Atomic uint64_t writeAt, readAt;
     uint64_t decoded, concealed, overflow;
-    uint64_t played, trimmed, underruns;
-    bool playing;
+    bloodmoon_Playout playout;
+    AudioPull pull;
 } audio;
 
 static int initialize(int config, const POPUS_MULTISTREAM_CONFIGURATION opus,
@@ -31,7 +35,8 @@ static int initialize(int config, const POPUS_MULTISTREAM_CONFIGURATION opus,
     audio.packetFrames = opus->samplesPerFrame;
     audio.decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount,
         opus->streams, opus->coupledStreams, opus->mapping, &error);
-    if (!audio.decoder || !bm_output_start()) {
+    audio.pull = (AudioPull)bm_audio_callback(&audio.playout, CAPACITY, MAX_PACKET);
+    if (!audio.decoder || !audio.pull || !bm_output_start()) {
         if (audio.decoder) opus_multistream_decoder_destroy(audio.decoder);
         audio.decoder = NULL;
         fprintf(stderr, "Local audio unavailable. Use --mute to leave sound on the host.\n");
@@ -51,47 +56,31 @@ static void decode(char *packet, int length) {
 
     uint64_t write = atomic_load_explicit(&audio.writeAt, memory_order_relaxed);
     uint64_t read = atomic_load_explicit(&audio.readAt, memory_order_acquire);
-    if (write - read + frames > CAPACITY) {
+    bloodmoon_AudioSpan span = bm_audio_write(read, write, frames, CAPACITY);
+    if (!span.count) {
         audio.overflow += frames;
         return;
     }
-    int start = write % CAPACITY;
-    int first = start + frames > CAPACITY ? CAPACITY - start : frames;
-    memcpy(audio.pcm + 2 * start, samples, 2 * first * sizeof(float));
-    memcpy(audio.pcm, samples + 2 * first, 2 * (frames - first) * sizeof(float));
+    memcpy(audio.pcm + 2 * span.start, samples, 2 * span.first * sizeof(float));
+    memcpy(audio.pcm, samples + 2 * span.first, 2 * (span.count - span.first) * sizeof(float));
     atomic_store_explicit(&audio.writeAt, write + frames, memory_order_release);
 }
 
 void bm_audio_render(float *samples, uint32_t frames) {
-    uint64_t read = atomic_load_explicit(&audio.readAt, memory_order_relaxed);
-    uint64_t write = atomic_load_explicit(&audio.writeAt, memory_order_acquire);
-    uint32_t available = (uint32_t)(write - read);
-    // Retain 10 ms after the first pull. After starvation, rebuffer 20 ms
-    // so the next device callback can be serviced even if a packet is late.
-    uint32_t threshold = frames + (audio.underruns ? RECOVERY : RESERVE);
-    if (threshold > CAPACITY - MAX_PACKET) threshold = CAPACITY - MAX_PACKET;
-    if (!audio.playing && available < threshold) {
-        memset(samples, 0, 2 * frames * sizeof(float));
+    if (!audio.pull) {
+        memset(samples, 0, (size_t)frames * 2 * sizeof(float));
         return;
     }
-    // Drop stale audio after a device stall, keeping the same recovery margin.
-    if (available > frames + MAX_DELAY) {
-        uint32_t skip = available - frames - RECOVERY;
-        audio.trimmed += skip;
-        read += skip;
-        available -= skip;
+    uint64_t read = atomic_load_explicit(&audio.readAt, memory_order_relaxed);
+    uint64_t write = atomic_load_explicit(&audio.writeAt, memory_order_acquire);
+    bloodmoon_AudioSpan span = audio.pull(&audio.playout, read, write, frames);
+    if (span.count) {
+        memcpy(samples, audio.pcm + 2 * span.start, 2 * span.first * sizeof(float));
+        memcpy(samples + 2 * span.first, audio.pcm, 2 * (span.count - span.first) * sizeof(float));
+        atomic_store_explicit(&audio.readAt, read + span.skipped + span.count, memory_order_release);
     }
-    uint32_t count = available < frames ? available : frames;
-    uint32_t start = read % CAPACITY;
-    uint32_t first = start + count > CAPACITY ? CAPACITY - start : count;
-    memcpy(samples, audio.pcm + 2 * start, 2 * first * sizeof(float));
-    memcpy(samples + 2 * first, audio.pcm, 2 * (count - first) * sizeof(float));
-    atomic_store_explicit(&audio.readAt, read + count, memory_order_release);
-    audio.played += count;
-    audio.playing = count == frames;
-    if (!audio.playing) {
-        memset(samples + 2 * count, 0, 2 * (frames - count) * sizeof(float));
-        audio.underruns++;
+    if (span.count < frames) {
+        memset(samples + 2 * span.count, 0, (size_t)(frames - span.count) * 2 * sizeof(float));
     }
 }
 
@@ -106,7 +95,8 @@ static void cleanup(void) {
     audio.decoder = NULL;
     fprintf(stderr, "Stereo audio at 48 kHz: %llu frames decoded, %llu sent to Core Audio, "
             "%llu concealed, %llu discarded, %llu underruns.\n",
-            audio.decoded, audio.played, audio.concealed, audio.overflow + audio.trimmed, audio.underruns);
+            audio.decoded, audio.playout.played, audio.concealed, audio.overflow + audio.playout.trimmed,
+            audio.playout.underruns);
 }
 
 AUDIO_RENDERER_CALLBACKS bm_audio_callbacks(void) {
