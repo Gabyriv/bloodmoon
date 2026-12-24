@@ -181,15 +181,20 @@ mismatches. They use Python 3 and the `openssl` CLI. No Sunshine host is needed.
 
 ## Playback path
 
-[Blood](https://github.com/anomalyco/blood) handles commands, address parsing,
-session selection, keyboard translation, pointer coordinates and gamepad axis
-conversion. It also validates video profiles, converts Annex B H.264 and HEVC
+See [the architecture notes](docs/architecture.md) for the Blood and native
+interfaces, the Moonlight core review and a repeatable playback comparison.
+
+[Blood](https://github.com/anomalyco/blood) handles commands, host records,
+discovery and pairing decisions, app selection and input state. It selects
+the formats shared by the Mac and Sunshine, converts Annex B H.264 and HEVC
 slices to length-prefixed samples and locates AV1 sequence headers. The pinned
 [Moonlight core](https://github.com/moonlight-stream/moonlight-common-c) handles
 pairing and the streaming protocol with its matching ENet and nanors revisions.
 The native bridge uses libcurl for the host API and dav1d only to parse AV1
 sequence metadata. VideoToolbox decodes to 8-bit or 10-bit surfaces. An AppKit
 display link hands the newest frame to AVFoundation once per refresh, keeping
-at most one frame pending. Live playback avoids the probe's synchronous GPU
-readback. A dedicated audio thread decodes
-Opus into a bounded stereo buffer that Core Audio reads at 48 kHz.
+at most one frame pending. Blood sets the refresh range and monitors
+playback for stalls. Live playback avoids the probe's synchronous GPU
+readback. A dedicated audio thread decodes Opus into a bounded stereo
+buffer. Blood plans writes, trimming and underrun recovery while Core Audio
+pulls samples at 48 kHz.
