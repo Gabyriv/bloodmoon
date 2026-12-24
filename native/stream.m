@@ -139,8 +139,17 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (void)displayFrame:(CADisplayLink *)link {
-    _lastRefresh = link.timestamp;
-    bm_video_present();
+    double tick = link.timestamp;
+    _lastRefresh = tick;
+    double deadline = link.targetTimestamp;
+    uint32_t delay = bm_video_present(deadline);
+    if (!delay) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+        // Ignore a late dispatch after another tick or a disconnect.
+        if (self->_displayLink == link && self->_lastRefresh == tick && CACurrentMediaTime() < deadline) {
+            bm_video_present(0);
+        }
+    });
 }
 
 - (NSString *)videoDescription {
@@ -201,7 +210,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     double now = CACurrentMediaTime();
-    if (bm_refresh_due(now, _lastRefresh)) bm_video_present();
+    if (bm_refresh_due(now, _lastRefresh)) bm_video_present(0);
     BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     bloodmoon_PlaybackEvent event = bm_tick(&_playback, now, bm_video_frames(), bm_video_decoded(),
         _seconds, _layer.readyForDisplay, visible, _window.miniaturized);

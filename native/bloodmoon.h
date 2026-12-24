@@ -304,10 +304,11 @@ extern bloodmoon_KeyEvent bm_key_event(bloodmoon_Keyboard *k, uint16_t code, uin
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
 extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double dy, int32_t wheel, int32_t precise);
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
-extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_pin);
+extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_server_pin);
 extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t codec, int32_t hdr, int32_t mbps);
 extern int32_t bm_refresh_due(double now, double last_refresh);
 extern bloodmoon_RefreshRange bm_refresh_range(int32_t requested, int32_t peak);
+extern uint32_t bm_retry_delay_ns(double now, double deadline, double last);
 extern int32_t bm_running_app(const uint8_t *state_ptr, size_t state_len, int32_t game);
 extern bloodmoon_Endpoint bm_saved_endpoint(const uint8_t *file_ptr, size_t file_len);
 extern int32_t bm_select_app(int32_t chosen, int32_t id, int32_t same_title, int32_t numeric, int32_t gui_id);

@@ -6,19 +6,23 @@ namespace bloodmoon
 @repr(C, i32) @derive(Copy, Eq)
 pub enum PairStep { Abort, Start, Info, ShowPIN, Exchange, Verify, Cleanup, Save }
 
+// LiNextPairingStep status codes from Limelight.h.
+const pairing_ok: i32 = 0
+const pairing_request: i32 = 1
+
 fn bytes_equal(input: [u8], expected: [u8]) -> bool {
     input.len() == expected.len() && std.bytes.common_prefix_len(input, expected) == input.len()
 }
 
 @export("bm_pair_step")
 pub fn pair_step(previous: PairStep, status: i32, path: [u8], https: i32, wait_for_pin: i32,
-                 cancelled: i32, has_pin: i32) -> PairStep {
+                 cancelled: i32, has_server_pin: i32) -> PairStep {
     // The only request allowed after cancellation is the core's cleanup
     // request. A missing response lets the core unwind a pending exchange.
-    if status == 1 && https == 0 && bytes_equal(path, b"/unpair") { return .Cleanup }
+    if status == pairing_request && https == 0 && bytes_equal(path, b"/unpair") { return .Cleanup }
     if cancelled != 0 { return .Abort }
-    if status == 0 && previous == .Verify && has_pin != 0 { return .Save }
-    if status != 1 { return .Abort }
+    if status == pairing_ok && previous == .Verify && has_server_pin != 0 { return .Save }
+    if status != pairing_request { return .Abort }
     if previous == .Start && https == 0 && bytes_equal(path, b"/serverinfo") { return .Info }
     if !bytes_equal(path, b"/pair") { return .Abort }
     if https != 0 {

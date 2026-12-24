@@ -6,6 +6,8 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
+_Static_assert(LI_PS_OK == 0 && LI_PS_SEND_REQ == 1, "Check the status codes in pairing.blood");
+
 static void moonlightLog(const char *format, ...) {
     if (!getenv("BLOODMOON_VERBOSE")) return;
     va_list args;
@@ -264,17 +266,21 @@ done:
     int status;
     for (;;) {
         PHTTP_REQUEST_DATA request = NULL;
+        // Cancellation can race a successful transfer. Give Moonlight a
+        // missing response so it can clean up before advancing the exchange.
+        if (self.cancelled) body = nil;
         status = LiNextPairingStep(context, &request, body.bytes, body.length);
-        const char *path = request ? request->path : "";
+        const char *path = request && request->path ? request->path : "";
         step = bm_pair_step(step, status, (const uint8_t *)path, strlen(path),
             request && request->useHttps, request && !request->timeoutMs, self.cancelled, _pin.length != 0);
-        if (status != LI_PS_SEND_REQ) break;
+        if (status != LI_PS_SEND_REQ || !request) break;
 
         body = nil;
         if (step != bloodmoon_PairStep_Abort) {
             if (step == bloodmoon_PairStep_Verify) _pin = serverPin(request->unverifiedCertPem);
             if (step == bloodmoon_PairStep_ShowPIN) show(@(pin));
-            body = [self request:@(path) query:@(request->query ?: "") tls:request->useHttps timeout:request->timeoutMs];
+            body = [self request:@(path) query:@(request->query ?: "")
+                             tls:request->useHttps timeout:request->timeoutMs];
             if (step == bloodmoon_PairStep_Info) {
                 _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
                 if (_httpsPort < 1 || _httpsPort > 65535) body = nil;

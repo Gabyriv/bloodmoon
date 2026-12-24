@@ -16,6 +16,7 @@ Package {
             "bm_refresh_range", "bm_refresh_due", "bm_frame_action", "bm_sequence_gap", "bm_tick",
             "bm_key_event", "bm_sync_modifiers",
             "bm_motion", "bm_button", "bm_join_gamepad",
+            "bm_retry_delay_ns",
             "LiGetPortFromPortFlagIndex", "VTIsHardwareDecodeSupported",
             "bm_run_callback", "bm_submit", "bm_video_decode"
         ]

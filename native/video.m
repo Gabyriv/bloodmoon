@@ -58,16 +58,18 @@ static bloodmoon_FrameAction frameAction(void) {
                           renderer.requiresFlushToResumeDecoding, renderer.readyForMoreMediaData);
 }
 
-void bm_video_present(void) {
-    if (!atomic_load(&pending)) return;
+uint32_t bm_video_present(double deadline) {
+    if (!atomic_load(&pending)) {
+        return renderer && deadline > 0 ? bm_retry_delay_ns(CACurrentMediaTime(), deadline, lastSubmission) : 0;
+    }
     bloodmoon_FrameAction action = frameAction();
     if (action == bloodmoon_FrameAction_Flush) {
         [renderer flush];
         action = frameAction();
     }
-    if (action != bloodmoon_FrameAction_Submit) return;
+    if (action != bloodmoon_FrameAction_Submit) return 0;
     CMSampleBufferRef frame = bm_video_take();
-    if (!frame) return;
+    if (!frame) return 0;
     [renderer enqueueSampleBuffer:frame];
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         fprintf(stderr, "Video renderer failed: %s\n", renderer.error.localizedDescription.UTF8String ?: "unknown");
@@ -82,6 +84,7 @@ void bm_video_present(void) {
         submitted++;
     }
     CFRelease(frame);
+    return 0;
 }
 
 int bm_video_setup(int format, int w, int h, int fps, void *context, int flags) {

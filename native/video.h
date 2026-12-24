@@ -13,7 +13,9 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 void bm_video_attach(AVSampleBufferDisplayLayer *layer);
 CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;
 #endif
-void bm_video_present(void);
+// Returns a single retry delay in nanoseconds after an empty display tick.
+// Pass zero for the timer fallback and the retry itself.
+uint32_t bm_video_present(double deadline);
 uint64_t bm_video_frames(void);
 bool bm_video_hdr(void);
 double bm_video_average_fps(void);

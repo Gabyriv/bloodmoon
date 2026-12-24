@@ -1,7 +1,9 @@
 // Offline checks for the AV1 configuration record and the HDR surface contract.
 #import "format.h"
 #import "video.h"
+#include "bloodmoon.h"
 #import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <assert.h>
@@ -60,6 +62,24 @@ static void checkHDR(void) {
     CFRelease(image);
 }
 
+// Pin both sides of the bridge to the vendored header. Host and client
+// codec masks are different even when their profiles have the same name.
+static void checkFormats(void) {
+    const struct { int codec, hdr, server, client; } cases[] = {
+        {1, 0, SCM_H264, VIDEO_FORMAT_H264},
+        {2, 0, SCM_HEVC, VIDEO_FORMAT_H265},
+        {2, 1, SCM_HEVC_MAIN10, VIDEO_FORMAT_H265_MAIN10},
+        {3, 0, SCM_AV1_MAIN8, VIDEO_FORMAT_AV1_MAIN8},
+        {3, 1, SCM_AV1_MAIN10, VIDEO_FORMAT_AV1_MAIN10},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int formats = bm_profile(2160, 120, cases[i].codec, cases[i].hdr, 0).formats;
+        assert(formats == cases[i].client);
+        assert(bm_host_formats(formats, cases[i].server, 2160, 120) == formats);
+        assert(!bm_host_formats(formats, SCM_MASK_YUV444, 2160, 120));
+    }
+}
+
 static void checkAV1(void) {
     // Sequence OBU from the 4K Main 10 probe. Compare with FFmpeg's av1C.
     const uint8_t record[] = {
@@ -113,30 +133,33 @@ static void checkPacing(void) {
     assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &second));
     assert(!bm_video_queue_image(first, false));
     sink.needsFlush = YES;
-    for (int i = 0; i < 12; i++) bm_video_present();
+    for (int i = 0; i < 12; i++) bm_video_present(0);
     assert(!sink.count && !bm_video_frames() && sink.flushes == 1);
     sink.ready = YES;
-    bm_video_present();
-    bm_video_present();
+    assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
+    assert(bm_video_present(CACurrentMediaTime() - 0.01) == 0);
+    assert(bm_video_present(0) == 0);
     assert(sink.count == 1 && sink.received == first && bm_video_frames() == 1);
     sink.ready = NO;
     assert(!bm_video_queue_image(first, false));
-    bm_video_present();
+    bm_video_present(0);
     assert(!bm_video_queue_image(second, true));
-    bm_video_present();
+    bm_video_present(0);
     sink.ready = YES;
-    bm_video_present();
+    bm_video_present(0);
     assert(sink.count == 2 && bm_video_frames() == 2 && sink.received == second && bm_video_hdr());
     assert(!bm_video_queue_image(first, false));
     bm_video_reset();
     bm_video_attach(nil);
     assert(!bm_video_take());
+    assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
     CFRelease(first);
     CFRelease(second);
 }
 
 int main(void) {
     @autoreleasepool {
+        checkFormats();
         checkAV1();
         checkHDR();
         checkPacing();
