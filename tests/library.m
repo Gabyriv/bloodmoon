@@ -25,12 +25,14 @@
 - (void)disconnect { self.disconnected = YES; }
 @end
 
-@interface ThrottledPlayer : BMPlayer
+@interface ThrottledPlayer : TestPlayer
 @property BOOL simulatedClose;
 @end
 @implementation ThrottledPlayer
-- (double)playedSeconds { return 11; }
-- (int)resumeKbps { return 5250; }
+- (BOOL)stopping { return YES; }
+- (BOOL)retryable { return YES; }
+- (double)playedSeconds { return 21; }
+- (int)resumeKbps { return self.reductions ? 3938 : 5250; }
 - (BOOL)closedByUser { return self.simulatedClose; }
 @end
 
@@ -180,17 +182,40 @@ int main(int argc, const char **argv) {
         if ([mode hasPrefix:@"adapt-"]) {
             assert([(NSButton *)[library valueForKey:@"adapt"] state]);
             ThrottledPlayer *player = [ThrottledPlayer new];
-            player.simulatedClose = [mode isEqual:@"adapt-close"];
             [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
             [library setValue:player forKey:@"player"];
+            // A rate change already started teardown. Wake can arrive on either side of its completion.
+            NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+            BOOL sleep = [mode hasPrefix:@"adapt-sleep"];
+            BOOL wokeEarly = [mode isEqual:@"adapt-sleep-early-wake"];
+            if (wokeEarly) {
+                // Interrupt the second and last reduction with an early wake.
+                player.reductions = 1;
+                [library setValue:@1 forKey:@"reductions"];
+                [library setValue:@5250 forKey:@"sessionKbps"];
+            }
+            if (sleep) {
+                [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+                assert(player.disconnected);
+                if (wokeEarly) [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+                assert(![library valueForKey:@"retryTimer"]);
+            }
+            player.simulatedClose = [mode hasSuffix:@"-close"];
             [library sessionEnded:0];
+            if (sleep && !wokeEarly) {
+                assert(![library valueForKey:@"retryTimer"]);
+                if (!player.simulatedClose) waitFor(@"Waiting for wake…");
+                [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            }
             if (player.simulatedClose) {
                 waitFor(@"apps");
                 assert(![library valueForKey:@"retryTimer"] && ![library valueForKey:@"sessionApp"]);
+                assert(![[library valueForKey:@"sessionKbps"] intValue] && ![[library valueForKey:@"reductions"] intValue]);
                 return 0;
             }
-            waitFor(@"Resuming at 5.25 Mbps in 1 s…");
-            assert([[library valueForKey:@"reductions"] intValue] == 1);
+            assert([[library valueForKey:@"sessionKbps"] intValue] == player.resumeKbps);
+            assert([[library valueForKey:@"reductions"] intValue] == player.reductions + 1);
+            waitFor(wokeEarly ? @"Resuming at 3.938 Mbps in 1 s…" : @"Resuming at 5.25 Mbps in 1 s…");
             if ([mode isEqual:@"adapt-cancel"]) {
                 click(@"Cancel");
                 waitFor(@"address");

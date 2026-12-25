@@ -972,16 +972,20 @@ static int setting(NSDictionary *settings, NSString *name) {
         return;
     }
     [self.window makeKeyAndOrderFront:nil];
+    int nextKbps = player.resumeKbps;
     if (player.closedByUser) {
         // A close during asynchronous sleep/transport teardown wins.
         _resumeOnWake = NO;
+        nextKbps = 0;
         result = 0;
+    } else if (nextKbps) {
+        // Sleep can change when we resume, but the reduction still counts.
+        _sessionKbps = nextKbps;
+        _reductions++;
     }
     if (_resumeOnWake) {
         [self recoverAfterSleep];
-    } else if (!player.closedByUser && player.resumeKbps) {
-        _sessionKbps = player.resumeKbps;
-        _reductions++;
+    } else if (nextKbps) {
         [self recover:bm_reconnect(0, player.playedSeconds, YES, NO) reason:nil];
     } else if (result) {
         [self recover:bm_reconnect(_attempt, player.playedSeconds, player.retryable, NO)

@@ -233,6 +233,9 @@ def run(state, server, plain):
     assert gui("restored") == library + library
     assert gui("adapt-cancel", 42) == library
     assert gui("adapt-close", 42) == library + library
+    assert gui("adapt-sleep-close", 42) == library + library
+    assert gui("adapt-sleep", 42) == validated + ["/resume"]
+    assert gui("adapt-sleep-early-wake", 42) == validated + ["/resume"]
     assert gui("adapt-replaced", 42) == library + ["/applist"]
     assert gui("adapt-resume", 42) == validated + ["/resume"]
     saved = plistlib.loads(gui_profile.read_bytes())
