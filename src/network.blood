@@ -1,0 +1,93 @@
+namespace bloodmoon
+
+// Frame arrival is measured against the sender's 90 kHz clock. A slow or
+// idle desktop should not look like a network with variable delay.
+@repr(C) @derive(Copy)
+pub struct Delivery {
+    frames: u64 = 0
+    gaps: u64 = 0
+    sequence: u32 = 0
+    timestamp: u32 = 0
+    arrival: u64 = 0
+    jitter_ms: f64 = 0.0
+    samples: u64 = 0
+    host_ms: f64 = 0.0
+}
+
+@export("bm_arrival")
+pub fn arrival(mut d: Delivery, sequence: u32, timestamp: u32, now_us: u64, host_tenths: u32) {
+    if d.frames > 0 {
+        d.gaps += sequence_gap(d.sequence, sequence).to_u64()
+        let ticks = timestamp.wrapping_sub(d.timestamp)
+        if d.arrival > 0 && now_us >= d.arrival && ticks > 0 && ticks <= 90000 {
+            let diff = (now_us - d.arrival).to_f64() / 1000.0 - ticks.to_f64() / 90.0
+            let delta = if diff < 0.0 { -diff } else { diff }
+            d.jitter_ms += (delta - d.jitter_ms) / 16.0
+        }
+    }
+    d.frames += 1
+    d.sequence = sequence
+    d.timestamp = timestamp
+    d.arrival = now_us
+    // A zero value means unavailable, including repeated host frames.
+    if host_tenths > 0 {
+        d.samples += 1
+        d.host_ms += (host_tenths.to_f64() / 10.0 - d.host_ms) / d.samples.to_f64()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Traffic {
+    first: f64 = 0.0
+    last: f64 = 0.0
+    video: u32 = 0
+    audio: u32 = 0
+    bytes: u64 = 0
+    frames: u64 = 0
+    fps: f64 = 0.0
+    mbps: f64 = 0.0
+    peak: f64 = 0.0
+}
+
+// Both RTP byte counters include parity and wrap independently. Use
+// elapsed time rather than assuming the AppKit timer runs exactly on time.
+@export("bm_traffic")
+pub fn traffic(mut t: Traffic, now: f64, video: u32, audio: u32, frames: u64) {
+    if now <= t.last { return }
+    if t.last == 0.0 { t.first = now } else {
+        let elapsed = now - t.last
+        let received = video.wrapping_sub(t.video).to_u64() + audio.wrapping_sub(t.audio).to_u64()
+        t.bytes += received
+        t.mbps = received.to_f64() * 0.000008 / elapsed
+        if elapsed >= 0.9 && t.mbps > t.peak { t.peak = t.mbps }
+        t.fps = if frames < t.frames { 0.0 } else { (frames - t.frames).to_f64() / elapsed }
+    }
+    t.last = now
+    t.video = video
+    t.audio = audio
+    t.frames = frames
+}
+
+test "delivery separates host pauses from jitter and handles timestamp wrap" {
+    let d = Delivery {}
+    arrival(mut d, 0xffffffff, 0xfffffffe, 50000, 24)
+    arrival(mut d, 0, 898, 60000, 0)
+    arrival(mut d, 1, 9898, 160000, 36)
+    assert d.jitter_ms == 0.0 && d.frames == 3 && d.gaps == 0
+    assert d.samples == 2 && d.host_ms == 3.0
+    arrival(mut d, 3, 11698, 196000, 0)
+    assert d.jitter_ms == 1.0 && d.gaps == 1
+    arrival(mut d, 4, 12598, 198000, 0)
+    assert d.jitter_ms > 1.4 && d.jitter_ms < 1.5
+}
+
+test "media rate accounts for both wraps, delayed sampling and short final intervals" {
+    let t = Traffic {}
+    traffic(mut t, 1.0, 0xfffffff0, 0xfffffff0, 5)
+    assert t.mbps == 0.0
+    traffic(mut t, 3.0, 1799984, 199984, 245)
+    assert t.mbps == 8.0 && t.peak == 8.0 && t.fps == 120.0
+    traffic(mut t, 3.0, 0, 0, 0)
+    traffic(mut t, 3.5, 2549984, 199984, 246)
+    assert t.bytes == 2750000 && t.mbps == 12.0 && t.peak == 8.0 && t.fps == 2.0
+}

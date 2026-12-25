@@ -24,6 +24,24 @@ extern "C" {
 
 typedef void (*blood_cfn_t)(void);
 
+typedef struct bloodmoon_Delivery {
+    uint64_t frames;
+    uint64_t gaps;
+    uint32_t sequence;
+    uint32_t timestamp;
+    uint64_t arrival;
+    double jitter_ms;
+    uint64_t samples;
+    double host_ms;
+} bloodmoon_Delivery;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_Delivery) == 56, "bloodmoon_Delivery size mismatch");
+static_assert(alignof(bloodmoon_Delivery) == 8, "bloodmoon_Delivery alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_Delivery) == 56, "bloodmoon_Delivery size mismatch");
+_Static_assert(_Alignof(bloodmoon_Delivery) == 8, "bloodmoon_Delivery alignment mismatch");
+#endif
+
 typedef struct bloodmoon_AudioSpan {
     uint32_t start;
     uint32_t first;
@@ -302,7 +320,27 @@ _Static_assert(sizeof(bloodmoon_PlaybackClock) == 56, "bloodmoon_PlaybackClock s
 _Static_assert(_Alignof(bloodmoon_PlaybackClock) == 8, "bloodmoon_PlaybackClock alignment mismatch");
 #endif
 
+typedef struct bloodmoon_Traffic {
+    double first;
+    double last;
+    uint32_t video;
+    uint32_t audio;
+    uint64_t bytes;
+    uint64_t frames;
+    double fps;
+    double mbps;
+    double peak;
+} bloodmoon_Traffic;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_Traffic) == 64, "bloodmoon_Traffic size mismatch");
+static_assert(alignof(bloodmoon_Traffic) == 8, "bloodmoon_Traffic alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_Traffic) == 64, "bloodmoon_Traffic size mismatch");
+_Static_assert(_Alignof(bloodmoon_Traffic) == 8, "bloodmoon_Traffic alignment mismatch");
+#endif
+
 extern int32_t bm_accept_video(int32_t formats, int32_t width, int32_t height, int32_t fps, int32_t chosen, int32_t w, int32_t h, int32_t rate);
+extern void bm_arrival(bloodmoon_Delivery *d, uint32_t sequence, uint32_t timestamp, uint64_t now_us, uint32_t host_tenths);
 extern blood_cfn_t bm_audio_callback(bloodmoon_Playout *state, uint32_t capacity, uint32_t max_packet);
 extern bloodmoon_AudioSpan bm_audio_write(uint64_t read, uint64_t write, uint32_t frames, uint32_t capacity);
 extern bloodmoon_ButtonChange bm_button(uint32_t mask, uint64_t index, int32_t down);
@@ -333,6 +371,7 @@ extern int16_t bm_stick(float value);
 extern int32_t bm_submit(const uint8_t *data_ptr, size_t data_len, int32_t idr, int32_t format, int32_t hdr);
 extern bloodmoon_ModifierPlan bm_sync_modifiers(bloodmoon_Keyboard *k, uint64_t flags, int32_t changed);
 extern bloodmoon_PlaybackEvent bm_tick(bloodmoon_PlaybackClock *clock, double now, uint64_t frames, uint64_t decoded, int32_t seconds, int32_t ready, int32_t visible, int32_t minimized);
+extern void bm_traffic(bloodmoon_Traffic *t, double now, uint32_t video, uint32_t audio, uint64_t frames);
 extern uint8_t bm_trigger(float value);
 extern int32_t bm_valid_identity(const uint8_t *client_ptr, size_t client_len, int32_t port, uint64_t pin_size);
 

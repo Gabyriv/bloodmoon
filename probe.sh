@@ -47,6 +47,11 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     exit 1
 fi
 
+if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_frame_fec_status >/dev/null; then
+    echo "Missing video FEC reports from Moonlight." >&2
+    exit 1
+fi
+
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
 ln -sfn "$opus/lib/libopus.dylib" .build/libbm-opus.dylib
@@ -56,7 +61,7 @@ ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
 flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=()
-for unit in callback audio output; do
+for unit in callback audio output network; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -76,6 +81,9 @@ if ! cmp native/bloodmoon.h .build/bloodmoon.h; then
     echo "Blood exports changed. Review .build/bloodmoon.h and update native/bloodmoon.h." >&2
     exit 1
 fi
+xcrun clang "${flags[@]}" tests/network.c .build/network.o \
+    .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
+.build/network-test
 xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-test
 if ! .build/audio-test 2>.build/audio-test.log; then

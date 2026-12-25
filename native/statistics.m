@@ -9,12 +9,12 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 }
 
 @implementation BMStatisticsView {
-    NSTextField *_fps;
+    NSTextField *_fps, *_warning;
     NSArray<NSTextField *> *_values;
 }
 
 - (instancetype)init {
-    self = [super initWithFrame:NSMakeRect(0, 0, 244, 190)];
+    self = [super initWithFrame:NSMakeRect(0, 0, 448, 190)];
     if (!self) return nil;
     self.identifier = @"stream.statistics";
     self.wantsLayer = YES;
@@ -30,17 +30,22 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
     [self addSubview:field(@"Stream statistics", [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
                            NSColor.whiteColor, NSMakeRect(14, 13, 120, 19))];
     _fps = field(@"—", [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightSemibold],
-                 accent, NSMakeRect(134, 12, 96, 20));
+                 accent, NSMakeRect(318, 12, 116, 20));
     _fps.alignment = NSTextAlignmentRight;
     [self addSubview:_fps];
-    NSArray *names = @[@"Network RTT", @"Decode avg", @"Display wait avg",
-                       @"Frame gaps", @"Renderer drops", @"Audio underruns"];
+    _warning = field(@"", [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+                     accent, NSMakeRect(145, 13, 166, 19));
+    _warning.alignment = NSTextAlignmentCenter;
+    [self addSubview:_warning];
+    NSArray *names = @[@"Incoming", @"Media rate", @"Network RTT", @"Frame jitter", @"Missing packets", @"FEC blocks short",
+                       @"Host avg", @"Decode avg", @"Display wait avg", @"Frame gaps", @"Renderer drops", @"Audio underruns"];
     NSMutableArray *fields = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
-        CGFloat y = 42 + i * 23;
-        [self addSubview:field(names[i], [NSFont systemFontOfSize:12], secondary, NSMakeRect(14, y, 112, 18))];
+        CGFloat x = i < 6 ? 14 : 236;
+        CGFloat y = 42 + (i % 6) * 23;
+        [self addSubview:field(names[i], [NSFont systemFontOfSize:12], secondary, NSMakeRect(x, y, 104, 18))];
         NSTextField *value = field(@"—", [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],
-                                   NSColor.whiteColor, NSMakeRect(128, y, 102, 18));
+                                   NSColor.whiteColor, NSMakeRect(x + 104, y, 94, 18));
         [value setAccessibilityLabel:names[i]];
         value.alignment = NSTextAlignmentRight;
         [self addSubview:value];
@@ -55,12 +60,19 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 
 - (void)update:(BMStatistics)s {
     _fps.stringValue = [NSString stringWithFormat:@"%.1f fps", s.fps];
-    _values[0].stringValue = s.rttMs ? [NSString stringWithFormat:@"%u ms", s.rttMs] : @"—";
-    _values[1].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
-    _values[2].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
-    _values[3].stringValue = [NSString stringWithFormat:@"%llu", s.gaps];
-    _values[4].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
-    _values[5].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
+    _warning.stringValue = s.poor ? @"Poor connection" : @"";
+    _values[0].stringValue = [NSString stringWithFormat:@"%.1f fps", s.incoming];
+    _values[1].stringValue = [NSString stringWithFormat:@"%.2f Mbps", s.mbps];
+    _values[2].stringValue = s.rttMs ? [NSString stringWithFormat:@"%u ms", s.rttMs] : @"—";
+    _values[3].stringValue = [NSString stringWithFormat:@"%.2f ms", s.jitterMs];
+    _values[4].stringValue = [NSString stringWithFormat:@"%llu", s.missing];
+    _values[5].stringValue = [NSString stringWithFormat:@"%llu", s.shortBlocks];
+    _values[6].stringValue = s.hostMs ? [NSString stringWithFormat:@"%.2f ms", s.hostMs] : @"—";
+    _values[7].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
+    _values[8].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
+    _values[9].stringValue = [NSString stringWithFormat:@"%llu", s.gaps];
+    _values[10].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
+    _values[11].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
         [NSString stringWithFormat:@"%lld", s.underruns];
 }
 @end

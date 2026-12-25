@@ -3,3 +3,7 @@
 # still use the unmodified LiSendMouseMoveEvent in InputStream.c.
 set_property(SOURCE src/Connection.c APPEND PROPERTY COMPILE_DEFINITIONS
     LiSendMouseMoveEvent=bm_wake_mouse)
+
+# Observe the queue's final FEC reports. ControlStream.c still sends them.
+set_property(SOURCE src/RtpVideoQueue.c APPEND PROPERTY COMPILE_DEFINITIONS
+    connectionSendFrameFecStatus=bm_frame_fec_status)

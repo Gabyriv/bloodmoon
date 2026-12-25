@@ -75,8 +75,11 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"cancel"]) {
             BMStatisticsView *overlay = [BMStatisticsView new];
-            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17 }];
+            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17,
+                .poor = YES, .incoming = 120, .mbps = 6.95, .jitterMs = 1.22, .missing = 37, .hostMs = 4.21 }];
             assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
+            assert(find(overlay, @"Poor connection") && find(overlay, @"6.95 Mbps") && find(overlay, @"120.0 fps"));
+            assert(find(overlay, @"1.22 ms") && find(overlay, @"4.21 ms") && find(overlay, @"37"));
             assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
             [overlay update:(BMStatistics){ .hostAudio = YES }];
             assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
