@@ -12,6 +12,8 @@ typedef struct {
     uint64_t paired, busy, rejected, surfaceDrops;
     double maxWaitMs;
     int64_t underruns;
+    uint32_t queuedFrames;
+    uint64_t silentFrames;
     BOOL hostAudio;
 } BMStatistics;
 

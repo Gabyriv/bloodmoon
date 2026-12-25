@@ -247,7 +247,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         .waitMs = bm_video_average_wait_ms(), .rttMs = _lastRTT, .gaps = d.gaps,
         .paired = timing.paired, .busy = timing.busy, .maxWaitMs = timing.maxWaitMs,
         .rejected = timing.rejected, .surfaceDrops = timing.surfaceDrops,
-        .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns()
+        .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns(),
+        .queuedFrames = bm_audio_queued_frames(), .silentFrames = bm_audio_silent_frames()
     }];
 }
 

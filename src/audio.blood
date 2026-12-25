@@ -11,6 +11,10 @@ pub struct Playout {
     played: u64 = 0
     trimmed: u64 = 0
     underruns: u64 = 0
+    hold: u32 = 0       // backlog to retain on a trim
+    dry: u32 = 0        // device frames since the last producer advance
+    last_write: u64 = 0
+    steady: u64 = 0     // uninterrupted playback, then fractional catch-up
 }
 
 @repr(C) @derive(Copy)
@@ -19,6 +23,7 @@ pub struct AudioSpan {
     first: u32 = 0
     count: u32 = 0
     skipped: u32 = 0
+    compress: u32 = 0   // additional input frames blended into count output frames
 }
 
 fn split_audio(cursor: u64, count: u32, capacity: u32, skipped: u32) -> AudioSpan {
@@ -46,21 +51,58 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
         return AudioSpan {}
     }
     let request = frames.to_u64()
-    // Start with 10 ms in reserve. After one underrun recover with 20 ms,
-    // then 30 ms if that wasn't enough. Always leave room for a full packet.
-    let recovery: u64 = if state.underruns < 2 { 960 } else { 1440 }
-    let reserve = if state.underruns == 0 { 480 } else { recovery }
-    let threshold = std.num.min(request + reserve, (state.capacity - state.max_packet).to_u64())
+    // Time a stalled producer in device frames. Only repeated starvation
+    // needs protection beyond the normal 40/60 ms trim thresholds.
+    if state.underruns > 0 && state.last_write == write {
+        state.dry = std.num.min(7680, state.dry.to_u64() + request).to_u32()
+    } else {
+        state.dry = 0
+    }
+    state.last_write = write
+    if state.dry >= 960 { state.steady = 0 }
+    if state.dry >= 1920 && state.underruns >= 2 && (available < request || state.hold > 0) {
+        // At least 40 ms without a write. Allow for packet and pull
+        // alignment, but cap the retained audio at 160 + 20 ms.
+        state.hold = std.num.max(state.hold, state.dry + 960)
+    }
+
+    // Start at 10 ms and restart at 20/30 ms. Never wait for a full
+    // repair burst, since missing audio may never arrive.
+    let reserve: u64 = if state.underruns < 2 { 960 } else { 1440 }
+    let start = if state.underruns == 0 { 480 } else { reserve }
+    let threshold = std.num.min(request + start, (state.capacity - state.max_packet).to_u64())
     if state.playing == 0 && available < threshold { return AudioSpan {} }
-    // Late packets can arrive together after repair. Keep up to twice the
-    // recovery reserve so trimming a burst doesn't cause the next underrun.
-    let skip = if available > request + 2 * recovery { available - request - recovery } else { 0 }
+
+    // Ordinary playback trims at twice the reserve. During persistent
+    // stalls, leave 20 ms of headroom over the hold before a hard trim.
+    let recovery = std.num.max(state.hold.to_u64(), reserve)
+    let headroom = if state.hold > 0 { 960 } else { reserve }
+    let skip = if available > request + recovery + headroom { available - request - recovery } else { 0 }
     let count = std.num.min(available - skip, request).to_u32()
     state.played = state.played.wrapping_add(count.to_u64())
     state.trimmed = state.trimmed.wrapping_add(skip)
     state.playing = if count == frames { 1 } else { 0 }
-    if count < frames { state.underruns = state.underruns.wrapping_add(1) }
-    split_audio(read.wrapping_add(skip), count, state.capacity, skip.to_u32())
+    let span = split_audio(read.wrapping_add(skip), count, state.capacity, skip.to_u32())
+    if count < frames {
+        state.underruns = state.underruns.wrapping_add(1)
+        state.steady = 0
+    } else if state.hold > 0 && state.dry < 960 && skip == 0 {
+        // Two steady seconds without a 20 ms interruption. Gradually
+        // shed excess delay instead of cutting a hole in the audio.
+        state.steady += request
+        if state.steady >= 96000 {
+            let left = available - request
+            if left <= 1440 {
+                state.hold = 0
+                state.steady = 0
+            } else {
+                let elapsed = state.steady - 96000
+                span.compress = std.num.min(left - 1440, elapsed / 64).to_u32()
+                state.steady = 96000 + elapsed % 64
+            }
+        }
+    }
+    span
 }
 
 extern service AudioCallback {
@@ -136,4 +178,58 @@ test "audio cursor wrap and large pulls stay within the published range" {
     assert audio_pull(mut state, 256, 768, 4294967295).count == 512
     assert state.underruns == 1
     assert audio_pull(mut state, 0, 8192, 8192).count == 8192
+}
+
+test "repaired audio survives repeated 140 ms gaps and drains only when steady" {
+    let state = Playout { capacity: 16384, max_packet: 960 }
+    let read = 0u64
+    let write = 960u64
+    let allocs = std.perf.heap_allocs()
+    let copies = std.perf.buffer_copies()
+    assert audio_pull(mut state, read, write, 480).count == 480
+    read += 480
+    for gap in 0..10 {
+        for _ in 0..14 {
+            let span = audio_pull(mut state, read, write, 480)
+            if gap >= 2 { assert span.count == 480 }
+            read += span.count.to_u64()
+        }
+        // The held packets arrive with the next one. The first repair
+        // uses the ordinary trim, later ones can cover the entire gap.
+        write += 7200
+        let repaired = audio_pull(mut state, read, write, 480)
+        assert repaired.count == 480
+        read += (repaired.count + repaired.skipped).to_u64()
+        if gap >= 1 { assert write - read == 6720 }
+        for _ in 0..37 {
+            write += 480
+            let span = audio_pull(mut state, read, write, 480)
+            assert span.count == 480 && span.skipped == 0 && span.compress == 0
+            read += 480
+        }
+    }
+    assert state.underruns == 2 && state.hold == 7680
+    // A 480-frame pull can consume 7 or 8 extra frames, never a hard cut.
+    for _ in 0..1100 {
+        write += 480
+        let span = audio_pull(mut state, read, write, 480)
+        assert span.count == 480 && span.skipped == 0 && span.compress <= 8
+        read += 480 + span.compress.to_u64()
+    }
+    assert write - read == 1440 && state.hold == 0
+    assert state.underruns == 2 && state.trimmed == 5760
+    assert std.perf.heap_allocs() == allocs && std.perf.buffer_copies() == copies
+}
+
+test "a long outage caps protection and never requires a full burst to restart" {
+    let state = Playout { capacity: 16384, max_packet: 960, playing: 1, underruns: 1 }
+    for _ in 0..500 {
+        assert audio_pull(mut state, 0, 0, 512).count == 0
+    }
+    assert state.hold == 8640 && state.underruns == 2
+    assert audio_pull(mut state, 0, 1951, 512).count == 0
+    assert audio_pull(mut state, 0, 1952, 512).count == 512
+    let trimmed = audio_pull(mut state, 512, 16896, 512)
+    assert trimmed.skipped == 7232 && trimmed.compress == 0
+    assert trimmed.count == 512 && state.underruns == 2
 }

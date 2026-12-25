@@ -38,12 +38,28 @@ The callback must stay bounded and allocation-free. A trap in a
 consumer's own state and snapshots of both cursors. Borrowing the entire
 PCM array across the call would conflict with simultaneous producer writes.
 
-The [audio callback](../src/audio.blood) initially waits for a device pull
-plus 10 ms of stereo audio. It keeps 20 ms in reserve after one underrun
-and 30 ms after a second, until reconnect. If the backlog after a pull
-would exceed twice the recovery reserve (40 or 60 ms), the consumer trims
-to the reserve. This leaves room for repaired packets to arrive together
-without dropping audio the next pull will need.
+Moonlight submits audio directly on its audio receive thread. The pinned
+core's optional 30-packet queue can discard a whole burst on overflow.
+The [Opus callback](../native/audio.c) never waits for the device. It
+either publishes a complete packet into the 16,384-frame stereo ring or
+drops it if the ring is full. The receiver exits before decoder cleanup.
+
+The [playout callback](../src/audio.blood) starts with a device pull plus
+10 ms of audio. After one underrun it restarts with 20 ms in reserve and
+after a second with 30 ms. A backlog above twice the recovery reserve
+normally trims to the reserve. After repeated underruns the consumer
+counts device frames requested while the write cursor stays still. If
+the queue runs short during a pause of at least 40 ms, the consumer can
+keep the longest such pause plus 20 ms, capped at 180 ms. A further
+20 ms of headroom avoids frequent trims. The larger allowance applies to
+audio that arrives late. It never increases the restart requirement.
+
+After two seconds without a 20 ms pause, the callback gradually releases
+excess backlog. It consumes one extra frame per 64 output frames until
+the queue returns to 30 ms. The native output linearly interpolates both
+channels with the same phase and advances the cursor only after reading
+all input. Ordinary pulls still use a direct copy. Video and input run
+independently of this recovery.
 
 The decoder publishes up to two owned samples. A short lock protects the
 handoff and one wake request. The renderer, GPU and surface releases stay

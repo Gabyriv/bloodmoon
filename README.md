@@ -218,7 +218,10 @@ renderer or skipped when all output surfaces were in use. **Rejected / pool**
 shows the last two counts. When busy, Bloodmoon keeps the newest frame
 available for the next refresh.
 **Audio underruns** counts times the device needed more audio than was
-available. Statistics reset on reconnect.
+available. **Audio queue** shows how much decoded sound remained after the
+latest device request. **Silence added** totals the time Bloodmoon filled
+with silence after playback began, including the time spent refilling the
+buffer. Statistics reset on reconnect.
 
 To check sustained playback, use moving content and add `--seconds 60`.
 Compare the requested mode with the received video and check the delivery,
@@ -230,6 +233,13 @@ Bloodmoon requests stereo audio on the Mac and asks Sunshine to mute local
 playback on the host. It uses the Mac's default output. Use `--mute` to skip
 local decoding and request host playback instead. An existing host session may
 keep its current routing.
+
+If Wi-Fi repeatedly pauses and delivers audio in bursts, Bloodmoon can
+keep up to 200 ms of decoded sound after a device request. That can put
+sound behind the picture. Once delivery steadies, playback briefly speeds
+up by about 1.6% to reduce the delay. Video and controls keep their usual
+timing. Check **Silence added** and **Audio queue** with **⌘S**. A growing
+silence counter means gaps still exceed what the player can cover.
 
 Click inside the focused video to take control. That first click stays local.
 Switching apps, minimizing, disconnecting or pressing **⌘I** releases held keys,
@@ -304,6 +314,6 @@ sequence metadata. VideoToolbox decodes to 8-bit or 10-bit surfaces. An AppKit
 display link hands at most one frame per refresh to AVFoundation. Blood
 chooses when to retain an extra frame from a burst, sets the refresh range
 and monitors playback for stalls. Live playback avoids the probe's synchronous GPU
-readback. A dedicated audio thread decodes Opus into a bounded stereo
-buffer. Blood plans writes, trimming and underrun recovery while Core Audio
-pulls samples at 48 kHz.
+readback. Moonlight's audio receive thread decodes Opus into a bounded
+stereo buffer. Blood plans writes, trimming and underrun recovery while
+Core Audio pulls samples at 48 kHz.

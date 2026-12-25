@@ -92,6 +92,8 @@ Press **⌘S** during playback. Statistics reset on each connection.
 | Renderer drops | Frames replaced, rejected by the renderer or skipped when no output surface was available. The terminal's skipped total also includes pending frames at shutdown. |
 | Rejected / pool | Two subsets of renderer drops. The first counts failed submissions and the second counts skips when all six processing surfaces were in use. Subtract both from drops to find replacements. |
 | Audio underruns | Times the output device needed more audio than was buffered. `--mute` keeps sound on the host. |
+| Audio queue | Decoded sound remaining after the latest device pull. This is one sample of the local queue. Host processing and audio hardware latency are separate. |
+| Silence added | Total duration of unfilled device requests after startup, including the wait to restart. Encoded silence and samples that Opus reconstructed do not count. |
 
 If incoming FPS is high and renderer FPS low, compare decode time and display
 wait with the 8.33 ms frame interval at 120 Hz. Try disabling video processing and
@@ -164,12 +166,38 @@ the lab's software H.264 encoder. A hardware encoder needs its own test.
 The counters measure renderer submissions. They cannot establish how many
 distinct frames reached the panel or how sharp a game will look.
 
-### Audio under packet loss
+### Recurring Wi-Fi pauses in 0.3.1
+
+The [stereo test](../tests/audio.c) withholds 140 ms of synthetic Opus
+audio every 520 ms and releases it all at once. For both 5 and 10 ms
+packets, two underruns occurred during the first two pauses. The next
+eight pauses played through. The test then checks that the queue drains
+from 140 to 30 ms without another underrun, hard trim or channel mix-up.
+
+A separate local comparison sent synthetic 5 ms stereo packets through
+the Moonlight audio receiver on loopback. The sender used about 130 seconds
+of Wi-Fi socket byte counters, normalized to the duration of the sample.
+Each increase released a batch of packets at the sampling time. The output
+device requested 512 frames at 48 kHz. The test excluded initial warm-up.
+
+| Build | Underruns | Silence added |
+| --- | ---: | ---: |
+| 0.3.0 | 325 | 23.54 s |
+| 0.3.1 | 21 | 0.73 s |
+
+In the 0.3.1 run, queued audio averaged 151 ms and peaked at 200 ms.
+This delay can be audible relative to video. Socket samples group packets
+and include repair traffic, so this replay approximates the timing. It
+cannot measure perceived audio quality or live audio/video sync. Replaying
+the six earlier device traces below produced the same underrun counts,
+silence totals and average queue lengths as 0.3.0.
+
+### Audio under packet loss in 0.3.0
 
 After repeated underruns, keeping a little more repaired audio can prevent
-a cycle of discarding a burst and running dry in the next gap. The initial
-10 ms reserve and the first recovery stay unchanged. A second underrun raises
-the recovery reserve from 20 to 30 ms for the rest of the session.
+a cycle of discarding a burst and running dry in the next gap. In 0.3.0,
+the initial 10 ms reserve and first recovery stayed unchanged. A second
+underrun raised the recovery reserve from 20 to 30 ms for the rest of the session.
 
 For five native 4K trials with 1% random packet loss, a local probe saved
 the write cursor and requested frame count at each Core Audio pull. It
