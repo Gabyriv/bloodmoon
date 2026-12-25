@@ -19,6 +19,27 @@ Keep the window visible. Check the small text, moving edges and camera pans.
 A 4K output surface describes the number of pixels the Mac renders. Only a
 4K source can carry native 4K detail, and compression can still erase it.
 
+### When the picture is soft or motion stutters
+
+Start with a repeatable camera pan at 1080p60. Keep the same app, codec, link
+speed and bitrate for each pair of runs. Change one setting at a time.
+
+- If text or road markings look soft, try **Sharpen details** (`--sharpen`).
+  The Mac increases local edge contrast before optional upscaling. This
+  costs GPU time and can make compression artifacts more visible. It works
+  on SDR, including native 4K, and starts off.
+- If motion looks blocky, try a smaller source or fewer frames per second.
+  At a fixed video rate, doubling the frame rate halves the average bits
+  available per frame. Compare at the same window size.
+- If incoming FPS stays near the target but the orange FPS dips, check
+  frame jitter, burst frames and display wait. Bloodmoon can keep a second
+  fresh frame during a burst. A single frame goes straight to the next
+  available display opportunity. No setting or restart is needed.
+
+Once the 60 fps run looks smooth, repeat at 120 fps. A late frame can cost
+more than one 8.33 ms refresh. The overlay measures local queue time.
+Measuring button-to-screen delay needs a separate input and display test.
+
 ## Setting a link budget
 
 **Link speed** represents available throughput in decimal megabits per second.
@@ -64,12 +85,16 @@ Press **⌘S** during playback. Statistics reset on each connection.
 | Packet gaps | Missing data packets in observed video blocks before repair, plus skipped sequence ranges between blocks. The latter can include parity or packets the receiver discarded. Counts update on the next accepted block, so the last block is excluded. This is an estimate, unsuitable for calculating a wire loss percentage. |
 | FEC shortfalls | Observed blocks where missing data exceeded the received parity available for forward error correction. Entirely skipped blocks have no repair sample. |
 | Frame gaps | Missing frame numbers at the decoder, including frames skipped during recovery. This can increase even when the transport reports no packet gaps. |
-| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional MetalFX. A dash indicates unavailable data. |
-| Display wait avg / renderer drops | Time from queuing a decoded image to renderer submission, and images replaced or rejected. Neither includes time to scan out the display. |
+| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. A dash indicates unavailable data. |
+| Display wait avg / max | Mean and longest wait from queuing a processed image to renderer submission. Physical scanout is outside this interval. |
+| Burst frames | Submissions of the earlier frame in a close pair. The second can still be replaced. |
+| Renderer busy | Times the renderer could not take a sample, even after a needed flush. The newest frame stays available for retry. |
+| Renderer drops | Frames replaced, rejected by the renderer or skipped when no output surface was available. The terminal's skipped total also includes pending frames at shutdown. |
+| Rejected / pool | Two subsets of renderer drops. The first counts failed submissions and the second counts skips when all six processing surfaces were in use. Subtract both from drops to find replacements. |
 | Audio underruns | Times the output device needed more audio than was buffered. `--mute` keeps sound on the host. |
 
 If incoming FPS is high and renderer FPS low, compare decode time and display
-wait with the 8.33 ms frame interval at 120 Hz. Try disabling upscaling and
+wait with the 8.33 ms frame interval at 120 Hz. Try disabling video processing and
 check the display refresh rate. If both rates fall, check host processing
 time, RTT and packet gaps together before changing the bitrate.
 
@@ -82,7 +107,106 @@ counter filled a virtual display matching each requested size. A guest-only
 egress queue added 20 ms delay and limited throughput to 10 Mbps (72 packets)
 or 60 Mbps (220 packets). The Mac and other networks were unchanged.
 
-### One minute of motion
+### Bursts on a 10 Mbps connection
+
+The standalone 0.2.0 and 0.3.0 apps each ran four 20-second trials per
+frame rate. Both used 1080p H.264 in view-only mode, requested 7 Mbps and
+left audio on the host. Scaling and sharpening stayed off. The order
+alternated within each pair of trials. Before every run, the VM reset its
+10 Mbps queue and added a 20 ms delay. To deliver packets in bursts, it
+used slots of 24–36 ms at 60 fps and 12–18 ms at 120 fps (seed 8). Live
+scheduling still varies.
+
+| Source | Version | Incoming FPS | Submitted FPS | Drops / decoded | Mean wait |
+|---|---|---:|---:|---:|---:|
+| 60 fps | 0.2.0 | 60.1 | 54.8 | 459 / 4,875 | 4.11 ms |
+| 60 fps | 0.3.0 | 60.0 | 58.5 | 146 / 4,854 | 7.10 ms |
+| 120 fps | 0.2.0 | 119.9 | 110.3 | 809 / 9,683 | 2.17 ms |
+| 120 fps | 0.3.0 | 119.9 | 117.9 | 195 / 9,681 | 3.82 ms |
+
+Rates and queue waits are arithmetic means of the four session summaries.
+Counts are totals. Dropped frames here had already reached the Mac decoder.
+Pending frames at shutdown are excluded from the drop counter. The 16 runs
+reported zero packet gaps and zero missing frame numbers.
+
+The measured wait starts after video processing. Keeping a second frame
+during a burst can increase this wait while reducing gaps between submissions.
+These results cover a moving test scene on the local VM. Game frame pacing,
+compression and network loss on an internet route can all change the result.
+
+### Sustained 4K output
+
+The 0.3.0 app requested 120 fps and a 7 Mbps stream for one minute per row
+with the same view-only and audio settings. The guest display matched the
+requested source size. Sharpening was enabled throughout. Only the sub-4K
+inputs used MetalFX. The burst runs used the
+12–18 ms slots above. The other runs had the same 20 ms delay and 10 Mbps cap
+with no added slots. The guest used the default software encoder thread
+count unless marked otherwise.
+
+| Source | Delivery | Received media | Incoming FPS | Submitted FPS | Decode / wait |
+|---|---|---:|---:|---:|---:|
+| 1080p | Steady | 6.74 Mbps | 120.0 | 120.0 | 3.44 / 0.24 ms |
+| 1080p | Bursts | 6.73 Mbps | 119.9 | 118.7 | 3.47 / 2.58 ms |
+| 1440p | Steady | 6.88 Mbps | 120.0 | 119.9 | 4.01 / 3.83 ms |
+| Native 4K, default | Steady | 1.52 Mbps | 53.3 | 53.4 | 3.77 / 0.19 ms |
+| Native 4K, 8 threads | Steady | 6.69 Mbps | 120.0 | 120.0 | 3.83 / 5.83 ms |
+| Native 4K, 8 threads | Bursts | 6.62 Mbps | 118.8 | 116.9 | 3.78 / 2.01 ms |
+
+None of these runs reported packet or frame gaps. The first native 4K run
+was limited by the host. With sharpening off, separate 25-second runs on
+0.2.0 and 0.3.0 received 57.4 and 54.0 fps respectively. The guest was
+drawing at 120 fps. Setting Sunshine's `min_threads` to 8 on this 14-vCPU
+VM brought incoming FPS back to 120 on the steady link. Setting it to 2
+for 15 seconds dropped incoming FPS to 52.4 again. This comparison concerns
+the lab's software H.264 encoder. A hardware encoder needs its own test.
+
+The counters measure renderer submissions. They cannot establish how many
+distinct frames reached the panel or how sharp a game will look.
+
+### Audio under packet loss
+
+After repeated underruns, keeping a little more repaired audio can prevent
+a cycle of discarding a burst and running dry in the next gap. The initial
+10 ms reserve and the first recovery stay unchanged. A second underrun raises
+the recovery reserve from 20 to 30 ms for the rest of the session.
+
+For five native 4K trials with 1% random packet loss, a local probe saved
+the write cursor and requested frame count at each Core Audio pull. It
+recorded no sound. Four trials had 12–18 ms delivery slots. One had no
+slots. There were no producer overflows. Replaying the same 110 seconds
+of requests through both compiled callbacks gave these totals.
+
+| Policy | Underruns | Silence after startup | Mean queued audio |
+|---|---:|---:|---:|
+| Fixed 20 ms recovery | 95 | 2,515 ms | 21.76 ms |
+| 30 ms after a second underrun | 15 | 428 ms | 38.85 ms |
+
+The queue column measures audio remaining after full pulls. The silence
+column counts unfilled samples after playback first started, including
+recovery. In a separate 25-second control with bursts and no injected loss,
+both callbacks produced identical counts, with one underrun each. These
+tests measure continuity and buffering. They do not assess sound quality.
+
+### Final app with stereo
+
+The app copied from the local 0.3.0 disk image streamed the same native
+4K scene with stereo enabled, sharpening on and eight encoder threads in
+the VM. All three runs used a 120 fps target, a 7 Mbps request and a 10 Mbps
+link. The last two added 12–18 ms packet bursts. Only the last injected
+random packet loss.
+
+| Delivery | Duration | Media | Incoming FPS | Submitted FPS | Frame gaps | Audio underruns |
+|---|---:|---:|---:|---:|---:|---:|
+| Steady | 60 s | 6.68 Mbps | 120.1 | 120.0 | 0 | 0 |
+| Bursts | 30 s | 6.60 Mbps | 120.2 | 118.7 | 0 | 0 |
+| Bursts and 1% loss | 30 s | 6.68 Mbps | 114.6 | 109.8 | 188 | 5 |
+
+The 10 Mbps limit held in all three tests. A link can still lose frames
+even with bandwidth to spare. Check the packet and frame gaps before
+changing the playback settings.
+
+### Earlier 0.2.0 measurements
 
 Each row is a separate view-only, muted, 120 fps run. Playback time starts at
 the first playable frame. Media is the client mean. Peak is the highest guest
@@ -133,6 +257,31 @@ small features. Judge the final 4K image at the intended display size.
   A separate VideoToolbox player also rejected a captured synthetic sample
   that software decoding accepted. Use H.264 to compare if this occurs.
 
+### Replaying uneven frame arrivals
+
+To isolate the display queue, a local test used real Core Media samples,
+a simulated clock and an always-ready renderer. Each run fed 600 frames
+at the requested rate. The test swept 60 equally spaced phases between
+the source and display clocks. Each callback had 3 ms left until its
+target and decoder wakes ran immediately. The table gives submissions per
+second of source time and mean wait for submitted frames in milliseconds.
+
+| Source | Arrival pattern | 0.2.0 FPS / wait | 0.3.0 FPS / wait |
+|---|---|---:|---:|
+| 60 fps | Steady | 60.00 / 8.33 | 60.00 / 8.33 |
+| 60 fps | Alternating delay | 45.49 / 6.38 | 59.99 / 11.71 |
+| 60 fps | Random delay | 52.73 / 6.83 | 55.87 / 8.69 |
+| 120 fps | Steady | 120.00 / 4.17 | 120.00 / 4.17 |
+| 120 fps | Alternating delay | 97.95 / 2.96 | 119.98 / 5.86 |
+| 120 fps | Random delay | 109.36 / 3.08 | 114.32 / 3.93 |
+
+Alternating delay held back every other frame by 60% of one frame period.
+Random delay ranged from zero to 95% of a period, using the same sequence
+for both builds. The extra frame trades some wait for fewer replacements
+during bursts. Queue wait excludes decoding, network time and scanout.
+Separate slower-display tests at 60 → 48 Hz, 120 → 60 Hz and 120 → 100 Hz
+never selected the earlier sample of a pair.
+
 ### AV1 and HEVC at low rates
 
 For a repeatable codec workload, generate 240 frames of `testsrc2` at
@@ -163,3 +312,28 @@ Replaying all 16 streams twice through Bloodmoon's decode path produced
 7,680 decoded frames. Playback submitted 119.7–120.1 fps per clip. Sub-4K
 inputs went through MetalFX and produced 3840 × 2160 sRGB surfaces. The
 replay tests the local pipeline independently of network delivery.
+
+### Sharpening on the Mac
+
+With sharpening enabled, the same 16 clips produced 7,680 decoded frames
+and 7,564 renderer submissions. All 16 produced 3840 × 2160 sRGB surfaces.
+The rate between the first and last submission was 120.0–120.1 fps. The
+counts include startup, when the decoder can finish several frames before
+the first submission. Separate 1080p replays with MetalFX off retained the
+original dimensions with and without sharpening.
+
+To check the filter in isolation, the Mac converted the first 60 frames of
+each 1080p clip targeting 5.2 Mbps to 8-bit sRGB with the same Core Image
+path. Only the Metal sharpening pass changed between samples. On horizontal
+pixel pairs with a starting luma difference of 20–90 code values, the mean
+difference rose from 48.04 to 53.92 for HEVC and 47.88 to 53.83 for AV1.
+No color channel changed by more than eight values. Luma stayed unchanged
+where the center and four adjacent pixels spanned at most six values.
+This measures local contrast on a test pattern. Sharpening can also make
+compression errors stand out. Judge the effect during motion.
+
+The small lettering in the native 4K H.264 test above barely changed.
+Sampling every twelfth frame of the 10 Mbps clip for 120 samples, the median
+difference between text and background rose from 106.5 to 107.6 on a 0–255
+scale. Both passes used the same sRGB conversion. When this much detail is
+lost, try a lower source resolution or frame rate first.
