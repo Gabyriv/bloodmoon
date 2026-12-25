@@ -75,8 +75,8 @@ static void checkFormats(void) {
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         int formats = bm_profile(2160, 120, cases[i].codec, cases[i].hdr, 0).formats;
         assert(formats == cases[i].client);
-        assert(bm_host_formats(formats, cases[i].server, 2160, 120) == formats);
-        assert(!bm_host_formats(formats, SCM_MASK_YUV444, 2160, 120));
+        assert(bm_host_formats(formats, cases[i].server, 2160, 120, 0) == formats);
+        assert(!bm_host_formats(formats, SCM_MASK_YUV444, 2160, 120, 0));
     }
 }
 

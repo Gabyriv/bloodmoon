@@ -12,6 +12,10 @@ int bm_hardware_formats(void);
 @property BOOL mute, viewOnly, relativeMouse, showStatistics;
 @property (copy) void (^relativeChanged)(BOOL relative);
 @property int seconds;
+// Only the interactive library can opt in to a rate change via resume.
+@property BOOL adaptBitrate;
+@property int reductions;
+@property (readonly) int resumeKbps;
 @property (readonly) BOOL stopping, retryable, closedByUser;
 @property (readonly) double playedSeconds;
 @property (readonly) NSString *failureMessage;

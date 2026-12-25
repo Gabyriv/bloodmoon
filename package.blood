@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "bm_pair", "bm_forget", "bm_list", "bm_stream", "bm_library", "bm_bundled", "bm_endpoint", "bm_session_action",
-            "bm_host_point", "bm_stick", "bm_trigger", "bm_profile",
+            "bm_host_point", "bm_stick", "bm_trigger", "bm_profile", "bm_limit_video", "bm_backoff",
             "bm_local_formats", "bm_host_formats", "bm_accept_video",
             "bm_number", "bm_running_app", "bm_select_app",
             "bm_saved_endpoint", "bm_srv_endpoint", "bm_service_action",

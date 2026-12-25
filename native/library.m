@@ -121,10 +121,10 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSTextField *_optionsLabel;
     NSString *_credential;
     NSUInteger _saving;
-    NSButton *_video, *_hdr;
-    NSPopUpButton *_resolution, *_rate, *_codec, *_bitrate;
+    NSButton *_video, *_hdr, *_adapt;
+    NSPopUpButton *_resolution, *_rate, *_codec, *_bitrate, *_bandwidth;
     NSPopover *_quality;
-    NSTextField *_displayInfo;
+    NSTextField *_displayInfo, *_budget;
     BMVideoProfile _profile;
     NSTextField *_address, *_hint;
     BMDiscovery *_discovery;
@@ -136,7 +136,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMPlayer *_player;
     BMApp *_sessionApp;
     NSTimer *_retryTimer;
-    int _attempt;
+    int _attempt, _sessionKbps, _reductions;
     BOOL _asleep, _resumeOnWake;
     BOOL _quitting;
 }
@@ -237,32 +237,46 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)buildQuality {
     SEL change = @selector(changeQuality:);
-    _resolution = picker(@"Resolution", @[@"1080p", @"1440p", @"4K"], self, change);
-    [_resolution itemAtIndex:0].tag = 1080;
-    [_resolution itemAtIndex:1].tag = 1440;
-    [_resolution itemAtIndex:2].tag = 2160;
+    _resolution = picker(@"Resolution", @[@"720p", @"1080p", @"1440p", @"4K"], self, change);
+    [_resolution itemAtIndex:0].tag = 720;
+    [_resolution itemAtIndex:1].tag = 1080;
+    [_resolution itemAtIndex:2].tag = 1440;
+    [_resolution itemAtIndex:3].tag = 2160;
+    [_resolution selectItemWithTag:1080];
     _rate = picker(@"Frame rate", @[@"60 fps", @"120 fps"], self, change);
     _codec = picker(@"Codec", @[@"Automatic", @"H.264", @"HEVC", @"AV1"], self, change);
     _bitrate = picker(@"Bitrate", @[@"Auto"], self, change);
-    for (NSNumber *mbps in @[@10, @20, @35, @50, @75, @100, @150]) {
+    for (NSNumber *mbps in @[@3, @5, @7, @10, @20, @35, @50, @75, @100, @150]) {
         [_bitrate addItemWithTitle:[NSString stringWithFormat:@"%@ Mbps", mbps]];
         _bitrate.lastItem.tag = mbps.integerValue;
     }
+    _bandwidth = picker(@"Link speed", @[@"Unrestricted"], self, change);
+    for (NSNumber *mbps in @[@3, @5, @8, @10, @15, @20, @30, @50, @80, @100, @150, @200]) {
+        [_bandwidth addItemWithTitle:[NSString stringWithFormat:@"%@ Mbps", mbps]];
+        _bandwidth.lastItem.tag = mbps.integerValue;
+    }
+    _bandwidth.toolTip = @"Select the total connection speed. Bloodmoon reserves headroom for overhead and bursts.";
+    _adapt = [NSButton checkboxWithTitle:@"Adapt bitrate" target:self action:change];
+    _adapt.toolTip = @"After sustained loss, briefly reconnect to the same app at a lower bitrate, at most twice.";
+    _budget = label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
     _hdr = [NSButton checkboxWithTitle:@"Enable HDR" target:self action:change];
     _displayInfo = label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
     NSGridView *grid = [NSGridView gridViewWithViews:@[
         @[[NSTextField labelWithString:@"Resolution"], _resolution],
         @[[NSTextField labelWithString:@"Frame rate"], _rate],
         @[[NSTextField labelWithString:@"Codec"], _codec],
+        @[[NSTextField labelWithString:@"Link speed"], _bandwidth],
         @[[NSTextField labelWithString:@"Bitrate"], _bitrate],
+        @[NSGridCell.emptyContentView, _adapt],
         @[NSGridCell.emptyContentView, _hdr]
     ]];
     grid.columnSpacing = 22;
     grid.rowSpacing = 10;
     grid.yPlacement = NSGridCellPlacementCenter;
     NSStackView *content = stack(@[label(@"Video quality", 16, NSFontWeightSemibold, NSColor.labelColor),
-        grid, _displayInfo], YES, 15);
-    NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 312, 265)];
+        grid, _budget, label(@"Adaptation briefly reconnects after sustained loss.", 11, NSFontWeightRegular,
+                             NSColor.secondaryLabelColor), _displayInfo], YES, 12);
+    NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 336, 372)];
     panel.appearance = _window.appearance;
     inset(panel, content, 20, 20);
     _quality = [NSPopover new];
@@ -277,6 +291,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 - (NSDictionary *)settings {
     return @{@"height": @(_resolution.selectedTag), @"fps": @(_rate.indexOfSelectedItem ? 120 : 60),
              @"codec": @(_codec.indexOfSelectedItem), @"mbps": @(_bitrate.selectedTag),
+             @"bandwidth": @(_bandwidth.selectedTag), @"adapt": @(_adapt.state),
              @"hdr": @(_hdr.state), @"viewOnly": @(_viewOnly.state), @"hostAudio": @(_mute.state),
              @"relative": @(_relative.state)};
 }
@@ -292,6 +307,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     int height = setting(saved, @"height"), fps = setting(saved, @"fps");
     int codec = setting(saved, @"codec"), mbps = setting(saved, @"mbps");
     BOOL hdr = setting(saved, @"hdr") == 1;
+    int bandwidth = setting(saved, @"bandwidth");
+    if (bandwidth < 0 || ![_bandwidth.menu itemWithTag:bandwidth]) bandwidth = 0;
     if (!bm_profile(height, fps, codec, hdr, mbps).formats || ![_bitrate.menu itemWithTag:mbps]) {
         height = 1080;
         fps = 60;
@@ -302,6 +319,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     [_rate selectItemAtIndex:fps == 120 ? 1 : 0];
     [_codec selectItemAtIndex:codec];
     [_bitrate selectItemWithTag:mbps];
+    [_bandwidth selectItemWithTag:bandwidth];
+    _adapt.state = bandwidth && setting(saved, @"adapt") == 1;
     _hdr.state = hdr;
     _viewOnly.state = setting(saved, @"viewOnly") == 1;
     _mute.state = setting(saved, @"hostAudio") == 1;
@@ -361,9 +380,16 @@ static int setting(NSDictionary *settings, NSString *name) {
     int fps = _rate.indexOfSelectedItem ? 120 : 60;
     int mbps = (int)_bitrate.selectedTag;
     BMVideoProfile suggested = bm_profile(height, fps, codec, (int)_hdr.state, 0);
-    [_bitrate itemAtIndex:0].title = [NSString stringWithFormat:@"Auto · %d Mbps", suggested.kbps / 1000];
+    int bandwidth = (int)_bandwidth.selectedTag;
+    BMVideoProfile automatic = bm_limit_video(&suggested, bandwidth);
+    [_bitrate itemAtIndex:0].title = [NSString stringWithFormat:@"Auto · %g Mbps", automatic.kbps / 1000.0];
     [_bitrate synchronizeTitleAndSelectedItem];
-    _profile = mbps ? bm_profile(height, fps, codec, (int)_hdr.state, mbps) : suggested;
+    BMVideoProfile requested = mbps ? bm_profile(height, fps, codec, (int)_hdr.state, mbps) : suggested;
+    _profile = bm_limit_video(&requested, bandwidth);
+    _adapt.enabled = bandwidth && _profile.kbps > 1500;
+    if (!_adapt.enabled) _adapt.state = NSControlStateValueOff;
+    _budget.stringValue = bandwidth ? [NSString stringWithFormat:@"Requesting %g Mbps on a %d Mbps link",
+        _profile.kbps / 1000.0, bandwidth] : @"Set a link speed to reserve bandwidth.";
     _video.title = [NSString stringWithFormat:@"%@ · %@%@", _resolution.titleOfSelectedItem,
         _rate.titleOfSelectedItem, _hdr.state ? @" · HDR" : @""];
     [_video setAccessibilityLabel:[@"Video quality, " stringByAppendingString:_video.title]];
@@ -820,7 +846,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     [_retryTimer invalidate];
     _retryTimer = nil;
     _resumeOnWake = NO;
-    _attempt = 0;
+    _attempt = _sessionKbps = _reductions = 0;
     _sessionApp = nil;
 }
 
@@ -860,7 +886,9 @@ static int setting(NSDictionary *settings, NSString *name) {
         return;
     }
     _attempt = plan.attempt;
-    NSString *title = [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
+    NSString *title = _sessionKbps ?
+        [NSString stringWithFormat:@"Resuming at %g Mbps in %d s…", _sessionKbps / 1000.0, plan.delay] :
+        [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
     [self progress:title pin:nil];
     __weak BMLibrary *weakSelf = self;
     _retryTimer = [NSTimer scheduledTimerWithTimeInterval:plan.delay repeats:NO block:^(NSTimer *timer) {
@@ -884,7 +912,11 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)connectSession:(BOOL)resumeOnly {
     BMPlayer *player = [BMPlayer new];
-    NSString *error = [player configureVideo:_profile screen:_window.screen ?: NSScreen.mainScreen];
+    BMVideoProfile video = _profile;
+    if (_sessionKbps) video.kbps = MIN(video.kbps, _sessionKbps);
+    player.adaptBitrate = _adapt.state == NSControlStateValueOn;
+    player.reductions = _reductions;
+    NSString *error = [player configureVideo:video screen:_window.screen ?: NSScreen.mainScreen];
     if (error) { [self clearSession]; [self error:error]; return; }
     BMEndpoint *host = _selected;
     BMApp *app = _sessionApp;
@@ -940,6 +972,10 @@ static int setting(NSDictionary *settings, NSString *name) {
     }
     if (_resumeOnWake) {
         [self recoverAfterSleep];
+    } else if (!player.closedByUser && player.resumeKbps) {
+        _sessionKbps = player.resumeKbps;
+        _reductions++;
+        [self recover:bm_reconnect(0, player.playedSeconds, YES, NO) reason:nil];
     } else if (result) {
         [self recover:bm_reconnect(_attempt, player.playedSeconds, player.retryable, NO)
                reason:player.failureMessage];

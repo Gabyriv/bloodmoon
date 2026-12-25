@@ -91,3 +91,45 @@ test "media rate accounts for both wraps, delayed sampling and short final inter
     traffic(mut t, 3.5, 2549984, 199984, 246)
     assert t.bytes == 2750000 && t.mbps == 12.0 && t.peak == 8.0 && t.fps == 2.0
 }
+
+// Changing Sunshine's negotiated rate requires resuming the active app.
+// Require four bad intervals after settling, and cool down for longer on
+// the second attempt. Never infer congestion from low FPS or local drops.
+@repr(C) @derive(Copy)
+pub struct Congestion { consecutive: i32 = 0 }
+
+@export("bm_backoff")
+pub fn backoff(mut state: Congestion, kbps: i32, reductions: i32, played: f64, elapsed: f64,
+               short_blocks: u64, gaps: u64, poor: i32) -> i32 {
+    let settling = if reductions == 0 { 4.0 } else { 15.0 }
+    let loss = short_blocks >= 2 || (poor != 0 && (short_blocks > 0 || gaps > 0))
+    if !loss || elapsed < 0.9 || elapsed > 1.5 || played < settling || reductions >= 2 || kbps <= 1500 {
+        state.consecutive = 0
+        return 0
+    }
+    state.consecutive += 1
+    if state.consecutive < 4 { return 0 }
+    state.consecutive = 0
+    std.num.max(1500, kbps - kbps / 4)
+}
+
+test "only sustained network loss warrants a bounded bitrate reduction" {
+    let c = Congestion {}
+    assert backoff(mut c, 7000, 0, 3.0, 1.0, 10, 23, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 4.0, 1.0, 0, 20, 0) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 5.0, 1.0, 0, 0, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 6.0, 1.0, 3, 20, 1) == 0 && c.consecutive == 1
+    assert backoff(mut c, 7000, 0, 7.0, 1.0, 0, 0, 0) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 8.0, 3.0, 3, 23, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 9.0, 1.0, 0, 12, 1) == 0
+    assert backoff(mut c, 7000, 0, 10.0, 1.0, 4, 0, 0) == 0
+    assert backoff(mut c, 7000, 0, 11.0, 1.0, 8, 0, 0) == 0
+    assert backoff(mut c, 7000, 0, 12.0, 1.0, 4, 0, 0) == 5250
+    assert backoff(mut c, 5250, 1, 14.9, 1.0, 4, 0, 1) == 0 && c.consecutive == 0
+    c.consecutive = 3
+    assert backoff(mut c, 1750, 1, 28.0, 1.0, 4, 0, 1) == 1500
+    c.consecutive = 3
+    assert backoff(mut c, 5250, 2, 45.0, 1.0, 4, 0, 1) == 0
+    c.consecutive = 3
+    assert backoff(mut c, 1500, 1, 45.0, 1.0, 4, 0, 1) == 0
+}

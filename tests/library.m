@@ -24,6 +24,15 @@
 - (void)disconnect { self.disconnected = YES; }
 @end
 
+@interface ThrottledPlayer : BMPlayer
+@property BOOL simulatedClose;
+@end
+@implementation ThrottledPlayer
+- (double)playedSeconds { return 11; }
+- (int)resumeKbps { return 5250; }
+- (BOOL)closedByUser { return self.simulatedClose; }
+@end
+
 @interface BMLibrary (TestQuit)
 - (void)sessionEnded:(int)result;
 @end
@@ -167,6 +176,32 @@ int main(int argc, const char **argv) {
             assert(play && !play.enabled);
             return 0;
         }
+        if ([mode hasPrefix:@"adapt-"]) {
+            assert([(NSButton *)[library valueForKey:@"adapt"] state]);
+            ThrottledPlayer *player = [ThrottledPlayer new];
+            player.simulatedClose = [mode isEqual:@"adapt-close"];
+            [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
+            [library setValue:player forKey:@"player"];
+            [library sessionEnded:0];
+            if (player.simulatedClose) {
+                waitFor(@"apps");
+                assert(![library valueForKey:@"retryTimer"] && ![library valueForKey:@"sessionApp"]);
+                return 0;
+            }
+            waitFor(@"Resuming at 5.25 Mbps in 1 s…");
+            assert([[library valueForKey:@"reductions"] intValue] == 1);
+            if ([mode isEqual:@"adapt-cancel"]) {
+                click(@"Cancel");
+                waitFor(@"address");
+                assert(![library valueForKey:@"retryTimer"] && ![[library valueForKey:@"sessionKbps"] intValue]);
+                return 0;
+            }
+            waitFor(@"Connection failed");
+            waitFor([mode isEqual:@"adapt-replaced"] ? @"No matching Sunshine app. Check the app list." :
+                @"Sunshine request failed (XML status 503).");
+            assert(![[library valueForKey:@"sessionKbps"] intValue] && ![[library valueForKey:@"reductions"] intValue]);
+            return 0;
+        }
         BOOL quality = [mode isEqual:@"quality"];
         BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || [mode isEqual:@"restored"] || quality;
         NSButton *start = find(row, idle ? @"Play" : @"Resume");
@@ -177,7 +212,10 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"restored"]) {
             assert(audio.state && input.state && relative.state && !relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
+            assert([[(NSPopUpButton *)[library valueForKey:@"bandwidth"] titleOfSelectedItem] isEqual:@"10 Mbps"]);
+            assert([(NSButton *)[library valueForKey:@"adapt"] state]);
             click(@"Add Computer");
+            assert(![(NSButton *)[library valueForKey:@"adapt"] state]);
             assert(!audio.state && !input.state && !relative.state && relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
             click(address);
@@ -204,7 +242,17 @@ int main(int argc, const char **argv) {
                 [menu sendAction:menu.action to:menu.target];
             }
             assert([summary.title isEqual:@"4K · 120 fps"]);
-            assert([[(NSPopUpButton *)find(options, @"quality.Bitrate") titleOfSelectedItem] isEqual:@"Auto · 100 Mbps"]);
+            NSPopUpButton *bitrate = find(options, @"quality.Bitrate");
+            assert([bitrate.titleOfSelectedItem isEqual:@"Auto · 100 Mbps"]);
+            NSPopUpButton *link = find(options, @"quality.Link speed");
+            NSButton *adapt = find(options, @"Adapt bitrate");
+            assert(!adapt.enabled && !adapt.state);
+            [link selectItemWithTag:10];
+            [link sendAction:link.action to:link.target];
+            assert(adapt.enabled && !adapt.state && [bitrate.titleOfSelectedItem isEqual:@"Auto · 7 Mbps"]);
+            assert(find(options, @"Requesting 7 Mbps on a 10 Mbps link"));
+            [adapt performClick:nil];
+            assert(adapt.state);
         }
         if ([mode hasPrefix:@"wake"]) {
             // Exercise the real session transitions without sleeping the Mac.

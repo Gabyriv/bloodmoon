@@ -32,7 +32,7 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)   --stats (show statistics)\n"
+const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 720p|1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --bandwidth 3-200 (total link Mbps, limits the requested bitrate)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)   --stats (show statistics)\n"
 
 struct Request {
     command: str
@@ -71,6 +71,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
         let fps: i32 = 0
         let codec: i32 = -1
         let mbps: i32 = 0
+        let bandwidth: i32 = 0
         let hdr: i32 = 0
         while at < args.len() {
             match args[at] {
@@ -86,7 +87,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
                 "--resolution" if height == 0 && at + 1 < args.len() => {
                     at += 1
                     height = match args[at] {
-                        "1080p" => 1080, "1440p" => 1440, "4k" | "2160p" => 2160,
+                        "720p" => 720, "1080p" => 1080, "1440p" => 1440, "4k" | "2160p" => 2160,
                         _ => return .None,
                     }
                 },
@@ -102,6 +103,11 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
                         _ => return .None,
                     }
                 },
+                "--bandwidth" if bandwidth == 0 && at + 1 < args.len() => {
+                    at += 1
+                    let .Some(value) = positive(args[at], 200) else { return .None }
+                    bandwidth = value
+                },
                 "--bitrate" if mbps == 0 && at + 1 < args.len() => {
                     at += 1
                     let .Some(value) = positive(args[at], 150) else { return .None }
@@ -114,7 +120,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
         if height == 0 { height = 1080 }
         if fps == 0 { fps = 60 }
         if codec == -1 { codec = 0 }
-        request.video = profile(height, fps, codec, hdr, mbps)
+        request.video = limit_video(profile(height, fps, codec, hdr, mbps), bandwidth)
         if request.video.formats == 0 { return .None }
     } else if request.command == "forget" {
         if args.len() != 3 || args[2] != "--confirm" { return .None }
@@ -201,6 +207,20 @@ test "reject unknown commands, bad ports and incomplete flags" {
     assert parse_request(["launch", "host"]).is_none()
 }
 
+test "total link and video bitrate options do not depend on order" {
+    let low = parse_request(["stream", "host", "--resolution", "720p", "--bandwidth", "10", "--bitrate", "20"])
+    assert low.is_some()
+    if low is .Some(r) { assert r.video.kbps == 7000 && r.video.height == 720 }
+    let custom = parse_request(["resume", "host", "--bitrate", "5", "--bandwidth", "10"])
+    assert custom.is_some()
+    if custom is .Some(r) { assert r.video.kbps == 5000 && r.video.bandwidth == 10 }
+    assert parse_request(["stream", "host", "--bandwidth", "2"]).is_none()
+    assert parse_request(["stream", "host", "--bandwidth", "201"]).is_none()
+    assert parse_request(["stream", "host", "--bandwidth", "0"]).is_none()
+    assert parse_request(["stream", "host", "--bandwidth", "5", "--bandwidth", "10"]).is_none()
+    assert parse_request(["list", "host", "--bandwidth", "10"]).is_none()
+}
+
 test "quality switches work for stream and resume and reject conflicting modes" {
     let custom = parse_request(["resume", "host", "--hdr", "--resolution", "4k",
         "--codec", "av1", "--view-only", "--stats", "--fps", "120", "--bitrate", "93"])
@@ -209,7 +229,7 @@ test "quality switches work for stream and resume and reject conflicting modes" 
         assert r.video.height == 2160 && r.video.fps == 120 && r.video.kbps == 93000
         assert r.video.formats == av1_10 && r.view_only && r.stats
     }
-    assert parse_request(["stream", "host", "--resolution", "720p"]).is_none()
+    assert parse_request(["stream", "host", "--resolution", "480p"]).is_none()
     assert parse_request(["stream", "host", "--codec", "h264", "--hdr"]).is_none()
     assert parse_request(["resume", "host", "--codec", "auto", "--codec", "av1"]).is_none()
     assert parse_request(["stream", "host", "--fps", "60", "--fps", "120"]).is_none()

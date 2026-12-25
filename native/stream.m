@@ -120,6 +120,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     BOOL _recovering;
     uint32_t _lastRTT;
     bloodmoon_Traffic _traffic;
+    bloodmoon_Congestion _congestion;
+    int _bandwidth;
     BMNetwork _network;
     uint64_t _initialFrames;
     BOOL _didStart; // Accessed only on the session queue.
@@ -306,8 +308,22 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     (void)timer;
     double now = CACurrentMediaTime();
     if (now - _traffic.last >= 1.0) {
+        BMNetwork previous = _network;
+        double elapsed = now - _traffic.last;
         [self sampleNetwork:now];
         [self updateStatistics];
+        if (_bandwidth && _playback.first) {
+            int rate = bm_backoff(&_congestion, _config.bitrate, _reductions, now - _playback.first, elapsed,
+                _network.shortBlocks - previous.shortBlocks, _network.delivery.gaps - previous.delivery.gaps, _network.poor);
+            if (rate && _adaptBitrate) {
+                _resumeKbps = rate;
+                _retryable = YES;
+                fprintf(stderr, "Sustained network loss. Resuming at %d kbps.\n", rate);
+                [self finish:0];
+                return;
+            }
+            if (rate && _showStatistics) fprintf(stderr, "Sustained network loss. Try %d kbps.\n", rate);
+        }
     }
     if (bm_refresh_due(now, _lastRefresh)) bm_video_present(0);
     BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
@@ -319,8 +335,9 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
         [self updateStatistics];
-        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %d Mbps. Command-W disconnects.\n",
-                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000);
+        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %g Mbps. Command-W disconnects.\n",
+                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000.0);
+        if (_bandwidth) fprintf(stderr, "Link budget %d Mbps, %d-byte video packets.\n", _bandwidth, _config.packetSize);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     } else if (event == bloodmoon_PlaybackEvent_Rate) {
@@ -444,8 +461,9 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _config.fps = profile.fps;
     _config.bitrate = profile.kbps;
     _config.clientRefreshRateX100 = (int)screen.maximumFramesPerSecond * 100;
-    _config.packetSize = 1392;
-    _config.streamingRemotely = STREAM_CFG_AUTO;
+    _bandwidth = profile.bandwidth;
+    _config.packetSize = _bandwidth ? 1024 : 1392;
+    _config.streamingRemotely = _bandwidth ? STREAM_CFG_REMOTE : STREAM_CFG_AUTO;
     _config.supportedVideoFormats = formats;
     _config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
     _config.colorSpace = COLORSPACE_REC_709;
