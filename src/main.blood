@@ -32,7 +32,7 @@ fn probe() -> u8 needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     0
 }
 
-const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 720p|1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --bandwidth 3-200 (total link Mbps, limits the requested bitrate)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)   --stats (show statistics)\n"
+const usage: str = "Usage\n  bloodmoon gui\n  bloodmoon probe\n  bloodmoon pair HOST[:PORT]\n  bloodmoon list HOST[:PORT]\n  bloodmoon forget HOST[:PORT] --confirm\n  bloodmoon stream HOST[:PORT] [APP] [OPTIONS]\n  bloodmoon resume HOST[:PORT] [APP] [OPTIONS]\n\nUse a DNS name or IPv4 address. The default port is 47989 and the default app is Desktop.\nPlayback options\n  --resolution 720p|1080p|1440p|4k   --fps 60|120   --bitrate 1-150 (Mbps)\n  --bandwidth 3-200 (total link Mbps, limits the requested bitrate)\n  --upscale (MetalFX to 4K, SDR below 4K only)\n  --codec auto|h264|hevc|av1    --hdr (requires HEVC or AV1)\n  --seconds N   --mute (audio on host)   --view-only (disable input)   --stats (show statistics)\n"
 
 struct Request {
     command: str
@@ -73,6 +73,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
         let mbps: i32 = 0
         let bandwidth: i32 = 0
         let hdr: i32 = 0
+        let upscale: i32 = 0
         while at < args.len() {
             match args[at] {
                 "--seconds" if request.seconds == 0 && at + 1 < args.len() => {
@@ -83,6 +84,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
                 "--mute" if !request.mute => request.mute = true,
                 "--view-only" if !request.view_only => request.view_only = true,
                 "--stats" if !request.stats => request.stats = true,
+                "--upscale" if upscale == 0 => upscale = 1,
                 "--hdr" if hdr == 0 => hdr = 1,
                 "--resolution" if height == 0 && at + 1 < args.len() => {
                     at += 1
@@ -120,7 +122,7 @@ fn parse_request(args: Vec<str>) -> Option<Request> {
         if height == 0 { height = 1080 }
         if fps == 0 { fps = 60 }
         if codec == -1 { codec = 0 }
-        request.video = limit_video(profile(height, fps, codec, hdr, mbps), bandwidth)
+        request.video = limit_video(profile(height, fps, codec, hdr, mbps), bandwidth, upscale)
         if request.video.formats == 0 { return .None }
     } else if request.command == "forget" {
         if args.len() != 3 || args[2] != "--confirm" { return .None }
@@ -229,6 +231,10 @@ test "quality switches work for stream and resume and reject conflicting modes" 
         assert r.video.height == 2160 && r.video.fps == 120 && r.video.kbps == 93000
         assert r.video.formats == av1_10 && r.view_only && r.stats
     }
+    assert parse_request(["stream", "host", "--upscale", "--resolution", "1440p"]).is_some()
+    assert parse_request(["stream", "host", "--upscale", "--resolution", "4k"]).is_none()
+    assert parse_request(["resume", "host", "--upscale", "--hdr"]).is_none()
+    assert parse_request(["resume", "host", "--upscale", "--upscale"]).is_none()
     assert parse_request(["stream", "host", "--resolution", "480p"]).is_none()
     assert parse_request(["stream", "host", "--codec", "h264", "--hdr"]).is_none()
     assert parse_request(["resume", "host", "--codec", "auto", "--codec", "av1"]).is_none()

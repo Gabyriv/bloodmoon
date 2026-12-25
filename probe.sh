@@ -65,7 +65,7 @@ for unit in callback audio output network; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
-for unit in media endpoint state host stream statistics video format controllers controls discovery artwork library; do
+for unit in media endpoint state host stream statistics video format upscale controllers controls discovery artwork library; do
     xcrun clang "${flags[@]}" -fobjc-arc -fblocks -c "native/$unit.m" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -97,10 +97,10 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,con
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
 .build/discovery-test
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format}.o \
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format,upscale}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/libbm-dav1d.dylib -framework AVFoundation \
     -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
-    -framework CoreMedia -framework CoreVideo -o .build/format-test
+    -framework CoreMedia -framework CoreVideo -framework Metal -framework MetalFX -framework CoreImage -o .build/format-test
 .build/format-test
 # Exercise migration rollback with simulated Keychain failures.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .build/endpoint.o \
@@ -113,7 +113,7 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a
     .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
     -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
     -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
-    -framework CoreMedia -framework QuartzCore -o .build/library-test
+    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -o .build/library-test
 "$blood" build --release -o .build/bloodmoon
 
 # Finder and the command line share the same executable and host records.

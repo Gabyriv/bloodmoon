@@ -8,6 +8,7 @@
 #import "statistics.h"
 #import "network.h"
 #import "video.h"
+#import "upscale.h"
 
 // Moonlight owns a single global connection. Serialize start/stop off the
 // main thread and keep the window and connection state on the main thread.
@@ -122,6 +123,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     bloodmoon_Traffic _traffic;
     bloodmoon_Congestion _congestion;
     int _bandwidth;
+    BOOL _upscale;
+    BMUpscaler *_scaler;
     BMNetwork _network;
     uint64_t _initialFrames;
     BOOL _didStart; // Accessed only on the session queue.
@@ -156,7 +159,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _layer.frame = view.bounds;
     _layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     [view.layer addSublayer:_layer];
-    bm_video_attach(_layer);
+    bm_video_attach(_layer, _scaler);
+    _scaler = nil;
 
     _spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(464, 254, 32, 32)];
     _spinner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
@@ -202,7 +206,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
     CMVideoDimensions size = bm_video_dimensions();
-    return [NSString stringWithFormat:@"%dx%d %@%@", size.width, size.height, codec, range];
+    if (_upscale && size.width == 3840 && size.height == 2160) {
+        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX", _config.width, _config.height, codec];
+    }
+    return [NSString stringWithFormat:@"%dx%d %@%@%@", size.width, size.height, codec, range,
+            _upscale ? @" · MetalFX off" : @""];
 }
 
 - (void)updateTitle {
@@ -368,7 +376,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         // LiStartConnection unwinds its own resources on failure.
         if (self->_didStart) LiStopConnection();
         dispatch_async(dispatch_get_main_queue(), ^{
-            bm_video_attach(nil);
+            bm_video_attach(nil, nil);
             [self.window orderOut:nil];
             currentPlayer = nil;
             [NSEvent removeMonitor:self.monitor];
@@ -461,6 +469,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _config.fps = profile.fps;
     _config.bitrate = profile.kbps;
     _config.clientRefreshRateX100 = (int)screen.maximumFramesPerSecond * 100;
+    _upscale = profile.upscale != 0;
+    if (_upscale) {
+        _scaler = [[BMUpscaler alloc] initWithWidth:_config.width height:_config.height];
+        if (!_scaler) return @"MetalFX is unavailable on this Mac. Turn off upscaling to play at the stream resolution.";
+    }
     _bandwidth = profile.bandwidth;
     _config.packetSize = _bandwidth ? 1024 : 1392;
     _config.streamingRemotely = _bandwidth ? STREAM_CFG_REMOTE : STREAM_CFG_AUTO;

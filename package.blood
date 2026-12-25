@@ -23,7 +23,7 @@ Package {
         macos: Link {
             lib_dirs: [".build", ".build/moonlight-build", ".build/moonlight-build/enet"]
             libs: ["bridge", "moonlight-common-c", "enet", "bm-curl", "bm-ssl", "bm-crypto", "bm-opus", "bm-dav1d", "expat"]
-            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "AVFoundation", "QuartzCore", "AppKit", "CoreGraphics", "GameController", "AudioToolbox", "Security"]
+            frameworks: ["Foundation", "CoreFoundation", "VideoToolbox", "CoreMedia", "CoreVideo", "Metal", "MetalFX", "CoreImage", "AVFoundation", "QuartzCore", "AppKit", "CoreGraphics", "GameController", "AudioToolbox", "Security"]
         }
     }
 }

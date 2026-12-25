@@ -4,6 +4,7 @@
 #import "state.h"
 #import "statistics.h"
 #import "stream.h"
+#import "upscale.h"
 #include <assert.h>
 
 // Capture AppKit's termination reply and control when player teardown completes.
@@ -235,6 +236,12 @@ int main(int argc, const char **argv) {
             assert([summary.title isEqual:@"1080p · 60 fps"]);
             NSPopover *popover = [library valueForKey:@"quality"];
             NSView *options = popover.contentViewController.view;
+            NSButton *upscale = find(options, @"MetalFX to 4K");
+            assert(upscale && !upscale.state && upscale.enabled == BMUpscaler.supported);
+            if (upscale.enabled) {
+                [upscale performClick:nil];
+                assert(upscale.state && [summary.title hasSuffix:@"→ 4K"]);
+            }
             for (NSString *name in @[@"quality.Resolution", @"quality.Frame rate"]) {
                 NSPopUpButton *menu = find(options, name);
                 assert(menu);
@@ -242,6 +249,7 @@ int main(int argc, const char **argv) {
                 [menu sendAction:menu.action to:menu.target];
             }
             assert([summary.title isEqual:@"4K · 120 fps"]);
+            assert(!upscale.enabled && !upscale.state);
             NSPopUpButton *bitrate = find(options, @"quality.Bitrate");
             assert([bitrate.titleOfSelectedItem isEqual:@"Auto · 100 Mbps"]);
             NSPopUpButton *link = find(options, @"quality.Link speed");

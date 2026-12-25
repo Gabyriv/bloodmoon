@@ -1,6 +1,7 @@
 #import "video.h"
 #include "bloodmoon.h"
 #import "format.h"
+#import "upscale.h"
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdatomic.h>
@@ -18,6 +19,7 @@ static _Atomic double meanDecodeMs;
 static uint64_t samples; // Serial decoder only, reset before starting it.
 static _Atomic int negotiated;
 static int width, height;
+static BMUpscaler *upscaler; // Installed before start, used only by the serial decoder until stop.
 static VTDecompressionSessionRef decoder;
 static CMVideoFormatDescriptionRef inputFormat, outputFormat;
 
@@ -27,7 +29,8 @@ static void replacePending(CMSampleBufferRef frame) {
     if (old) CFRelease(old);
 }
 
-void bm_video_attach(AVSampleBufferDisplayLayer *layer) {
+void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
+    upscaler = scaler;
     replacePending(NULL);
     renderer = layer.sampleBufferRenderer;
     if (layer) {
@@ -143,9 +146,7 @@ static int configure(CMVideoFormatDescriptionRef next) {
     return status;
 }
 
-int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
-    SS_HDR_METADATA metadata;
-    bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
+static int queueImage(CVPixelBufferRef image) {
     if (!outputFormat || !CMVideoFormatDescriptionMatchesImageBuffer(outputFormat, image)) {
         if (outputFormat) CFRelease(outputFormat);
         outputFormat = NULL;
@@ -164,6 +165,23 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
     atomic_fetch_add(&decoded, 1);
     replacePending(frame);
     return 0;
+}
+
+int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
+    SS_HDR_METADATA metadata;
+    bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
+    if (upscaler) {
+        CVPixelBufferRef output = hdr ? NULL : [upscaler copyOutput:image];
+        if (output) {
+            int status = queueImage(output);
+            CFRelease(output);
+            if (!status) return 0;
+        }
+        // Keep the session alive and avoid repeatedly changing buffer formats.
+        fprintf(stderr, "MetalFX unavailable. Displaying the original stream.\n");
+        upscaler = nil;
+    }
+    return queueImage(image);
 }
 
 static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
