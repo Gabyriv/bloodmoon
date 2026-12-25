@@ -1,8 +1,12 @@
 #import "statistics.h"
 
+static const CGFloat panelHeight = 305;
+
 static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect frame) {
     NSTextField *label = [NSTextField labelWithString:text];
     label.frame = frame;
+    // Compress the space between rows without scaling the text.
+    label.autoresizingMask = NSViewMinYMargin | NSViewMaxYMargin;
     label.font = font;
     label.textColor = color;
     return label;
@@ -14,7 +18,7 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 }
 
 - (instancetype)init {
-    self = [super initWithFrame:NSMakeRect(0, 0, 448, 305)];
+    self = [super initWithFrame:NSMakeRect(0, 0, 448, panelHeight)];
     if (!self) return nil;
     self.identifier = @"stream.statistics";
     self.wantsLayer = YES;
@@ -63,6 +67,20 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+
+- (void)viewDidMoveToSuperview {
+    [super viewDidMoveToSuperview];
+    if (self.superview) [self resizeWithOldSuperviewSize:NSZeroSize];
+}
+
+- (void)resizeWithOldSuperviewSize:(NSSize)oldSize {
+    (void)oldSize;
+    CGFloat available = NSHeight(self.superview.bounds);
+    // Leave 10 points on each side at the player's 270-point minimum.
+    CGFloat height = MIN(panelHeight, MAX(250, available - 20));
+    CGFloat top = MIN(14, floor((available - height) / 2));
+    self.frame = NSMakeRect(14, available - height - top, NSWidth(self.frame), height);
+}
 
 - (void)setVideoDescription:(NSString *)description {
     _video.stringValue = description;

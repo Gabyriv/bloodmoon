@@ -100,6 +100,18 @@ int main(int argc, const char **argv) {
             assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
             assert(find(overlay, @"146.5 ms") && find(overlay, @"1.25 s"));
             assert(find(overlay, @"91") && find(overlay, @"31") && find(overlay, @"19 / 5") && find(overlay, @"11.72 ms"));
+            // Toggle statistics at the minimum size, then enlarge and shrink with them visible.
+            NSView *player = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
+            [player addSubview:overlay];
+            for (NSNumber *height in @[@270, @540, @270]) {
+                [player setFrameSize:NSMakeSize(480, height.doubleValue)];
+                assert(NSContainsRect(player.bounds, overlay.frame));
+                for (NSView *label in overlay.subviews) {
+                    assert(NSContainsRect(overlay.bounds, label.frame));
+                    for (NSView *other in overlay.subviews)
+                        assert(label == other || !NSIntersectsRect(label.frame, other.frame));
+                }
+            }
             [overlay update:(BMStatistics){ .hostAudio = YES }];
             assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
             assert(!find(overlay, @"146.5 ms") && !find(overlay, @"1.25 s"));

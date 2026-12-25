@@ -236,10 +236,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)updateStatistics {
     if (!_showStatistics || !_connected || _stopping || !_playback.first) return;
     if (!_statistics) {
-        NSView *view = _window.contentView;
         _statistics = [BMStatisticsView new];
-        [_statistics setFrameOrigin:NSMakePoint(14, NSHeight(view.bounds) - NSHeight(_statistics.frame) - 14)];
-        [view addSubview:_statistics];
+        [_window.contentView addSubview:_statistics];
     }
     bloodmoon_Delivery d = _network.delivery;
     BMPacingStats timing = bm_video_pacing();
