@@ -19,7 +19,7 @@ brew install cmake meson ninja openssl@3
 git submodule update --init --recursive
 ./release.sh
 cd .build/distribution
-shasum -a 256 -c Bloodmoon-0.3.0-arm64-local.dmg.sha256
+shasum -a 256 -c Bloodmoon-0.4.0-arm64-local.dmg.sha256
 ```
 
 The `-local.dmg` contains an ad hoc signed app for local testing. Open it,
@@ -69,7 +69,7 @@ command line. **This command uploads the app and disk image to Apple.**
 The script waits for acceptance, staples and validates the app ticket,
 then creates and signs the DMG. It submits the signed DMG, staples its
 ticket and checks Gatekeeper assessments. A successful run writes
-`Bloodmoon-0.3.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
+`Bloodmoon-0.4.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
 Publishing these files is a separate step.
 
 ## Check the installed app

@@ -26,7 +26,7 @@ double bm_video_average_wait_ms(void);
 
 // Main-thread counters. A busy refresh can leave a frame pending.
 typedef struct {
-    uint64_t paired, rejected, busy, surfaceDrops;
+    uint64_t paired, rejected, busy, surfaceDrops, catchUpDrops;
     double maxWaitMs;
 } BMPacingStats;
 BMPacingStats bm_video_pacing(void);
@@ -38,7 +38,7 @@ uint64_t bm_video_dropped(void);
 double bm_video_decode_ms(void);
 
 // Moonlight's serial worker owns decoder configuration, decode and reset.
-void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs);
+void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending);
 // config is a VPS for HEVC or a sequence OBU for AV1. All slices are borrowed.
 int bm_video_setup(int format, int width, int height, int fps, void *context, int flags);
 int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *sps, size_t spsLength,

@@ -87,16 +87,41 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"cancel"]) {
             BMStatisticsView *overlay = [BMStatisticsView new];
+            [overlay setVideoDescription:@"1920x1080 H.264 → 4K MetalFX  ·  120 fps  ·  7 Mbps requested"];
             [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17,
                 .poor = YES, .incoming = 120, .mbps = 6.95, .jitterMs = 1.22, .missing = 37, .hostMs = 4.21,
-                .paired = 91, .busy = 31, .rejected = 19, .surfaceDrops = 5, .maxWaitMs = 11.72 }];
+                .paired = 91, .busy = 31, .rejected = 19, .surfaceDrops = 5, .maxWaitMs = 11.72,
+                .queuedFrames = 7032, .silentFrames = 60000, .pauses = 26, .catchUpDrops = 283 }];
+            assert(find(overlay, @"1920x1080 H.264 → 4K MetalFX  ·  120 fps  ·  7 Mbps requested"));
+            assert(find(overlay, @"26") && find(overlay, @"283"));
             assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
             assert(find(overlay, @"Poor connection") && find(overlay, @"6.95 Mbps") && find(overlay, @"120.0 fps"));
             assert(find(overlay, @"1.22 ms") && find(overlay, @"4.21 ms") && find(overlay, @"37"));
             assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
+            assert(find(overlay, @"146.5 ms") && find(overlay, @"1.25 s"));
             assert(find(overlay, @"91") && find(overlay, @"31") && find(overlay, @"19 / 5") && find(overlay, @"11.72 ms"));
+            // Toggle statistics at the minimum size, then enlarge and shrink with them visible.
+            NSView *player = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
+            NSView *heading = find(overlay, @"Stream statistics");
+            NSRect headingFrame = heading.frame;
+            [player addSubview:overlay];
+            for (NSNumber *height in @[@270, @305, @540, @270]) {
+                [player setFrameSize:NSMakeSize(480, height.doubleValue)];
+                assert(NSContainsRect(player.bounds, overlay.frame));
+                assert(heading && NSEqualRects(heading.frame, headingFrame));
+                for (NSView *label in overlay.subviews) {
+                    assert(NSContainsRect(overlay.bounds, label.frame));
+                    for (NSView *other in overlay.subviews)
+                        assert(label == other || !NSIntersectsRect(label.frame, other.frame));
+                }
+            }
             [overlay update:(BMStatistics){ .hostAudio = YES }];
             assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
+            assert(!find(overlay, @"146.5 ms") && !find(overlay, @"1.25 s"));
+            [overlay update:(BMStatistics){ .underruns = 1, .silentFrames = 504 }];
+            assert(find(overlay, @"10.5 ms"));
+            [overlay update:(BMStatistics){ .underruns = -1, .silentFrames = 504 }];
+            assert(find(overlay, @"Unavailable") && !find(overlay, @"10.5 ms"));
             assert(!BMEndpoint.saved.count);
             field.stringValue = address;
             click(@"Connect");
@@ -217,7 +242,8 @@ int main(int argc, const char **argv) {
             }
             assert([[library valueForKey:@"sessionKbps"] intValue] == player.resumeKbps);
             assert([[library valueForKey:@"reductions"] intValue] == player.reductions + 1);
-            waitFor(wokeEarly ? @"Resuming at 3.938 Mbps in 1 s…" : @"Resuming at 5.25 Mbps in 1 s…");
+            if ([mode hasSuffix:@"-auto"]) waitFor(@"Resuming at 720p · 5.25 Mbps in 1 s…");
+            else waitFor(wokeEarly ? @"Resuming at 3.938 Mbps in 1 s…" : @"Resuming at 5.25 Mbps in 1 s…");
             if ([mode isEqual:@"adapt-cancel"]) {
                 click(@"Cancel");
                 waitFor(@"address");
@@ -260,6 +286,27 @@ int main(int argc, const char **argv) {
             click(@"Relative mouse");
         }
         if (!input.state) click(@"View only");
+        if ([mode isEqual:@"auto"]) {
+            NSPopUpButton *menu = [library valueForKey:@"resolution"];
+            NSPopUpButton *link = [library valueForKey:@"bandwidth"];
+            NSButton *summary = waitFor(@"quality");
+            NSButton *scale = [library valueForKey:@"upscale"];
+            assert([summary.title isEqual:@"4K · 120 fps"]);
+            NSTextField *hint = [library valueForKey:@"qualityHint"];
+            assert([hint.stringValue containsString:@"1080p"]);
+            [menu selectItemWithTag:0];
+            [menu sendAction:menu.action to:menu.target];
+            assert([menu.titleOfSelectedItem isEqual:@"Auto · 1080p"]);
+            assert([summary.title hasPrefix:@"1080p · 120 fps"] && scale.state == BMUpscaler.supported);
+            [link selectItemWithTag:0];
+            [link sendAction:link.action to:link.target];
+            assert(menu.selectedTag == 1080 && ![menu itemAtIndex:0].enabled);
+            [link selectItemWithTag:10];
+            [link sendAction:link.action to:link.target];
+            [menu selectItemWithTag:0];
+            [menu sendAction:menu.action to:menu.target];
+            [(NSButton *)[library valueForKey:@"adapt"] performClick:nil];
+        }
         if (quality) {
             NSButton *summary = waitFor(@"quality");
             assert([summary.title isEqual:@"1080p · 60 fps"]);

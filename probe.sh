@@ -51,6 +51,12 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     echo "Missing video packet measurements from Moonlight." >&2
     exit 1
 fi
+for hook in _bm_init_video_queue _bm_offer_video_unit; do
+    if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx "$hook" >/dev/null; then
+        echo "Missing Moonlight video burst hook: $hook" >&2
+        exit 1
+    fi
+done
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.

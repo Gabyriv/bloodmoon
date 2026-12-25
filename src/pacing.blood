@@ -61,6 +61,68 @@ test "only fresh bursts can borrow a second display opportunity" {
     assert keep_burst(60, 1.002, 1.0, 1.003, 0.016) == 0
 }
 
+// At 120 fps, 15 new frames normally take 125 ms. Allow extra queue
+// slots only when they took at most 50 ms and the new unit is small.
+// A slow decoder on a steady link keeps the normal overflow behavior.
+@export("bm_allow_burst")
+pub fn allow_burst(previous_us: u64, now_us: u64, bytes: i32) -> i32 {
+    if previous_us == 0 || now_us < previous_us || now_us - previous_us > 50000 { return 0 }
+    if bytes > 0 && bytes <= 131072 { 1 } else { 0 }
+}
+
+test "only a compressed burst can extend the decoder queue" {
+    assert allow_burst(3000, 53000, 131072) == 1
+    assert allow_burst(3000, 53001, 10) == 0
+    assert allow_burst(3000, 128000, 10) == 0
+    assert allow_burst(3000, 5000, 131073) == 0
+    assert allow_burst(3000, 2000, 10) == 0
+    assert allow_burst(0, 5000, 10) == 0
+}
+
+// After a delivery pause the decoder can finish a dozen references in a
+// burst. Decode all of them, but do not spend a GPU pass on each obsolete
+// image. Bound the time without an output even if the queue never empties.
+@repr(C) @derive(Copy)
+pub struct CatchUp { last: f64 = 0.0, draining: i32 = 0 }
+
+@repr(C, i32) @derive(Copy, Eq)
+pub enum CatchUpAction { Normal, Skip, Latest }
+
+@export("bm_catch_up")
+pub fn catch_up(mut state: CatchUp, pending: i32, fps: i32, now: f64) -> CatchUpAction {
+    let was_draining = state.draining != 0
+    if pending > 0 && (pending >= 2 || was_draining) && (fps == 60 || fps == 120) && now > 0.0 {
+        state.draining = 1
+        // Show the first frame back from a pause immediately. Only skip
+        // if we already offered a frame within the last source interval.
+        if state.last > 0.0 && now >= state.last && now - state.last < 1.0 / fps.to_f64() {
+            return .Skip
+        }
+    } else {
+        state.draining = 0
+    }
+    state.last = now
+    if was_draining || state.draining != 0 { .Latest } else { .Normal }
+}
+
+test "catch up on deep bursts without starving the renderer or skipping the final frame" {
+    let state = CatchUp {}
+    assert catch_up(mut state, 1, 120, 1.0) == .Normal
+    assert catch_up(mut state, 0, 120, 1.001) == .Normal
+    assert catch_up(mut state, 13, 120, 1.115) == .Latest
+    assert catch_up(mut state, 9, 120, 1.123) == .Skip
+    assert catch_up(mut state, 8, 120, 1.124) == .Latest
+    assert catch_up(mut state, 1, 120, 1.130) == .Skip
+    assert catch_up(mut state, 0, 120, 1.131) == .Latest
+    assert catch_up(mut state, 0, 120, 1.132) == .Normal
+    assert catch_up(mut state, 3, 60, 2.0) == .Latest
+    assert catch_up(mut state, 3, 60, 2.015) == .Skip
+    assert catch_up(mut state, 3, 60, 2.017) == .Latest
+    assert catch_up(mut state, 3, 60, 1.0) == .Latest
+    assert catch_up(mut state, 3, 0, 1.0) == .Latest
+    assert catch_up(mut state, 3, 0, 1.0) == .Normal
+}
+
 @export("bm_sequence_gap")
 pub fn sequence_gap(previous: u32, current: u32) -> u32 {
     let distance = current.wrapping_sub(previous)
@@ -156,10 +218,10 @@ test "hidden playback can make decoder progress but a visible stall times out" {
 }
 
 // An empty refresh can accept one new frame until 1 ms before its
-// deadline. Never arm a wake during pauses or after the refresh expires.
+// deadline. Include the first recovery frame after a short Wi-Fi pause.
 @export("bm_late_deadline")
 pub fn late_deadline(now: f64, deadline: f64, last: f64) -> f64 {
-    if last <= 0.0 || now < last || now - last > 0.1 || deadline - now < 0.002 { return 0.0 }
+    if last <= 0.0 || now < last || now - last > 0.25 || deadline - now < 0.002 { return 0.0 }
     deadline - 0.001
 }
 
@@ -168,6 +230,7 @@ test "one late frame fits in this refresh and never wakes an idle connection" {
     assert expires > 10.0072 && expires < 10.0074
     assert late_deadline(10.0, 10.001, 9.99) == 0.0
     assert late_deadline(10.0, 9.99, 9.99) == 0.0
-    assert late_deadline(10.0, 10.0083, 9.8) == 0.0
+    assert late_deadline(10.0, 10.0083, 9.885) == expires
+    assert late_deadline(10.0, 10.0083, 9.7) == 0.0
     assert late_deadline(10.0, 10.0083, 0.0) == 0.0
 }

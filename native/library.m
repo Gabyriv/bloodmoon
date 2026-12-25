@@ -125,7 +125,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSButton *_video, *_hdr, *_adapt, *_upscale, *_sharpen;
     NSPopUpButton *_resolution, *_rate, *_codec, *_bitrate, *_bandwidth;
     NSPopover *_quality;
-    NSTextField *_displayInfo, *_budget;
+    NSTextField *_displayInfo, *_budget, *_qualityHint;
     BMVideoProfile _profile;
     NSTextField *_address, *_hint;
     BMDiscovery *_discovery;
@@ -238,11 +238,13 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 
 - (void)buildQuality {
     SEL change = @selector(changeQuality:);
-    _resolution = picker(@"Resolution", @[@"720p", @"1080p", @"1440p", @"4K"], self, change);
-    [_resolution itemAtIndex:0].tag = 720;
-    [_resolution itemAtIndex:1].tag = 1080;
-    [_resolution itemAtIndex:2].tag = 1440;
-    [_resolution itemAtIndex:3].tag = 2160;
+    _resolution = picker(@"Resolution", @[@"Auto", @"720p", @"1080p", @"1440p", @"4K"], self, change);
+    [_resolution itemAtIndex:0].tag = 0;
+    [_resolution itemAtIndex:1].tag = 720;
+    [_resolution itemAtIndex:2].tag = 1080;
+    [_resolution itemAtIndex:3].tag = 1440;
+    [_resolution itemAtIndex:4].tag = 2160;
+    _resolution.toolTip = @"Auto matches the source to your link speed and frame rate. Fixed sizes stay fixed.";
     [_resolution selectItemWithTag:1080];
     _rate = picker(@"Frame rate", @[@"60 fps", @"120 fps"], self, change);
     _codec = picker(@"Codec", @[@"Automatic", @"H.264", @"HEVC", @"AV1"], self, change);
@@ -260,17 +262,18 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     _adapt = [NSButton checkboxWithTitle:@"Adapt bitrate" target:self action:change];
     _adapt.toolTip = @"After sustained loss, briefly reconnect to the same app at a lower bitrate, at most twice.";
     _budget = label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
+    _qualityHint = label(@"", 11, NSFontWeightRegular, NSColor.secondaryLabelColor);
     _hdr = [NSButton checkboxWithTitle:@"Enable HDR" target:self action:change];
     _upscale = [NSButton checkboxWithTitle:@"MetalFX to 4K" target:self action:change];
-    _upscale.toolTip = @"Upscale the decoded SDR stream on this Mac. Select 720p, 1080p or 1440p.";
+    _upscale.toolTip = @"Upscale SDR sources below 4K on this Mac. Native 4K passes through.";
     _sharpen = [NSButton checkboxWithTitle:@"Sharpen details" target:self action:change];
     _sharpen.toolTip = @"Increase edge contrast on this Mac before optional upscaling. May emphasize compression artifacts.";
     _displayInfo = label(@"", 12, NSFontWeightRegular, NSColor.secondaryLabelColor);
     NSGridView *grid = [NSGridView gridViewWithViews:@[
+        @[[NSTextField labelWithString:@"Link speed"], _bandwidth],
         @[[NSTextField labelWithString:@"Resolution"], _resolution],
         @[[NSTextField labelWithString:@"Frame rate"], _rate],
         @[[NSTextField labelWithString:@"Codec"], _codec],
-        @[[NSTextField labelWithString:@"Link speed"], _bandwidth],
         @[[NSTextField labelWithString:@"Bitrate"], _bitrate],
         @[NSGridCell.emptyContentView, _adapt],
         @[NSGridCell.emptyContentView, _hdr],
@@ -281,8 +284,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     grid.rowSpacing = 10;
     grid.yPlacement = NSGridCellPlacementCenter;
     NSStackView *content = stack(@[label(@"Video quality", 16, NSFontWeightSemibold, NSColor.labelColor),
-        grid, _budget, label(@"Adaptation briefly reconnects after sustained loss.", 11, NSFontWeightRegular,
-                             NSColor.secondaryLabelColor), _displayInfo], YES, 12);
+        grid, _budget, _qualityHint, _displayInfo], YES, 12);
     NSView *panel = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 336, 434)];
     panel.appearance = _window.appearance;
     inset(panel, content, 20, 20);
@@ -317,7 +319,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     BOOL hdr = setting(saved, @"hdr") == 1;
     int bandwidth = setting(saved, @"bandwidth");
     if (bandwidth < 0 || ![_bandwidth.menu itemWithTag:bandwidth]) bandwidth = 0;
-    if (!bm_profile(height, fps, codec, hdr, mbps).formats || ![_bitrate.menu itemWithTag:mbps]) {
+    int source = !height && bandwidth ? 2160 : height;
+    if (!bm_profile(source, fps, codec, hdr, mbps).formats || ![_bitrate.menu itemWithTag:mbps]) {
         height = 1080;
         fps = 60;
         codec = mbps = 0;
@@ -386,26 +389,46 @@ static int setting(NSDictionary *settings, NSString *name) {
     _hdr.toolTip = @"Requires an HDR display and a 10-bit HEVC or AV1 host";
     _displayInfo.stringValue = [NSString stringWithFormat:@"This display   ·   Up to %ld Hz   ·   %@",
         (long)screen.maximumFramesPerSecond, edr ? @"HDR" : @"SDR"];
-    int height = (int)_resolution.selectedTag;
     int fps = _rate.indexOfSelectedItem ? 120 : 60;
     int mbps = (int)_bitrate.selectedTag;
-    BMVideoProfile suggested = bm_profile(height, fps, codec, (int)_hdr.state, 0);
     int bandwidth = (int)_bandwidth.selectedTag;
+    NSMenuItem *fit = [_resolution.menu itemWithTag:0];
+    fit.enabled = bandwidth != 0;
+    if (!bandwidth && !_resolution.selectedTag) [_resolution selectItemWithTag:_profile.height ?: 1080];
+    int height = (int)_resolution.selectedTag; // Zero selects Auto, up to 4K.
     _upscale.enabled = height < 2160 && !_hdr.state && BMUpscaler.supported;
     if (!_upscale.enabled) _upscale.state = NSControlStateValueOff;
+    else if (!height && sender == _resolution) _upscale.state = NSControlStateValueOn;
     _sharpen.enabled = !_hdr.state;
     if (!_sharpen.enabled) _sharpen.state = NSControlStateValueOff;
-    BMVideoProfile automatic = bm_limit_video(&suggested, bandwidth, (int)_upscale.state, (int)_sharpen.state);
+    BMVideoProfile suggested = bm_profile(height ?: 2160, fps, codec, (int)_hdr.state, 0);
+    BMVideoProfile automatic = bm_limit_video(&suggested, bandwidth, 0, 0);
     [_bitrate itemAtIndex:0].title = [NSString stringWithFormat:@"Auto · %g Mbps", automatic.kbps / 1000.0];
     [_bitrate synchronizeTitleAndSelectedItem];
-    BMVideoProfile requested = mbps ? bm_profile(height, fps, codec, (int)_hdr.state, mbps) : suggested;
-    _profile = bm_limit_video(&requested, bandwidth, (int)_upscale.state, (int)_sharpen.state);
+    BMVideoProfile requested = mbps ? bm_profile(height ?: 2160, fps, codec, (int)_hdr.state, mbps) : suggested;
+    _profile = bm_limit_video(&requested, bandwidth, height && _upscale.state, (int)_sharpen.state);
+    BMVideoProfile matched = bm_fit_video(&_profile, (int)_upscale.state);
+    if (!height) _profile = matched;
+    NSString *size = matched.height == 2160 ? @"4K" : [NSString stringWithFormat:@"%dp", matched.height];
+    fit.title = bandwidth ? [@"Auto · " stringByAppendingString:size] : @"Auto · Set link speed";
+    [_resolution synchronizeTitleAndSelectedItem];
     _adapt.enabled = bandwidth && _profile.kbps > 1500;
     if (!_adapt.enabled) _adapt.state = NSControlStateValueOff;
     _budget.stringValue = bandwidth ? [NSString stringWithFormat:@"Requesting %g Mbps on a %d Mbps link",
-        _profile.kbps / 1000.0, bandwidth] : @"Set a link speed to reserve bandwidth.";
-    _video.title = [NSString stringWithFormat:@"%@ · %@%@", _resolution.titleOfSelectedItem,
-        _rate.titleOfSelectedItem, _hdr.state ? @" · HDR" : _upscale.state ? @" → 4K" : @""];
+        _profile.kbps / 1000.0, bandwidth] : @"Set a link speed to unlock Auto resolution.";
+    BOOL constrained = bandwidth && height > matched.height;
+    _qualityHint.textColor = constrained ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+    if (constrained) {
+        _qualityHint.stringValue = [NSString stringWithFormat:@"Motion may blur. Try Auto at %@.", size];
+    } else if (_adapt.state) {
+        _qualityHint.stringValue = height ? @"Adaptation briefly reconnects after sustained loss." :
+            @"On sustained loss, reconnect at a lower rate or size.";
+    } else {
+        _qualityHint.stringValue = fps == 120 ? @"Try 60 fps for more detail during fast motion." :
+            @"Higher frame rates need more bandwidth.";
+    }
+    _video.title = [NSString stringWithFormat:@"%@ · %@%@", height ? _resolution.titleOfSelectedItem : size,
+        _rate.titleOfSelectedItem, _hdr.state ? @" · HDR" : _profile.upscale ? @" → 4K" : @""];
     [_video setAccessibilityLabel:[@"Video quality, " stringByAppendingString:_video.title]];
     if (sender) [self saveSettings];
 }
@@ -893,6 +916,15 @@ static int setting(NSDictionary *settings, NSString *name) {
     [self recover:bm_reconnect(_attempt, 0, NO, YES) reason:nil];
 }
 
+- (BMVideoProfile)sessionVideo {
+    BMVideoProfile video = _profile;
+    if (_sessionKbps) {
+        video.kbps = MIN(video.kbps, _sessionKbps);
+        if (!_resolution.selectedTag) video = bm_fit_video(&video, (int)_upscale.state);
+    }
+    return video;
+}
+
 - (void)recover:(bloodmoon_Reconnect)plan reason:(NSString *)reason {
     if (!plan.attempt) {
         [self clearSession];
@@ -903,6 +935,10 @@ static int setting(NSDictionary *settings, NSString *name) {
     NSString *title = _sessionKbps ?
         [NSString stringWithFormat:@"Resuming at %g Mbps in %d s…", _sessionKbps / 1000.0, plan.delay] :
         [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
+    if (_sessionKbps && !_resolution.selectedTag) {
+        BMVideoProfile video = self.sessionVideo;
+        title = [NSString stringWithFormat:@"Resuming at %dp · %g Mbps in %d s…", video.height, video.kbps / 1000.0, plan.delay];
+    }
     [self progress:title pin:nil];
     __weak BMLibrary *weakSelf = self;
     _retryTimer = [NSTimer scheduledTimerWithTimeInterval:plan.delay repeats:NO block:^(NSTimer *timer) {
@@ -926,8 +962,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)connectSession:(BOOL)resumeOnly {
     BMPlayer *player = [BMPlayer new];
-    BMVideoProfile video = _profile;
-    if (_sessionKbps) video.kbps = MIN(video.kbps, _sessionKbps);
+    BMVideoProfile video = self.sessionVideo;
     player.adaptBitrate = _adapt.state == NSControlStateValueOn;
     player.reductions = _reductions;
     NSString *error = [player configureVideo:video screen:_window.screen ?: NSScreen.mainScreen];

@@ -34,7 +34,9 @@ static bool backpressured;
 // number is stable throughout the synchronous VideoToolbox output callback.
 static os_log_t timeline;
 static uint32_t inputNumber;
-static _Atomic uint64_t decoded, dropped, surfaceDrops;
+static int inputPending;
+static bloodmoon_CatchUp catchUp;
+static _Atomic uint64_t decoded, dropped, surfaceDrops, catchUpDrops;
 static int consecutiveMisses; // Serial decoder only.
 static _Atomic double meanDecodeMs;
 static uint64_t samples; // Serial decoder only, reset before starting it.
@@ -44,8 +46,9 @@ static BMUpscaler *upscaler; // Installed before start, used only by the serial 
 static VTDecompressionSessionRef decoder;
 static CMVideoFormatDescriptionRef inputFormat, outputFormat;
 
-void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs) {
+void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending) {
     inputNumber = number;
+    inputPending = pending;
     if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Frame input",
         "frame %u first packet %llu us complete %llu us", number, receivedUs, readyUs);
 }
@@ -83,6 +86,8 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
     backpressured = false;
     streamRate = 0;
     inputNumber = 0;
+    inputPending = 0;
+    catchUp = (bloodmoon_CatchUp){0};
     consecutiveMisses = 0;
     timeline = layer ? os_log_create("io.github.gabyriv.Bloodmoon", OS_LOG_CATEGORY_DYNAMIC_TRACING) : nil;
     renderer = layer.sampleBufferRenderer;
@@ -95,6 +100,7 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
         atomic_store(&decoded, 0);
         atomic_store(&dropped, 0);
         atomic_store(&surfaceDrops, 0);
+        atomic_store(&catchUpDrops, 0);
         atomic_store(&meanDecodeMs, 0);
         samples = 0;
         atomic_store(&negotiated, 0);
@@ -105,6 +111,7 @@ uint64_t bm_video_frames(void) { return submitted; }
 BMPacingStats bm_video_pacing(void) {
     BMPacingStats stats = pacing;
     stats.surfaceDrops = atomic_load(&surfaceDrops);
+    stats.catchUpDrops = atomic_load(&catchUpDrops);
     return stats;
 }
 uint64_t bm_video_decoded(void) { return atomic_load(&decoded); }
@@ -273,7 +280,7 @@ static int configure(CMVideoFormatDescriptionRef next) {
     return status;
 }
 
-static int queueImage(CVPixelBufferRef image) {
+static int queueImage(CVPixelBufferRef image, bool allowPair) {
     bool compatible = outputFormat && CMVideoFormatDescriptionMatchesImageBuffer(outputFormat, image);
     if (!compatible) {
         if (outputFormat) CFRelease(outputFormat);
@@ -293,11 +300,23 @@ static int queueImage(CVPixelBufferRef image) {
     atomic_fetch_add(&decoded, 1);
     if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Queued", "frame %u", inputNumber);
     replacePending((Frame){.sample = frame, .queued = CMTimeGetSeconds(timing.presentationTimeStamp),
-                           .number = inputNumber}, compatible);
+                           .number = inputNumber}, compatible && allowPair);
     return 0;
 }
 
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
+    // Every encoded reference has reached VideoToolbox. Skip only output
+    // work when the serial decoder already has newer complete units.
+    bloodmoon_CatchUpAction action = bm_catch_up(&catchUp, inputPending, streamRate, CACurrentMediaTime());
+    if (action == bloodmoon_CatchUpAction_Skip) {
+        atomic_fetch_add(&decoded, 1);
+        atomic_fetch_add(&dropped, 1);
+        atomic_fetch_add(&catchUpDrops, 1);
+        if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Catch up",
+                                             "frame %u pending %d", inputNumber, inputPending);
+        return 0;
+    }
+    bool allowPair = action == bloodmoon_CatchUpAction_Normal;
     SS_HDR_METADATA metadata;
     bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
     if (upscaler) {
@@ -317,7 +336,7 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
         }
         consecutiveMisses = 0;
         if (output) {
-            int status = queueImage(output);
+            int status = queueImage(output, allowPair);
             CFRelease(output);
             if (!status) return 0;
         }
@@ -325,7 +344,7 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
         fprintf(stderr, "Video processing unavailable. Displaying the original stream.\n");
         upscaler = nil;
     }
-    return queueImage(image);
+    return queueImage(image, allowPair);
 }
 
 static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
