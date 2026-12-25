@@ -123,6 +123,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     bloodmoon_Traffic _traffic;
     bloodmoon_Congestion _congestion;
     int _bandwidth;
+    BOOL _suggestedRate;
     BOOL _upscale;
     BMUpscaler *_scaler;
     BMNetwork _network;
@@ -310,10 +311,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         BMNetwork previous = _network;
         double elapsed = now - _traffic.last;
         [self sampleNetwork:now];
-        [self updateStatistics];
-        if (_bandwidth && _playback.first) {
+        if (_bandwidth && _playback.first && !_suggestedRate) {
             int rate = bm_backoff(&_congestion, _config.bitrate, _reductions, now - _playback.first, elapsed,
-                _network.loss.short_blocks - previous.loss.short_blocks, _network.delivery.gaps - previous.delivery.gaps, _network.poor);
+                _network.loss.short_blocks - previous.loss.short_blocks,
+                _network.delivery.gaps - previous.delivery.gaps, _network.poor);
             if (rate && _adaptBitrate) {
                 _resumeKbps = rate;
                 _retryable = YES;
@@ -321,7 +322,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                 [self finish:0];
                 return;
             }
-            if (rate && _showStatistics) fprintf(stderr, "Sustained network loss. Try %d kbps.\n", rate);
+            if (rate && _showStatistics) {
+                _suggestedRate = YES;
+                fprintf(stderr, "Sustained network loss. Try --bitrate %d on the next connection.\n", rate / 1000);
+            }
         }
     }
     if (bm_refresh_due(now, _lastRefresh)) bm_video_present(0);
@@ -336,11 +340,12 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [self updateStatistics];
         fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %g Mbps. Command-W disconnects.\n",
                 self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000.0);
-        if (_bandwidth) fprintf(stderr, "Link budget %d Mbps, %d-byte video packets.\n", _bandwidth, _config.packetSize);
+        if (_bandwidth) fprintf(stderr, "Link budget %d Mbps, %d-byte video packet budget.\n", _bandwidth, _config.packetSize);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     } else if (event == bloodmoon_PlaybackEvent_Rate) {
         [self updateTitle];
+        [self updateStatistics];
     } else if (event == bloodmoon_PlaybackEvent_Timeout) {
         _failureMessage = @"No playable video for 12 seconds. Check the network or lower the bitrate.";
         _retryable = YES;
