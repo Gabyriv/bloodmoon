@@ -1,0 +1,173 @@
+namespace bloodmoon
+
+// Frame arrival is measured against the sender's 90 kHz clock. A slow or
+// idle desktop should not look like a network with variable delay.
+@repr(C) @derive(Copy)
+pub struct Delivery {
+    frames: u64 = 0
+    gaps: u64 = 0
+    sequence: u32 = 0
+    timestamp: u32 = 0
+    arrival: u64 = 0
+    jitter_ms: f64 = 0.0
+    samples: u64 = 0
+    host_ms: f64 = 0.0
+}
+
+@export("bm_arrival")
+pub fn arrival(mut d: Delivery, sequence: u32, timestamp: u32, now_us: u64, host_tenths: u32) {
+    if d.frames > 0 {
+        d.gaps += sequence_gap(d.sequence, sequence).to_u64()
+        let ticks = timestamp.wrapping_sub(d.timestamp)
+        if d.arrival > 0 && now_us >= d.arrival && ticks > 0 && ticks <= 90000 {
+            let diff = (now_us - d.arrival).to_f64() / 1000.0 - ticks.to_f64() / 90.0
+            let delta = if diff < 0.0 { -diff } else { diff }
+            d.jitter_ms += (delta - d.jitter_ms) / 16.0
+        }
+    }
+    d.frames += 1
+    d.sequence = sequence
+    d.timestamp = timestamp
+    d.arrival = now_us
+    // A zero value means unavailable, including repeated host frames.
+    if host_tenths > 0 {
+        d.samples += 1
+        d.host_ms += (host_tenths.to_f64() / 10.0 - d.host_ms) / d.samples.to_f64()
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Traffic {
+    first: f64 = 0.0
+    last: f64 = 0.0
+    video: u32 = 0
+    audio: u32 = 0
+    bytes: u64 = 0
+    frames: u64 = 0
+    fps: f64 = 0.0
+    mbps: f64 = 0.0
+    peak: f64 = 0.0
+}
+
+// Both RTP byte counters include parity and wrap independently. Use
+// elapsed time rather than assuming the AppKit timer runs exactly on time.
+@export("bm_traffic")
+pub fn traffic(mut t: Traffic, now: f64, video: u32, audio: u32, frames: u64) {
+    if now <= t.last { return }
+    if t.last == 0.0 { t.first = now } else {
+        let elapsed = now - t.last
+        let received = video.wrapping_sub(t.video).to_u64() + audio.wrapping_sub(t.audio).to_u64()
+        t.bytes += received
+        t.mbps = received.to_f64() * 0.000008 / elapsed
+        if elapsed >= 0.9 && t.mbps > t.peak { t.peak = t.mbps }
+        t.fps = if frames < t.frames { 0.0 } else { (frames - t.frames).to_f64() / elapsed }
+    }
+    t.last = now
+    t.video = video
+    t.audio = audio
+    t.frames = frames
+}
+
+test "delivery separates host pauses from jitter and handles timestamp wrap" {
+    let d = Delivery {}
+    arrival(mut d, 0xffffffff, 0xfffffffe, 50000, 24)
+    arrival(mut d, 0, 898, 60000, 0)
+    arrival(mut d, 1, 9898, 160000, 36)
+    assert d.jitter_ms == 0.0 && d.frames == 3 && d.gaps == 0
+    assert d.samples == 2 && d.host_ms == 3.0
+    arrival(mut d, 3, 11698, 196000, 0)
+    assert d.jitter_ms == 1.0 && d.gaps == 1
+    arrival(mut d, 4, 12598, 198000, 0)
+    assert d.jitter_ms > 1.4 && d.jitter_ms < 1.5
+}
+
+test "media rate accounts for both wraps, delayed sampling and short final intervals" {
+    let t = Traffic {}
+    traffic(mut t, 1.0, 0xfffffff0, 0xfffffff0, 5)
+    assert t.mbps == 0.0
+    traffic(mut t, 3.0, 1799984, 199984, 245)
+    assert t.mbps == 8.0 && t.peak == 8.0 && t.fps == 120.0
+    traffic(mut t, 3.0, 0, 0, 0)
+    traffic(mut t, 3.5, 2549984, 199984, 246)
+    assert t.bytes == 2750000 && t.mbps == 12.0 && t.peak == 8.0 && t.fps == 2.0
+}
+
+// Inspect each block once when Moonlight accepts the next block. The
+// completed block's data counters exclude synthetic repairs. Its sequence
+// range already includes parity, which the core can skip after decoding.
+// A gap between ranges represents packets in completely unseen blocks.
+@repr(C) @derive(Copy)
+pub struct PacketLoss {
+    missing: u64 = 0
+    unseen: u64 = 0
+    short_blocks: u64 = 0
+}
+
+@export("bm_packet_loss")
+pub fn packet_loss(mut loss: PacketLoss, last: u16, next: u16, expected: u32, data: u32, parity: u32) {
+    if expected == 0 || data > expected { return }
+    let gap = next.wrapping_sub(last.wrapping_add(1))
+    if gap < 32768 {
+        loss.unseen += gap.to_u64()
+        loss.missing += gap.to_u64()
+    }
+    let missing = expected - data
+    loss.missing += missing.to_u64()
+    if missing > parity { loss.short_blocks += 1 }
+}
+
+test "loss includes wholly skipped blocks and distinguishes repair from failure" {
+    let loss = PacketLoss {}
+    packet_loss(mut loss, 0, 50, 0, 0, 0)
+    packet_loss(mut loss, 65535, 0, 7, 7, 0)
+    assert loss.missing == 0
+    packet_loss(mut loss, 5, 6, 7, 4, 3)
+    assert loss.missing == 3 && loss.short_blocks == 0 && loss.unseen == 0
+    packet_loss(mut loss, 65533, 3, 10, 8, 1)
+    assert loss.missing == 10 && loss.short_blocks == 1 && loss.unseen == 5
+    packet_loss(mut loss, 100, 90, 5, 5, 0)
+    packet_loss(mut loss, 100, 200, 1, 2, 0)
+    assert loss.missing == 10
+}
+
+// Changing Sunshine's negotiated rate requires resuming the active app.
+// Require four bad intervals after settling, and cool down for longer on
+// the second attempt. Never infer congestion from low FPS or local drops.
+@repr(C) @derive(Copy)
+pub struct Congestion { consecutive: i32 = 0 }
+
+@export("bm_backoff")
+pub fn backoff(mut state: Congestion, kbps: i32, reductions: i32, played: f64, elapsed: f64,
+               short_blocks: u64, gaps: u64, poor: i32) -> i32 {
+    let settling = if reductions == 0 { 4.0 } else { 15.0 }
+    let loss = short_blocks >= 2 || (poor != 0 && (short_blocks > 0 || gaps > 0))
+    if !loss || elapsed < 0.9 || elapsed > 1.5 || played < settling || reductions >= 2 || kbps <= 1500 {
+        state.consecutive = 0
+        return 0
+    }
+    state.consecutive += 1
+    if state.consecutive < 4 { return 0 }
+    state.consecutive = 0
+    std.num.max(1500, kbps - kbps / 4)
+}
+
+test "only sustained network loss warrants a bounded bitrate reduction" {
+    let c = Congestion {}
+    assert backoff(mut c, 7000, 0, 3.0, 1.0, 10, 23, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 4.0, 1.0, 0, 20, 0) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 5.0, 1.0, 0, 0, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 6.0, 1.0, 3, 20, 1) == 0 && c.consecutive == 1
+    assert backoff(mut c, 7000, 0, 7.0, 1.0, 0, 0, 0) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 8.0, 3.0, 3, 23, 1) == 0 && c.consecutive == 0
+    assert backoff(mut c, 7000, 0, 9.0, 1.0, 0, 12, 1) == 0
+    assert backoff(mut c, 7000, 0, 10.0, 1.0, 4, 0, 0) == 0
+    assert backoff(mut c, 7000, 0, 11.0, 1.0, 8, 0, 0) == 0
+    assert backoff(mut c, 7000, 0, 12.0, 1.0, 4, 0, 0) == 5250
+    assert backoff(mut c, 5250, 1, 14.9, 1.0, 4, 0, 1) == 0 && c.consecutive == 0
+    c.consecutive = 3
+    assert backoff(mut c, 1750, 1, 28.0, 1.0, 4, 0, 1) == 1500
+    c.consecutive = 3
+    assert backoff(mut c, 5250, 2, 45.0, 1.0, 4, 0, 1) == 0
+    c.consecutive = 3
+    assert backoff(mut c, 1500, 1, 45.0, 1.0, 4, 0, 1) == 0
+}

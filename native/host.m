@@ -357,7 +357,7 @@ done:
     if (!version.length || codecs < 0) return [self fail:@"Sunshine did not report valid video capabilities."];
     BOOL hdr = (config->supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0;
     config->supportedVideoFormats = bm_host_formats(config->supportedVideoFormats, codecs,
-                                                     config->height, config->fps);
+                                                     config->height, config->fps, config->streamingRemotely == STREAM_CFG_REMOTE);
     if (!config->supportedVideoFormats) {
         return [self fail:hdr ? @"Sunshine cannot stream HDR with this codec. Check the host or turn off HDR." :
             @"Sunshine and this Mac have no shared codec for this setting. Try Automatic."];

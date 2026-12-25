@@ -6,8 +6,9 @@
 #import "controls.h"
 #import "stream.h"
 #import "statistics.h"
-#include <stdatomic.h>
+#import "network.h"
 #import "video.h"
+#import "upscale.h"
 
 // Moonlight owns a single global connection. Serialize start/stop off the
 // main thread and keep the window and connection state on the main thread.
@@ -91,25 +92,17 @@ static void stage_failed(int stage, int error) {
     });
 }
 
-// The decoder writes these serially. Live statistics read only the
-// published gap count. Gaps can include recovery and decoder queue drops.
-static uint64_t delivered;
-static _Atomic uint64_t skipped;
-static uint32_t previousFrame;
-
 static int receive_frame(PDECODE_UNIT unit) {
-    uint32_t number = (uint32_t)unit->frameNumber;
-    if (delivered) skipped += bm_sequence_gap(previousFrame, number);
-    previousFrame = number;
-    delivered++;
+    bm_network_frame(unit);
     return bm_submit_decode_unit(unit);
 }
 
 static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute, BOOL wake) {
-    delivered = skipped = 0;
+    bm_network_reset();
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
     events.stageFailed = stage_failed;
+    events.connectionStatusUpdate = bm_network_status;
     events.connectionTerminated = terminated;
     DECODER_RENDERER_CALLBACKS video;
     LiInitializeVideoCallbacks(&video);
@@ -127,6 +120,14 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 @implementation BMPlayer {
     BOOL _recovering;
     uint32_t _lastRTT;
+    bloodmoon_Traffic _traffic;
+    bloodmoon_Congestion _congestion;
+    int _bandwidth;
+    BOOL _suggestedRate;
+    BOOL _upscale;
+    BMUpscaler *_scaler;
+    BMNetwork _network;
+    uint64_t _initialFrames;
     BOOL _didStart; // Accessed only on the session queue.
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
@@ -159,7 +160,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _layer.frame = view.bounds;
     _layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     [view.layer addSublayer:_layer];
-    bm_video_attach(_layer);
+    bm_video_attach(_layer, _scaler);
+    _scaler = nil;
 
     _spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(464, 254, 32, 32)];
     _spinner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
@@ -186,17 +188,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (void)displayFrame:(CADisplayLink *)link {
-    double tick = link.timestamp;
-    _lastRefresh = tick;
-    double deadline = link.targetTimestamp;
-    uint32_t delay = bm_video_present(deadline);
-    if (!delay) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
-        // Ignore a late dispatch after another tick or a disconnect.
-        if (self->_displayLink == link && self->_lastRefresh == tick && CACurrentMediaTime() < deadline) {
-            bm_video_present(0);
-        }
-    });
+    _lastRefresh = link.timestamp;
+    bm_video_present(link.targetTimestamp);
 }
 
 - (NSString *)videoDescription {
@@ -205,7 +198,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
     CMVideoDimensions size = bm_video_dimensions();
-    return [NSString stringWithFormat:@"%dx%d %@%@", size.width, size.height, codec, range];
+    if (_upscale && size.width == 3840 && size.height == 2160) {
+        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX", _config.width, _config.height, codec];
+    }
+    return [NSString stringWithFormat:@"%dx%d %@%@%@", size.width, size.height, codec, range,
+            _upscale ? @" · MetalFX off" : @""];
 }
 
 - (void)updateTitle {
@@ -217,6 +214,19 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _window.title = [NSString stringWithFormat:@"Bloodmoon — %@%@  ·  %@", self.videoDescription, rate, controls];
 }
 
+// Only call Moonlight between successful start and stop. Keep measuring
+// while the overlay is hidden or the display link is suspended.
+- (void)sampleNetwork:(double)now {
+    RTP_VIDEO_STATS video;
+    RTP_AUDIO_STATS audio;
+    LiGetRTPVideoStats(&video);
+    LiGetRTPAudioStats(&audio);
+    _network = bm_network_snapshot();
+    bm_traffic(&_traffic, now, video.byteCountReceived, audio.byteCountReceived, _network.delivery.frames);
+    uint32_t rtt;
+    if (LiGetEstimatedRttInfo(&rtt, NULL)) _lastRTT = rtt;
+}
+
 - (void)updateStatistics {
     if (!_showStatistics || !_connected || _stopping || !_playback.first) return;
     if (!_statistics) {
@@ -225,14 +235,13 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [_statistics setFrameOrigin:NSMakePoint(14, NSHeight(view.bounds) - NSHeight(_statistics.frame) - 14)];
         [view addSubview:_statistics];
     }
-    // Moonlight permits this call only between successful start and stop.
-    uint32_t rtt = 0;
-    if (!LiGetEstimatedRttInfo(&rtt, NULL)) rtt = 0;
-    if (rtt) _lastRTT = rtt;
+    bloodmoon_Delivery d = _network.delivery;
     [_statistics update:(BMStatistics){
         .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
         .decodeMs = bm_video_decode_ms(),
-        .waitMs = bm_video_average_wait_ms(), .rttMs = rtt, .gaps = atomic_load(&skipped),
+        .incoming = _traffic.fps, .mbps = _traffic.mbps, .jitterMs = d.jitter_ms, .hostMs = d.host_ms,
+        .missing = _network.loss.missing, .shortBlocks = _network.loss.short_blocks, .poor = _network.poor,
+        .waitMs = bm_video_average_wait_ms(), .rttMs = _lastRTT, .gaps = d.gaps,
         .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns()
     }];
 }
@@ -298,6 +307,27 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)tick:(NSTimer *)timer {
     (void)timer;
     double now = CACurrentMediaTime();
+    if (now - _traffic.last >= 1.0) {
+        BMNetwork previous = _network;
+        double elapsed = now - _traffic.last;
+        [self sampleNetwork:now];
+        if (_bandwidth && _playback.first && !_suggestedRate) {
+            int rate = bm_backoff(&_congestion, _config.bitrate, _reductions, now - _playback.first, elapsed,
+                _network.loss.short_blocks - previous.loss.short_blocks,
+                _network.delivery.gaps - previous.delivery.gaps, _network.poor);
+            if (rate && _adaptBitrate) {
+                _resumeKbps = rate;
+                _retryable = YES;
+                fprintf(stderr, "Sustained network loss. Resuming at %d kbps.\n", rate);
+                [self finish:0];
+                return;
+            }
+            if (rate && _showStatistics) {
+                _suggestedRate = YES;
+                fprintf(stderr, "Sustained network loss. Try --bitrate %d on the next connection.\n", rate / 1000);
+            }
+        }
+    }
     if (bm_refresh_due(now, _lastRefresh)) bm_video_present(0);
     BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     bloodmoon_PlaybackEvent event = bm_tick(&_playback, now, bm_video_frames(), bm_video_decoded(),
@@ -308,8 +338,9 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
         [self updateTitle];
         [self updateStatistics];
-        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %d Mbps. Command-W disconnects.\n",
-                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000);
+        fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %g Mbps. Command-W disconnects.\n",
+                self.videoDescription.UTF8String, _config.width, _config.height, _config.fps, _config.bitrate / 1000.0);
+        if (_bandwidth) fprintf(stderr, "Link budget %d Mbps, %d-byte video packet budget.\n", _bandwidth, _config.packetSize);
         if (_input) fprintf(stderr, "Click the video to take control. Command-I releases input. "
                                     "Command-G toggles relative mouse mode.\n");
     } else if (event == bloodmoon_PlaybackEvent_Rate) {
@@ -327,12 +358,14 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)finish:(int)result {
     if (_stopping) return;
+    if (_connected) [self sampleNetwork:CACurrentMediaTime()];
     _stopping = YES;
     _playedSeconds = _playback.first ? CACurrentMediaTime() - _playback.first : 0;
     [_input releaseControl];
     _result = result;
     [_timer invalidate];
     [_displayLink invalidate];
+    bm_video_cancel_wait();
     _displayLink = nil;
     _window.title = @"Bloodmoon — Disconnecting…";
     if (!_connected) LiInterruptConnection();
@@ -340,22 +373,34 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         // LiStartConnection unwinds its own resources on failure.
         if (self->_didStart) LiStopConnection();
         dispatch_async(dispatch_get_main_queue(), ^{
-            bm_video_attach(nil);
+            bm_video_attach(nil, nil);
             [self.window orderOut:nil];
             currentPlayer = nil;
             [NSEvent removeMonitor:self.monitor];
             self.monitor = nil;
             NSApp.mainMenu = self.libraryMenu;
             bm_host_cleanup();
+            BMNetwork final = bm_network_snapshot();
             fprintf(stderr, "Moonlight delivered %llu frames (%llu skipped sequence numbers). "
                             "Decoded %llu, submitted %llu to the renderer (%.1f fps). "
                             "Skipped %llu after decode. Mean display wait %.2f ms.\n",
-                    delivered, atomic_load(&skipped), bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
+                    final.delivery.frames, final.delivery.gaps, bm_video_decoded(), bm_video_frames(), bm_video_average_fps(),
                     bm_video_decoded() - bm_video_frames(), bm_video_average_wait_ms());
             if (self.showStatistics && bm_video_frames()) {
                 fprintf(stderr, "Mean decode %.2f ms. Renderer drops %llu. ", bm_video_decode_ms(), bm_video_dropped());
                 if (self->_lastRTT) fprintf(stderr, "Last network RTT %u ms.\n", self->_lastRTT);
                 else fprintf(stderr, "Network RTT unavailable.\n");
+                bloodmoon_Traffic t = self->_traffic;
+                double duration = t.last - t.first;
+                if (duration > 0) {
+                    fprintf(stderr, "Received media %.2f Mbps average, %.2f Mbps peak interval. "
+                                    "Incoming %.1f fps. Frame jitter %.2f ms. ",
+                            t.bytes * 0.000008 / duration, t.peak, (t.frames - self->_initialFrames) / duration, final.delivery.jitter_ms);
+                    if (final.delivery.samples) fprintf(stderr, "Host processing %.2f ms average.\n", final.delivery.host_ms);
+                    else fprintf(stderr, "Host processing unavailable.\n");
+                    fprintf(stderr, "Video packet gaps %llu (%llu between blocks). FEC shortfalls %llu.\n",
+                            final.loss.missing, final.loss.unseen, final.loss.short_blocks);
+                }
             }
             fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");
             self.completion(self.result);
@@ -380,6 +425,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
             }
             self.connected = YES;
             double now = CACurrentMediaTime();
+            [self sampleNetwork:now];
+            self->_initialFrames = self->_traffic.frames;
             self.playback = (bloodmoon_PlaybackClock){.progress = now, .report = now};
             self.timer = [NSTimer timerWithTimeInterval:0.1 target:self selector:@selector(tick:)
                                                    userInfo:nil repeats:YES];
@@ -419,8 +466,14 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _config.fps = profile.fps;
     _config.bitrate = profile.kbps;
     _config.clientRefreshRateX100 = (int)screen.maximumFramesPerSecond * 100;
-    _config.packetSize = 1392;
-    _config.streamingRemotely = STREAM_CFG_AUTO;
+    _upscale = profile.upscale != 0;
+    if (_upscale) {
+        _scaler = [[BMUpscaler alloc] initWithWidth:_config.width height:_config.height];
+        if (!_scaler) return @"MetalFX is unavailable on this Mac. Turn off upscaling to play at the stream resolution.";
+    }
+    _bandwidth = profile.bandwidth;
+    _config.packetSize = _bandwidth ? 1024 : 1392;
+    _config.streamingRemotely = _bandwidth ? STREAM_CFG_REMOTE : STREAM_CFG_AUTO;
     _config.supportedVideoFormats = formats;
     _config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
     _config.colorSpace = COLORSPACE_REC_709;

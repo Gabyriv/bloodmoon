@@ -6,17 +6,18 @@
 
 #ifdef __OBJC__
 #import <CoreMedia/CoreMedia.h>
-@class AVSampleBufferDisplayLayer;
+@class AVSampleBufferDisplayLayer, BMUpscaler;
 // Decoder completion borrows this surface and publishes the newest frame.
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 // Main thread only. Attach before starting Moonlight, detach after it stops.
-void bm_video_attach(AVSampleBufferDisplayLayer *layer);
+void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler);
 CMVideoDimensions bm_video_dimensions(void);
 CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;
 #endif
-// Returns a single retry delay in nanoseconds after an empty display tick.
-// Pass zero for the timer fallback and the retry itself.
-uint32_t bm_video_present(double deadline);
+// Present now or arm one decoder wake within this refresh. Passing zero
+// disables the wake for the timer fallback and the retry itself.
+void bm_video_present(double deadline);
+void bm_video_cancel_wait(void);
 uint64_t bm_video_frames(void);
 bool bm_video_hdr(void);
 double bm_video_average_fps(void);

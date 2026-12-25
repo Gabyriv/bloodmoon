@@ -43,7 +43,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
                 xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
                 if self.server.library in ("stale", "wake-idle"):
                     self.server.running = 0
-                if self.server.library == "replaced" and len(self.server.seen) > 2:
+                if self.server.library in ("replaced", "adapt-replaced") and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
         elif url.path == "/serverinfo":
             game = self.server.running
@@ -201,6 +201,8 @@ def run(state, server, plain):
         assert "codec" in result.stderr or "HDR" in result.stderr
         assert not any(path in ("/resume", "/launch") for path, _ in server.seen)
     server.codecs = 0x30101  # AV1 Main8/Main10, HEVC Main and H.264
+    cli("resume", "--resolution", "720p", "--fps", "120", "--bandwidth", "10")
+    assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["1280x720x120"]
     cli("resume", "--resolution", "4k", "--fps", "120", "--bitrate", "89")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["3840x2160x120"]
     server.running = 0
@@ -229,8 +231,15 @@ def run(state, server, plain):
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     assert gui("restored") == library + library
+    assert gui("adapt-cancel", 42) == library
+    assert gui("adapt-close", 42) == library + library
+    assert gui("adapt-sleep-close", 42) == library + library
+    assert gui("adapt-sleep", 42) == validated + ["/resume"]
+    assert gui("adapt-sleep-early-wake", 42) == validated + ["/resume"]
+    assert gui("adapt-replaced", 42) == library + ["/applist"]
+    assert gui("adapt-resume", 42) == validated + ["/resume"]
     saved = plistlib.loads(gui_profile.read_bytes())
-    assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0,
+    assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0, "bandwidth": 10, "adapt": 1, "upscale": 0,
                                  "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
     # Malformed video settings must not disable view-only.
     saved["settings"]["codec"] = ["invalid"]

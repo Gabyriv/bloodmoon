@@ -13,6 +13,8 @@ pub struct VideoProfile {
     fps: i32
     kbps: i32
     formats: i32
+    bandwidth: i32 = 0
+    upscale: i32 = 0
 }
 
 // The library and CLI share presets. Zero Mbps selects the suggested rate,
@@ -26,6 +28,7 @@ fn profile(height: i32, fps: i32, codec: i32, hdr: i32, mbps: i32) -> VideoProfi
     let bad = VideoProfile { height: 0, fps: 0, kbps: 0, formats: 0 }
     if (fps != 60 && fps != 120) || mbps < 0 || mbps > 150 { return bad }
     let rate: i32 = match height {
+        720 => if fps == 60 { 8 } else { 14 },
         1080 => if fps == 60 { 20 } else { 35 },
         1440 => if fps == 60 { 35 } else { 55 },
         2160 => if fps == 60 { 60 } else { 100 },
@@ -40,6 +43,49 @@ fn profile(height: i32, fps: i32, codec: i32, hdr: i32, mbps: i32) -> VideoProfi
     }
     if mbps > 0 { rate = mbps }
     VideoProfile { height: height, fps: fps, kbps: rate * 1000, formats: formats }
+}
+
+// The link budget includes more than video. Leave room for audio, control,
+// parity granularity, headers and short encoder bursts. This is a request
+// made to the host, not a traffic shaper. Preserve explicit lower rates.
+@export("bm_limit_video")
+pub fn limited_profile(video: VideoProfile, bandwidth: i32, upscale: i32) -> VideoProfile {
+    limit_video(video, bandwidth, upscale)
+}
+
+fn limit_video(video: VideoProfile, bandwidth: i32, upscale: i32) -> VideoProfile {
+    let result = video
+    if upscale != 0 {
+        if video.height >= 2160 || (video.formats & (av1_10 | hevc10)) != 0 {
+            result.formats = 0
+            return result
+        }
+        result.upscale = 1
+    }
+    if bandwidth == 0 { return result }
+    if bandwidth < 3 || bandwidth > 200 {
+        result.formats = 0
+        return result
+    }
+    result.bandwidth = bandwidth
+    result.kbps = std.num.min(video.kbps, bandwidth * 700)
+    result
+}
+
+test "link budgets reserve headroom and keep the requested mode" {
+    let uhd = profile(2160, 120, 3, 0, 0)
+    let low = limit_video(uhd, 10, 0)
+    assert low.kbps == 7000 && low.bandwidth == 10 && low.formats == av1_8
+    assert low.height == 2160 && low.fps == 120
+    assert limit_video(uhd, 0, 0).kbps == 100000
+    assert limit_video(uhd, 200, 0).kbps == 100000
+    assert limit_video(uhd, 2, 0).formats == 0 && limit_video(uhd, 201, 0).formats == 0
+    assert limit_video(profile(720, 120, 2, 0, 5), 10, 0).kbps == 5000
+    assert profile(720, 60, 1, 0, 0).kbps == 8000
+    assert limit_video(uhd, 10, 1).formats == 0
+    assert limit_video(profile(1440, 60, 2, 1, 0), 10, 1).formats == 0
+    let scaled = limit_video(profile(1080, 120, 0, 0, 0), 10, 1)
+    assert scaled.upscale == 1 && scaled.height == 1080 && scaled.kbps == 7000
 }
 
 test "stream presets scale bitrate and never silently downgrade HDR" {
@@ -66,15 +112,15 @@ pub fn local_formats(requested: i32, hardware: i32, edr: i32) -> i32 {
 }
 
 // Sunshine's SCM_* bits differ from Moonlight's VIDEO_FORMAT_* bits for AV1.
-// Leave all shared options for RTSP negotiation except our 1080p60 default.
+// Leave all shared options for RTSP negotiation except unrestricted 1080p60.
 @export("bm_host_formats")
-pub fn host_formats(requested: i32, codecs: i32, height: i32, fps: i32) -> i32 {
+pub fn host_formats(requested: i32, codecs: i32, height: i32, fps: i32, limited: i32) -> i32 {
     if codecs < 0 || requested <= 0 { return 0 }
     let supported = codecs & (avc8 | hevc8 | hevc10)
     if (codecs & 0x10000) != 0 { supported |= av1_8 }
     if (codecs & 0x20000) != 0 { supported |= av1_10 }
     let shared = requested & supported
-    if height == 1080 && fps == 60 && (shared & avc8) != 0 { return avc8 }
+    if limited == 0 && height == 1080 && fps == 60 && (shared & avc8) != 0 { return avc8 }
     shared
 }
 
@@ -93,15 +139,16 @@ test "only shared hardware and host codecs are advertised" {
     assert local_formats(hdr, sdr, 1) == 0
     assert local_formats(hdr, hdr, 0) == -1
     assert local_formats(hdr, hevc10 | hevc8, 1) == hevc10
-    assert host_formats(sdr, 0x30101, 1080, 60) == avc8
-    assert host_formats(sdr, 0x30101, 1080, 120) == sdr
-    assert host_formats(sdr, 0x10100, 1080, 60) == (hevc8 | av1_8)
-    assert host_formats(hdr, 0x30101, 2160, 120) == av1_10
-    assert host_formats(hdr, 0x10101, 2160, 120) == 0
-    assert host_formats(hdr, 0x600000, 2160, 120) == 0
-    assert host_formats(av1_8, av1_8, 2160, 120) == 0
-    assert host_formats(hdr, -1, 1080, 60) == 0
-    assert host_formats(hevc8, 0x101, 1080, 60) == hevc8
+    assert host_formats(sdr, 0x30101, 1080, 60, 0) == avc8
+    assert host_formats(sdr, 0x30101, 1080, 60, 1) == sdr
+    assert host_formats(sdr, 0x30101, 1080, 120, 0) == sdr
+    assert host_formats(sdr, 0x10100, 1080, 60, 0) == (hevc8 | av1_8)
+    assert host_formats(hdr, 0x30101, 2160, 120, 0) == av1_10
+    assert host_formats(hdr, 0x10101, 2160, 120, 0) == 0
+    assert host_formats(hdr, 0x600000, 2160, 120, 0) == 0
+    assert host_formats(av1_8, av1_8, 2160, 120, 0) == 0
+    assert host_formats(hdr, -1, 1080, 60, 0) == 0
+    assert host_formats(hevc8, 0x101, 1080, 60, 0) == hevc8
 }
 
 test "reject unoffered codecs, ambiguous formats and a changed stream mode" {

@@ -10,7 +10,8 @@ The pinned Moonlight core owns the wire protocol.
 | Stream setup | Presets, which formats the Mac and Sunshine share, app selection, launch versus resume and validation of the negotiated mode | VideoToolbox capability queries, the display and the Moonlight configuration |
 | Computers | Address validation, saved record names, Bonjour targets and limits, selection and pairing steps | DNS-SD handles, localized sorting, Keychain access, file permissions, key pairs and certificates, HTTP and XML |
 | Recovery | Which attempts qualify for a retry, backoff delays and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
-| Video | H.264, HEVC and AV1 framing, refresh range, frame submission decisions, sequence gaps, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, atomic frame handoff, display link and renderer |
+| Delivery | Link budget, media rate, sender-relative jitter, sequence and repair gaps, congestion backoff | Moonlight queue observations, RTP byte counters, connection state, RTT and the statistics overlay |
+| Video | H.264, HEVC and AV1 framing, refresh range, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, MetalFX, atomic frame handoff, display link and renderer |
 | Audio | Whole-packet admission, ring offsets, startup, recovery, trimming and underrun accounting | Opus, interleaved PCM storage, acquire/release cursor publication, device copies and silence |
 | Controls | Modifier chords, held keys, mouse buttons, motion remainders, gamepad axes and slot selection | AppKit event delivery, cursor capture, controller objects and Moonlight sends |
 
@@ -40,16 +41,37 @@ PCM array across the call would conflict with simultaneous producer writes.
 The decoder publishes one owned frame. The main thread checks readiness
 again after a flush. A busy renderer leaves the pending frame available
 until the next refresh or replacement. An empty refresh during active playback
-can schedule one more attempt up to 3 ms later, before the same display
-deadline. A retry expires when the display link advances or disconnects.
+can arm one wake when a frame arrives, until 1 ms before the display deadline.
+The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.
 
-The statistics overlay reads a snapshot on the main thread. The decoder
-publishes its mean decode time, frame gaps and replaced frames through
-atomics. The device callback publishes only its underrun count. The main
-thread owns submission timing and the last submitted image dimensions. It
-queries the Moonlight RTT estimate only while the connection is active.
+The optional SDR [upscaler](../native/upscale.m) belongs to a single stream.
+The synchronous VideoToolbox callback converts the clean aperture to sRGB
+with Core Image, scales into a private MetalFX texture and blits to a bounded
+pool of six 4K IOSurfaces. It waits for the GPU before publishing. This keeps
+both the decoder input and output alive during GPU use, with one frame in
+flight. On failure, it releases the scaler and publishes the source image.
+Pointer coordinates still use the negotiated stream size.
+
+## Measuring delivery
+
+The CMake [hook](../native/moonlight.cmake) redirects only the call to
+`RtpvAddPacket` in `VideoStream.c`. The [observer](../native/network.c)
+calls the pinned queue exactly once with the original packet and returns
+its result. When the first packet of a new block is accepted, Blood compares
+the previous block's counters and sequence boundary with the new block.
+No packet data is retained. Recheck these queue fields and their reset
+timing before updating moonlight-common-c. Its public video repair counters
+are unused in this revision.
+
+The receive, decoder and status callbacks share a short lock around the
+delivery snapshot. Decode, rendering and transport calls happen outside the
+lock. The main thread reads RTP bytes and the RTT estimate between successful
+start and stop, even with the overlay hidden. Decode time, replaced frames
+and audio underruns are published separately with atomics. The main thread
+owns submission timing and the last submitted image dimensions. See
+[streaming measurements](streaming.md) for definitions and test limits.
 
 ## Saved pairings
 
@@ -76,8 +98,14 @@ Sleep invalidates the timer and cancels outstanding work. Wake can arrive
 before teardown finishes, so both paths check for a pending resume. Closing
 a stream or cancelling a retry clears the session.
 
+The [rate controller](../src/network.blood) needs four consecutive bad
+intervals after settling. The library can opt in to two reductions. Because
+the pinned core negotiates bitrate during setup, each change goes through
+the same guarded resume path. Transport retries and wake keep the reduced
+rate. Ending the session clears it without touching the paired preferences.
+
 At startup Moonlight calls `LiSendMouseMoveEvent` twice to wake the display.
-[The build hook](../native/wake.cmake) redirects those calls in `Connection.c`
+[The build hook](../native/moonlight.cmake) redirects those calls in `Connection.c`
 to a thread-local guard. Only a manual interactive start permits them.
 The normal user input path stays separate. The build checks that the pinned
 core references the guard, and the input test exercises both policies.

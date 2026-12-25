@@ -4,6 +4,7 @@
 #import "state.h"
 #import "statistics.h"
 #import "stream.h"
+#import "upscale.h"
 #include <assert.h>
 
 // Capture AppKit's termination reply and control when player teardown completes.
@@ -22,6 +23,17 @@
 @end
 @implementation TestPlayer
 - (void)disconnect { self.disconnected = YES; }
+@end
+
+@interface ThrottledPlayer : TestPlayer
+@property BOOL simulatedClose;
+@end
+@implementation ThrottledPlayer
+- (BOOL)stopping { return YES; }
+- (BOOL)retryable { return YES; }
+- (double)playedSeconds { return 21; }
+- (int)resumeKbps { return self.reductions ? 3938 : 5250; }
+- (BOOL)closedByUser { return self.simulatedClose; }
 @end
 
 @interface BMLibrary (TestQuit)
@@ -75,8 +87,11 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"cancel"]) {
             BMStatisticsView *overlay = [BMStatisticsView new];
-            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17 }];
+            [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17,
+                .poor = YES, .incoming = 120, .mbps = 6.95, .jitterMs = 1.22, .missing = 37, .hostMs = 4.21 }];
             assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
+            assert(find(overlay, @"Poor connection") && find(overlay, @"6.95 Mbps") && find(overlay, @"120.0 fps"));
+            assert(find(overlay, @"1.22 ms") && find(overlay, @"4.21 ms") && find(overlay, @"37"));
             assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
             [overlay update:(BMStatistics){ .hostAudio = YES }];
             assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
@@ -164,6 +179,55 @@ int main(int argc, const char **argv) {
             assert(play && !play.enabled);
             return 0;
         }
+        if ([mode hasPrefix:@"adapt-"]) {
+            assert([(NSButton *)[library valueForKey:@"adapt"] state]);
+            ThrottledPlayer *player = [ThrottledPlayer new];
+            [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
+            [library setValue:player forKey:@"player"];
+            // A rate change already started teardown. Wake can arrive on either side of its completion.
+            NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+            BOOL sleep = [mode hasPrefix:@"adapt-sleep"];
+            BOOL wokeEarly = [mode isEqual:@"adapt-sleep-early-wake"];
+            if (wokeEarly) {
+                // Interrupt the second and last reduction with an early wake.
+                player.reductions = 1;
+                [library setValue:@1 forKey:@"reductions"];
+                [library setValue:@5250 forKey:@"sessionKbps"];
+            }
+            if (sleep) {
+                [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+                assert(player.disconnected);
+                if (wokeEarly) [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+                assert(![library valueForKey:@"retryTimer"]);
+            }
+            player.simulatedClose = [mode hasSuffix:@"-close"];
+            [library sessionEnded:0];
+            if (sleep && !wokeEarly) {
+                assert(![library valueForKey:@"retryTimer"]);
+                if (!player.simulatedClose) waitFor(@"Waiting for wake…");
+                [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            }
+            if (player.simulatedClose) {
+                waitFor(@"apps");
+                assert(![library valueForKey:@"retryTimer"] && ![library valueForKey:@"sessionApp"]);
+                assert(![[library valueForKey:@"sessionKbps"] intValue] && ![[library valueForKey:@"reductions"] intValue]);
+                return 0;
+            }
+            assert([[library valueForKey:@"sessionKbps"] intValue] == player.resumeKbps);
+            assert([[library valueForKey:@"reductions"] intValue] == player.reductions + 1);
+            waitFor(wokeEarly ? @"Resuming at 3.938 Mbps in 1 s…" : @"Resuming at 5.25 Mbps in 1 s…");
+            if ([mode isEqual:@"adapt-cancel"]) {
+                click(@"Cancel");
+                waitFor(@"address");
+                assert(![library valueForKey:@"retryTimer"] && ![[library valueForKey:@"sessionKbps"] intValue]);
+                return 0;
+            }
+            waitFor(@"Connection failed");
+            waitFor([mode isEqual:@"adapt-replaced"] ? @"No matching Sunshine app. Check the app list." :
+                @"Sunshine request failed (XML status 503).");
+            assert(![[library valueForKey:@"sessionKbps"] intValue] && ![[library valueForKey:@"reductions"] intValue]);
+            return 0;
+        }
         BOOL quality = [mode isEqual:@"quality"];
         BOOL idle = [mode isEqual:@"idle"] || [mode isEqual:@"replaced"] || [mode isEqual:@"restored"] || quality;
         NSButton *start = find(row, idle ? @"Play" : @"Resume");
@@ -174,7 +238,10 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"restored"]) {
             assert(audio.state && input.state && relative.state && !relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
+            assert([[(NSPopUpButton *)[library valueForKey:@"bandwidth"] titleOfSelectedItem] isEqual:@"10 Mbps"]);
+            assert([(NSButton *)[library valueForKey:@"adapt"] state]);
             click(@"Add Computer");
+            assert(![(NSButton *)[library valueForKey:@"adapt"] state]);
             assert(!audio.state && !input.state && !relative.state && relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
             click(address);
@@ -194,6 +261,12 @@ int main(int argc, const char **argv) {
             assert([summary.title isEqual:@"1080p · 60 fps"]);
             NSPopover *popover = [library valueForKey:@"quality"];
             NSView *options = popover.contentViewController.view;
+            NSButton *upscale = find(options, @"MetalFX to 4K");
+            assert(upscale && !upscale.state && upscale.enabled == BMUpscaler.supported);
+            if (upscale.enabled) {
+                [upscale performClick:nil];
+                assert(upscale.state && [summary.title hasSuffix:@"→ 4K"]);
+            }
             for (NSString *name in @[@"quality.Resolution", @"quality.Frame rate"]) {
                 NSPopUpButton *menu = find(options, name);
                 assert(menu);
@@ -201,7 +274,18 @@ int main(int argc, const char **argv) {
                 [menu sendAction:menu.action to:menu.target];
             }
             assert([summary.title isEqual:@"4K · 120 fps"]);
-            assert([[(NSPopUpButton *)find(options, @"quality.Bitrate") titleOfSelectedItem] isEqual:@"Auto · 100 Mbps"]);
+            assert(!upscale.enabled && !upscale.state);
+            NSPopUpButton *bitrate = find(options, @"quality.Bitrate");
+            assert([bitrate.titleOfSelectedItem isEqual:@"Auto · 100 Mbps"]);
+            NSPopUpButton *link = find(options, @"quality.Link speed");
+            NSButton *adapt = find(options, @"Adapt bitrate");
+            assert(!adapt.enabled && !adapt.state);
+            [link selectItemWithTag:10];
+            [link sendAction:link.action to:link.target];
+            assert(adapt.enabled && !adapt.state && [bitrate.titleOfSelectedItem isEqual:@"Auto · 7 Mbps"]);
+            assert(find(options, @"Requesting 7 Mbps on a 10 Mbps link"));
+            [adapt performClick:nil];
+            assert(adapt.state);
         }
         if ([mode hasPrefix:@"wake"]) {
             // Exercise the real session transitions without sleeping the Mac.
