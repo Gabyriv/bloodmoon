@@ -102,10 +102,13 @@ int main(int argc, const char **argv) {
             assert(find(overlay, @"91") && find(overlay, @"31") && find(overlay, @"19 / 5") && find(overlay, @"11.72 ms"));
             // Toggle statistics at the minimum size, then enlarge and shrink with them visible.
             NSView *player = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 480, 270)];
+            NSView *heading = find(overlay, @"Stream statistics");
+            NSRect headingFrame = heading.frame;
             [player addSubview:overlay];
-            for (NSNumber *height in @[@270, @540, @270]) {
+            for (NSNumber *height in @[@270, @305, @540, @270]) {
                 [player setFrameSize:NSMakeSize(480, height.doubleValue)];
                 assert(NSContainsRect(player.bounds, overlay.frame));
+                assert(heading && NSEqualRects(heading.frame, headingFrame));
                 for (NSView *label in overlay.subviews) {
                     assert(NSContainsRect(overlay.bounds, label.frame));
                     for (NSView *other in overlay.subviews)
