@@ -19,13 +19,17 @@ brew install cmake meson ninja openssl@3
 git submodule update --init --recursive
 ./release.sh
 cd .build/distribution
-shasum -a 256 -c Bloodmoon-0.1.0-arm64-local.dmg.sha256
+shasum -a 256 -c Bloodmoon-0.2.0-arm64-local.dmg.sha256
 ```
 
 The `-local.dmg` contains an ad hoc signed app for local testing. Open it,
 drag Bloodmoon into Applications, eject the image and launch the copy.
 The app runs without a compiler, Homebrew or a terminal. This command
 creates no GitHub release and submits nothing to Apple.
+
+When you open an existing pairing with a new local build, macOS may ask
+whether Bloodmoon can read the saved Keychain item. Check that the request
+is from the copy you just launched. The connection waits for your choice.
 
 [The dependency script](../scripts/release-deps.sh) verifies the SHA-256
 of every archive in `.build/downloads` on each run. Remove a failed archive
@@ -65,7 +69,7 @@ command line. **This command uploads the app and disk image to Apple.**
 The script waits for acceptance, staples and validates the app ticket,
 then creates and signs the DMG. It submits the signed DMG, staples its
 ticket and checks Gatekeeper assessments. A successful run writes
-`Bloodmoon-0.1.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
+`Bloodmoon-0.2.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
 Publishing these files is a separate step.
 
 ## Check the installed app
@@ -84,6 +88,10 @@ moving content and a 120 Hz display. This command makes a single attempt.
 /Applications/Bloodmoon.app/Contents/MacOS/Bloodmoon resume studio.local Desktop \
   --resolution 4k --fps 120 --stats --view-only --mute --seconds 60
 ```
+
+Repeat with `--resolution 1080p --fps 120 --bandwidth 10 --upscale` in place of
+`--resolution 4k --fps 120` to test local 4K output from a constrained stream.
+Check both requests against the [measurement guide](streaming.md).
 
 Record the received dimensions, codec, frame gaps, decoded and submitted
 counts, mean decode time and display wait. A hardware replay checks the

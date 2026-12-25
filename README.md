@@ -4,6 +4,8 @@ Bloodmoon is an experimental Apple Silicon client for [Sunshine](https://github.
 Choose a computer, pair with a PIN and start or resume an app in a native macOS window.
 The default is 1080p60 H.264 at 20 Mbps with stereo audio. You can request up
 to 4K at 120 fps with H.264, HEVC or AV1, including HDR on compatible systems.
+On a [10 Mbps connection](#playing-on-a-10-mbps-connection), you can stream
+at a lower resolution and upscale to 4K on the Mac.
 
 ![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
@@ -114,12 +116,45 @@ the four digits printed by the client. Once paired, list apps and start a stream
   sends a quit request for the host app. The window title and terminal summary
   report the rate of frame submissions to the renderer. Physical display timing can differ.
 
+## Playing on a 10 Mbps connection
+
+In **Stream options**, open the video settings. Choose **1080p**, **120 fps**,
+**Link speed → 10 Mbps** and **Auto** bitrate. Turn on **MetalFX to 4K** for
+a 4K output surface on a compatible Mac. This preserves the lower network
+resolution. Fine detail lost in compression cannot be restored. A 120 Hz
+display and a host that can produce 120 frames per second are still needed
+to see 120 distinct frames.
+
+<img src="docs/quality.png" width="324" alt="1080p at 120 fps, 10 Mbps link, 7 Mbps request with adaptation and MetalFX enabled">
+
+To check a paired computer that already has Desktop running, use
+
+```sh
+.build/bloodmoon resume studio.local Desktop --resolution 1080p --fps 120 \
+  --bandwidth 10 --upscale --stats --view-only --mute --seconds 60
+```
+
+- **Link speed** (`--bandwidth 3-200`) is your estimate of available Mbps.
+  Bloodmoon requests at most 70% of that value, reserving space for audio,
+  control traffic, headers and bursts. The host can still exceed the request.
+  Use **Unrestricted** or omit the flag to keep normal packet sizing and presets.
+- **Adapt bitrate** is off by default and available in the Mac app with a
+  link speed selected. After sustained loss it briefly disconnects and tries
+  to resume the same app at a lower rate. It can do this twice per session.
+  Click to take control again. **Cancel** stops the resume. The saved rate
+  stays unchanged. With a budget and `--stats`, the CLI suggests a lower rate
+  once and leaves the next connection to you.
+- **MetalFX to 4K** (`--upscale`) accepts 720p, 1080p and 1440p SDR video.
+  The window title distinguishes the stream size from the local 3840 × 2160
+  output. If processing fails during play, the original stream stays visible.
+- For fast motion, try 720p120 if 1080p120 breaks up. For sharper text, try
+  1080p60. Compare codecs on the same scene with **⌘S**. See the
+  [streaming measurements](docs/streaming.md) for examples and limitations.
+
 ## Video quality
 
 Terminal commands use their own defaults and leave saved library settings
 alone. Add options to `stream` or `resume` after the app name.
-
-<img src="docs/quality.png" width="300" alt="Video quality set to 4K, 120 fps, AV1 and HDR with automatic bitrate">
 
 ```sh
 .build/bloodmoon stream studio.local Desktop --resolution 4k --fps 120 --codec av1 --hdr
@@ -128,16 +163,18 @@ alone. Add options to `stream` or `resume` after the app name.
 
 | `--resolution` | Stream size | Auto bitrate at `--fps 60` | Auto bitrate at `--fps 120` |
 |---|---|---|---|
+| `720p` | 1280 × 720 | 8 Mbps | 14 Mbps |
 | `1080p` | 1920 × 1080 | 20 Mbps | 35 Mbps |
 | `1440p` | 2560 × 1440 | 35 Mbps | 55 Mbps |
 | `4k` or `2160p` | 3840 × 2160 | 60 Mbps | 100 Mbps |
 
 - **Bitrate** sets the stream budget including error correction. Auto selects a
-  preset when connecting. Use `--bitrate N` for a fixed rate from 1 to 150 Mbps.
+  preset when connecting. Use `--bitrate N` to request 1 to 150 Mbps.
+  With a link speed selected, the lower of the two limits applies.
 - **Codec** accepts `--codec auto`, `h264`, `hevc` or `av1`. Automatic keeps H.264
-  for 1080p60 SDR when available. Otherwise it tries AV1, HEVC and H.264 in that
-  order, limited to formats advertised by the host and supported in hardware on
-  the Mac. An explicit codec must be available on both ends. Try H.264 if the
+  for unrestricted 1080p60 SDR when available. Otherwise it tries AV1, HEVC and
+  H.264 in that order, limited to formats advertised by the host and supported
+  in hardware on the Mac. An explicit codec must be available on both ends. Try H.264 if the
   host encodes HEVC or AV1 too slowly.
 - **HDR** (`--hdr`) requires an HDR-capable display and a 10-bit HEVC or AV1
   stream. Enable HDR on the host display too. The window title shows **HDR**
@@ -149,19 +186,29 @@ alone. Add options to `stream` or `resume` after the app name.
 Press **⌘S** while playing to show or hide statistics. Use `--stats` to
 start with them visible. The overlay passes clicks through to the video.
 
-<img src="docs/statistics.png" width="244" alt="Stream statistics overlay with sample values">
+<img src="docs/statistics.png" width="448" alt="Stream and network statistics with sample values">
 
-The window title shows the dimensions of the frames submitted for display.
-The overlay updates about once a second. FPS counts renderer submissions.
-Network RTT estimates the round trip to the host. A dash means no estimate
-is available. Decode time includes the VideoToolbox output callback. Display
-wait measures the time from decoder output to renderer submission. Both are
-averages for this connection and exclude physical display scanout.
+The overlay updates about once a second. Read the two FPS values together.
+**Incoming** counts frames reaching the decoder. The orange number counts
+submissions to the renderer. A quiet desktop can have a low incoming rate.
+**Media rate** counts received audio and video bytes including repair
+traffic. IP, control and VPN overhead are outside this measurement.
 
-Frame gaps count missing sequence numbers and can include loss recovery.
-Renderer drops count decoded frames that were replaced or rejected. A slow
-display can increase this count. Audio underruns count times the Mac needed
-more samples than were buffered. All three counters reset on reconnect.
+**Network RTT** estimates round-trip time. **Frame jitter** tracks variation
+in frame arrival timing relative to the sender. **Packet gaps** estimates
+missing video packets before repair, including gaps between entire blocks.
+**FEC shortfalls** counts observed blocks with insufficient parity for repair.
+A completely missing block has no repair report. **Frame gaps** counts
+missing sequence numbers at the decoder, including frames skipped during
+recovery. See [how the counters work](docs/streaming.md#reading-the-counters).
+
+**Host avg** uses the host processing times reported by Sunshine. A dash
+means no estimate is available. **Decode avg** includes VideoToolbox output
+and optional MetalFX work. **Display wait avg** measures time from decoder
+output to renderer submission. These averages exclude physical scanout.
+**Renderer drops** counts frames replaced or rejected after decoding.
+**Audio underruns** counts times the device needed more audio than was
+available. Statistics reset on reconnect.
 
 To check sustained playback, use moving content and add `--seconds 60`.
 Compare the requested mode with the received video and check the delivery,
