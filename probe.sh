@@ -38,7 +38,7 @@ for library in "$curl/lib/libcurl.dylib" "$openssl/lib/libssl.dylib" "$openssl/l
 done
 "$blood" --version
 "$cmake" -S "$core" -B .build/moonlight-build \
-    -DCMAKE_PROJECT_moonlight-common-c_INCLUDE="$PWD/native/wake.cmake" \
+    -DCMAKE_PROJECT_moonlight-common-c_INCLUDE="$PWD/native/moonlight.cmake" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DOPENSSL_ROOT_DIR="$openssl"
 "$cmake" --build .build/moonlight-build --parallel

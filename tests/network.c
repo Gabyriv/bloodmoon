@@ -2,6 +2,7 @@
 #include <RtpVideoQueue.h>
 #undef NDEBUG // Moonlight's private platform headers disable assertions.
 #include <assert.h>
+#include <stdio.h>
 
 extern int bm_queue_video_packet(PRTP_VIDEO_QUEUE, PRTP_PACKET, int, PRTPV_QUEUE_ENTRY);
 static int calls;
@@ -36,5 +37,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset();
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
+    puts("PASS: video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }

@@ -125,6 +125,18 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata) {
 }
 @end
 
+@interface FailingScaler : BMUpscaler
+@property int attempts;
+@end
+
+@implementation FailingScaler
+- (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source {
+    assert(source);
+    _attempts++;
+    return NULL;
+}
+@end
+
 static void checkPacing(void) {
     TestRenderer *sink = [TestRenderer new];
     bm_video_attach((id)sink, nil);
@@ -177,6 +189,17 @@ static void checkPacing(void) {
     assert(!bm_video_dimensions().width && !bm_video_dimensions().height);
     bm_video_attach(nil, nil);
     bm_video_present(CACurrentMediaTime() + 0.01);
+    // A scaler failure keeps the session and the original source alive.
+    FailingScaler *failed = [FailingScaler new];
+    bm_video_attach((id)sink, failed);
+    assert(!bm_video_queue_image(first, false));
+    bm_video_present(0);
+    assert(sink.received == first);
+    assert(!bm_video_queue_image(second, false));
+    bm_video_present(0);
+    assert(sink.received == second && failed.attempts == 1);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
     CFRelease(first);
     CFRelease(second);
 }
