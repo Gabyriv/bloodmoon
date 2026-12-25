@@ -14,7 +14,7 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 }
 
 - (instancetype)init {
-    self = [super initWithFrame:NSMakeRect(0, 0, 448, 190)];
+    self = [super initWithFrame:NSMakeRect(0, 0, 448, 236)];
     if (!self) return nil;
     self.identifier = @"stream.statistics";
     self.wantsLayer = YES;
@@ -38,11 +38,12 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
     _warning.alignment = NSTextAlignmentCenter;
     [self addSubview:_warning];
     NSArray *names = @[@"Incoming", @"Media rate", @"Network RTT", @"Frame jitter", @"Packet gaps", @"FEC shortfalls",
-                       @"Host avg", @"Decode avg", @"Display wait avg", @"Frame gaps", @"Renderer drops", @"Audio underruns"];
+                       @"Frame gaps", @"Audio underruns", @"Host avg", @"Decode avg", @"Display wait avg",
+                       @"Display wait max", @"Burst frames", @"Renderer busy", @"Renderer drops", @"Rejected / pool"];
     NSMutableArray *fields = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
-        CGFloat x = i < 6 ? 14 : 236;
-        CGFloat y = 42 + (i % 6) * 23;
+        CGFloat x = i < 8 ? 14 : 236;
+        CGFloat y = 42 + (i % 8) * 23;
         [self addSubview:field(names[i], [NSFont systemFontOfSize:12], secondary, NSMakeRect(x, y, 104, 18))];
         NSTextField *value = field(@"—", [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],
                                    NSColor.whiteColor, NSMakeRect(x + 104, y, 94, 18));
@@ -67,12 +68,16 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
     _values[3].stringValue = [NSString stringWithFormat:@"%.2f ms", s.jitterMs];
     _values[4].stringValue = [NSString stringWithFormat:@"%llu", s.missing];
     _values[5].stringValue = [NSString stringWithFormat:@"%llu", s.shortBlocks];
-    _values[6].stringValue = s.hostMs ? [NSString stringWithFormat:@"%.2f ms", s.hostMs] : @"—";
-    _values[7].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
-    _values[8].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
-    _values[9].stringValue = [NSString stringWithFormat:@"%llu", s.gaps];
-    _values[10].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
-    _values[11].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
+    _values[6].stringValue = [NSString stringWithFormat:@"%llu", s.gaps];
+    _values[7].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
         [NSString stringWithFormat:@"%lld", s.underruns];
+    _values[8].stringValue = s.hostMs ? [NSString stringWithFormat:@"%.2f ms", s.hostMs] : @"—";
+    _values[9].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
+    _values[10].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
+    _values[11].stringValue = [NSString stringWithFormat:@"%.2f ms", s.maxWaitMs];
+    _values[12].stringValue = [NSString stringWithFormat:@"%llu", s.paired];
+    _values[13].stringValue = [NSString stringWithFormat:@"%llu", s.busy];
+    _values[14].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
+    _values[15].stringValue = [NSString stringWithFormat:@"%llu / %llu", s.rejected, s.surfaceDrops];
 }
 @end

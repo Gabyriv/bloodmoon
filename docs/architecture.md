@@ -11,7 +11,7 @@ The pinned Moonlight core owns the wire protocol.
 | Computers | Address validation, saved record names, Bonjour targets and limits, selection and pairing steps | DNS-SD handles, localized sorting, Keychain access, file permissions, key pairs and certificates, HTTP and XML |
 | Recovery | Which attempts qualify for a retry, backoff delays and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
 | Delivery | Link budget, media rate, sender-relative jitter, sequence and repair gaps, congestion backoff | Moonlight queue observations, RTP byte counters, connection state, RTT and the statistics overlay |
-| Video | H.264, HEVC and AV1 framing, refresh range, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, MetalFX, atomic frame handoff, display link and renderer |
+| Video | H.264, HEVC and AV1 framing, refresh range, burst timing, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, Metal, MetalFX, frame handoff, display link and renderer |
 | Audio | Whole-packet admission, ring offsets, startup, recovery, trimming and underrun accounting | Opus, interleaved PCM storage, acquire/release cursor publication, device copies and silence |
 | Controls | Modifier chords, held keys, mouse buttons, motion remainders, gamepad axes and slot selection | AppKit event delivery, cursor capture, controller objects and Moonlight sends |
 
@@ -38,20 +38,43 @@ The callback must stay bounded and allocation-free. A trap in a
 consumer's own state and snapshots of both cursors. Borrowing the entire
 PCM array across the call would conflict with simultaneous producer writes.
 
-The decoder publishes one owned frame. The main thread checks readiness
-again after a flush. A busy renderer leaves the pending frame available
-until the next refresh or replacement. An empty refresh during active playback
-can arm one wake when a frame arrives, until 1 ms before the display deadline.
+The [audio callback](../src/audio.blood) initially waits for a device pull
+plus 10 ms of stereo audio. It keeps 20 ms in reserve after one underrun
+and 30 ms after a second, until reconnect. If the backlog after a pull
+would exceed twice the recovery reserve (40 or 60 ms), the consumer trims
+to the reserve. This leaves room for repaired packets to arrive together
+without dropping audio the next pull will need.
+
+The decoder publishes up to two owned samples. A short lock protects the
+handoff and one wake request. The renderer, GPU and surface releases stay
+outside the lock. A new frame displaces the oldest if both slots are full.
+The main thread checks readiness again after a flush. A busy renderer keeps
+only the newest frame until the next refresh or replacement.
+
+[Blood's pacing policy](../src/pacing.blood) uses the negotiated frame period.
+Two compatible samples can share successive refreshes if they arrived less than
+three quarters of a period apart. When choosing, the first must be less than
+one period old and the second at most half a period old. The display targets
+must keep up with the source within 5%. A solo sample never waits for a pair.
+After a missed refresh, renderer stall or format change, the newest wins.
+An empty refresh during active playback can arm one wake when a frame
+arrives, until 1 ms before the display deadline.
 The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.
 
-The optional SDR [upscaler](../native/upscale.m) belongs to a single stream.
-The synchronous VideoToolbox callback converts the clean aperture to sRGB
-with Core Image, scales into a private MetalFX texture and blits to a bounded
-pool of six 4K IOSurfaces. It waits for the GPU before publishing. This keeps
-both the decoder input and output alive during GPU use, with one frame in
-flight. On failure, it releases the scaler and publishes the source image.
+The optional SDR [processor](../native/upscale.m) belongs to a single stream.
+Core Image converts the clean aperture to sRGB. Sharpening uses a Metal pass
+on the source and its four nearest neighbors. It limits the luma adjustment
+to the local range and eight code values per channel, suppressing the effect
+in low-contrast areas. MetalFX, when selected, scales into a private texture
+and blits to the output. Otherwise sharpening writes directly to that surface.
+The synchronous VideoToolbox callback waits for the GPU before publishing.
+
+At most six BGRA output surfaces are allocated. If they are all in use, the
+decoder can release the older pending sample and retry once. It skips up to
+three consecutive frames under pressure. A fourth miss or a processing error
+disables the effect for this stream and publishes the source image.
 Pointer coordinates still use the negotiated stream size.
 
 ## Measuring delivery
@@ -72,6 +95,13 @@ start and stop, even with the overlay hidden. Decode time, replaced frames
 and audio underruns are published separately with atomics. The main thread
 owns submission timing and the last submitted image dimensions. See
 [streaming measurements](streaming.md) for definitions and test limits.
+
+For per-frame timing, add the **os_signpost** instrument and enable dynamic
+tracing for the `io.github.gabyriv.Bloodmoon` subsystem. Match frame
+numbers across input, decode completion, queuing, replacement and submission
+or rejection. Input includes the first packet and complete frame timestamps
+in Moonlight microseconds. Display refresh events give the remaining time
+to the target. These markers contain no pixels, audio or host addresses.
 
 ## Saved pairings
 

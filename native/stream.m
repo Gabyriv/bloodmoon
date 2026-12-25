@@ -94,6 +94,7 @@ static void stage_failed(int stage, int error) {
 
 static int receive_frame(PDECODE_UNIT unit) {
     bm_network_frame(unit);
+    bm_video_input((uint32_t)unit->frameNumber, unit->receiveTimeUs, unit->enqueueTimeUs);
     return bm_submit_decode_unit(unit);
 }
 
@@ -124,7 +125,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     bloodmoon_Congestion _congestion;
     int _bandwidth;
     BOOL _suggestedRate;
-    BOOL _upscale;
+    BOOL _upscale, _sharpen;
     BMUpscaler *_scaler;
     BMNetwork _network;
     uint64_t _initialFrames;
@@ -198,11 +199,12 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
     CMVideoDimensions size = bm_video_dimensions();
+    NSString *detail = !_sharpen ? @"" : bm_video_processed() ? @" · Sharpened" : @" · Sharpening off";
     if (_upscale && size.width == 3840 && size.height == 2160) {
-        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX", _config.width, _config.height, codec];
+        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX%@", _config.width, _config.height, codec, detail];
     }
-    return [NSString stringWithFormat:@"%dx%d %@%@%@", size.width, size.height, codec, range,
-            _upscale ? @" · MetalFX off" : @""];
+    return [NSString stringWithFormat:@"%dx%d %@%@%@%@", size.width, size.height, codec, range,
+            _upscale ? @" · MetalFX off" : @"", detail];
 }
 
 - (void)updateTitle {
@@ -236,12 +238,15 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [view addSubview:_statistics];
     }
     bloodmoon_Delivery d = _network.delivery;
+    BMPacingStats timing = bm_video_pacing();
     [_statistics update:(BMStatistics){
         .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
         .decodeMs = bm_video_decode_ms(),
         .incoming = _traffic.fps, .mbps = _traffic.mbps, .jitterMs = d.jitter_ms, .hostMs = d.host_ms,
         .missing = _network.loss.missing, .shortBlocks = _network.loss.short_blocks, .poor = _network.poor,
         .waitMs = bm_video_average_wait_ms(), .rttMs = _lastRTT, .gaps = d.gaps,
+        .paired = timing.paired, .busy = timing.busy, .maxWaitMs = timing.maxWaitMs,
+        .rejected = timing.rejected, .surfaceDrops = timing.surfaceDrops,
         .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns()
     }];
 }
@@ -390,6 +395,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                 fprintf(stderr, "Mean decode %.2f ms. Renderer drops %llu. ", bm_video_decode_ms(), bm_video_dropped());
                 if (self->_lastRTT) fprintf(stderr, "Last network RTT %u ms.\n", self->_lastRTT);
                 else fprintf(stderr, "Network RTT unavailable.\n");
+                BMPacingStats timing = bm_video_pacing();
+                fprintf(stderr, "Burst frames %llu. Replaced %llu, rejected %llu, no surface %llu. "
+                                "Renderer busy %llu times. Max display wait %.2f ms.\n",
+                        timing.paired, bm_video_dropped() - timing.rejected - timing.surfaceDrops,
+                        timing.rejected, timing.surfaceDrops, timing.busy, timing.maxWaitMs);
                 bloodmoon_Traffic t = self->_traffic;
                 double duration = t.last - t.first;
                 if (duration > 0) {
@@ -467,9 +477,11 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _config.bitrate = profile.kbps;
     _config.clientRefreshRateX100 = (int)screen.maximumFramesPerSecond * 100;
     _upscale = profile.upscale != 0;
-    if (_upscale) {
-        _scaler = [[BMUpscaler alloc] initWithWidth:_config.width height:_config.height];
-        if (!_scaler) return @"MetalFX is unavailable on this Mac. Turn off upscaling to play at the stream resolution.";
+    _sharpen = profile.sharpen != 0;
+    if (_upscale || _sharpen) {
+        _scaler = [[BMUpscaler alloc] initWithWidth:_config.width height:_config.height
+                                           upscale:_upscale sharpen:_sharpen];
+        if (!_scaler) return @"Video processing is unavailable on this Mac. Turn off MetalFX and sharpening to play.";
     }
     _bandwidth = profile.bandwidth;
     _config.packetSize = _bandwidth ? 1024 : 1392;

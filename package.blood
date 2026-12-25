@@ -13,7 +13,7 @@ Package {
             "bm_valid_identity", "bm_pair_step",
             "bm_host_task",
             "bm_audio_write", "bm_audio_pull", "bm_audio_callback",
-            "bm_refresh_range", "bm_refresh_due", "bm_frame_action", "bm_sequence_gap", "bm_tick",
+            "bm_refresh_range", "bm_refresh_due", "bm_frame_action", "bm_keep_burst", "bm_sequence_gap", "bm_tick",
             "bm_key_event", "bm_sync_modifiers",
             "bm_motion", "bm_button", "bm_join_gamepad",
             "bm_late_deadline", "bm_reconnect", "bm_arrival", "bm_traffic", "bm_packet_loss",

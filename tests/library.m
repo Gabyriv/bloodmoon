@@ -88,11 +88,13 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"cancel"]) {
             BMStatisticsView *overlay = [BMStatisticsView new];
             [overlay update:(BMStatistics){ .fps = 119.9, .decodeMs = 3.21, .rttMs = 24, .underruns = 17,
-                .poor = YES, .incoming = 120, .mbps = 6.95, .jitterMs = 1.22, .missing = 37, .hostMs = 4.21 }];
+                .poor = YES, .incoming = 120, .mbps = 6.95, .jitterMs = 1.22, .missing = 37, .hostMs = 4.21,
+                .paired = 91, .busy = 31, .rejected = 19, .surfaceDrops = 5, .maxWaitMs = 11.72 }];
             assert(find(overlay, @"119.9 fps") && find(overlay, @"3.21 ms") && find(overlay, @"24 ms"));
             assert(find(overlay, @"Poor connection") && find(overlay, @"6.95 Mbps") && find(overlay, @"120.0 fps"));
             assert(find(overlay, @"1.22 ms") && find(overlay, @"4.21 ms") && find(overlay, @"37"));
             assert(find(overlay, @"17") && ![overlay hitTest:NSMakePoint(10, 20)]);
+            assert(find(overlay, @"91") && find(overlay, @"31") && find(overlay, @"19 / 5") && find(overlay, @"11.72 ms"));
             [overlay update:(BMStatistics){ .hostAudio = YES }];
             assert(find(overlay, @"On host") && find(overlay, @"—") && !find(overlay, @"17"));
             assert(!BMEndpoint.saved.count);
@@ -236,11 +238,13 @@ int main(int argc, const char **argv) {
         NSButton *input = waitFor(@"View only");
         NSButton *relative = waitFor(@"Relative mouse");
         if ([mode isEqual:@"restored"]) {
+            assert([(NSButton *)[library valueForKey:@"sharpen"] state]);
             assert(audio.state && input.state && relative.state && !relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
             assert([[(NSPopUpButton *)[library valueForKey:@"bandwidth"] titleOfSelectedItem] isEqual:@"10 Mbps"]);
             assert([(NSButton *)[library valueForKey:@"adapt"] state]);
             click(@"Add Computer");
+            assert(![(NSButton *)[library valueForKey:@"sharpen"] state]);
             assert(![(NSButton *)[library valueForKey:@"adapt"] state]);
             assert(!audio.state && !input.state && !relative.state && relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
@@ -261,6 +265,17 @@ int main(int argc, const char **argv) {
             assert([summary.title isEqual:@"1080p · 60 fps"]);
             NSPopover *popover = [library valueForKey:@"quality"];
             NSView *options = popover.contentViewController.view;
+            NSButton *sharpen = find(options, @"Sharpen details");
+            assert(sharpen && !sharpen.state && sharpen.enabled);
+            [sharpen performClick:nil];
+            assert(sharpen.state);
+            NSButton *hdr = find(options, @"Enable HDR");
+            if (hdr.enabled) {
+                [hdr performClick:nil];
+                assert(!sharpen.enabled && !sharpen.state);
+                [hdr performClick:nil];
+                [sharpen performClick:nil];
+            }
             NSButton *upscale = find(options, @"MetalFX to 4K");
             assert(upscale && !upscale.state && upscale.enabled == BMUpscaler.supported);
             if (upscale.enabled) {
@@ -274,7 +289,7 @@ int main(int argc, const char **argv) {
                 [menu sendAction:menu.action to:menu.target];
             }
             assert([summary.title isEqual:@"4K · 120 fps"]);
-            assert(!upscale.enabled && !upscale.state);
+            assert(!upscale.enabled && !upscale.state && sharpen.enabled && sharpen.state);
             NSPopUpButton *bitrate = find(options, @"quality.Bitrate");
             assert([bitrate.titleOfSelectedItem isEqual:@"Auto · 100 Mbps"]);
             NSPopUpButton *link = find(options, @"quality.Link speed");

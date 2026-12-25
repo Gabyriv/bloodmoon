@@ -125,7 +125,7 @@ resolution. Fine detail lost in compression cannot be restored. A 120 Hz
 display and a host that can produce 120 frames per second are still needed
 to see 120 distinct frames.
 
-<img src="docs/quality.png" width="324" alt="1080p at 120 fps, 10 Mbps link, 7 Mbps request with adaptation and MetalFX enabled">
+<img src="docs/quality.png" width="324" alt="1080p at 120 fps, 10 Mbps link, 7 Mbps request with adaptation, MetalFX and sharpening enabled">
 
 To check a paired computer that already has Desktop running, use
 
@@ -147,6 +147,10 @@ To check a paired computer that already has Desktop running, use
 - **MetalFX to 4K** (`--upscale`) accepts 720p, 1080p and 1440p SDR video.
   The window title distinguishes the stream size from the local 3840 × 2160
   output. If processing fails during play, the original stream stays visible.
+- **Sharpen details** (`--sharpen`) adds contrast to soft edges on the Mac.
+  Try it on small text or road markings. Turn it off if blocks or noise
+  stand out more. It works on SDR at the stream resolution or before
+  MetalFX. It starts off and leaves the network bitrate unchanged.
 - For fast motion, try 720p120 if 1080p120 breaks up. For sharper text, try
   1080p60. Compare codecs on the same scene with **⌘S**. See the
   [streaming measurements](docs/streaming.md) for examples and limitations.
@@ -203,10 +207,16 @@ missing sequence numbers at the decoder, including frames skipped during
 recovery. See [how the counters work](docs/streaming.md#reading-the-counters).
 
 **Host avg** uses the host processing times reported by Sunshine. A dash
-means no estimate is available. **Decode avg** includes VideoToolbox output
-and optional MetalFX work. **Display wait avg** measures time from decoder
-output to renderer submission. These averages exclude physical scanout.
-**Renderer drops** counts frames replaced or rejected after decoding.
+means no estimate is available. **Decode avg** includes VideoToolbox output,
+sharpening and upscaling. **Display wait avg** and **Display wait max** measure
+time from a prepared frame to renderer submission, excluding physical scanout.
+
+**Burst frames** counts times Bloodmoon submitted the earlier of two fresh
+frames to smooth a burst. **Renderer busy** counts attempts that had to wait.
+**Renderer drops** includes frames replaced after decoding, rejected by the
+renderer or skipped when all output surfaces were in use. **Rejected / pool**
+shows the last two counts. When busy, Bloodmoon keeps the newest frame
+available for the next refresh.
 **Audio underruns** counts times the device needed more audio than was
 available. Statistics reset on reconnect.
 
@@ -291,9 +301,9 @@ slices to length-prefixed samples and locates AV1 sequence headers. The pinned
 pairing and the streaming protocol with its matching ENet and nanors revisions.
 The native bridge uses libcurl for the host API and dav1d only to parse AV1
 sequence metadata. VideoToolbox decodes to 8-bit or 10-bit surfaces. An AppKit
-display link hands the newest frame to AVFoundation once per refresh, keeping
-at most one frame pending. Blood sets the refresh range and monitors
-playback for stalls. Live playback avoids the probe's synchronous GPU
+display link hands at most one frame per refresh to AVFoundation. Blood
+chooses when to retain an extra frame from a burst, sets the refresh range
+and monitors playback for stalls. Live playback avoids the probe's synchronous GPU
 readback. A dedicated audio thread decodes Opus into a bounded stereo
 buffer. Blood plans writes, trimming and underrun recovery while Core Audio
 pulls samples at 48 kHz.

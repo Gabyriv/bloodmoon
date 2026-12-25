@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <assert.h>
 
@@ -107,19 +108,27 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata) {
 }
 
 @interface TestRenderer : NSObject
-@property BOOL ready, needsFlush;
+@property BOOL ready, needsFlush, rejectNext, failed;
 @property int count, flushes;
 @property CVPixelBufferRef received;
 @end
 
 @implementation TestRenderer
 - (id)sampleBufferRenderer { return self; }
-- (AVQueuedSampleBufferRenderingStatus)status { return AVQueuedSampleBufferRenderingStatusRendering; }
+- (AVQueuedSampleBufferRenderingStatus)status {
+    return _failed ? AVQueuedSampleBufferRenderingStatusFailed : AVQueuedSampleBufferRenderingStatusRendering;
+}
+- (NSError *)error { return nil; }
 - (BOOL)requiresFlushToResumeDecoding { return _needsFlush; }
-- (void)flush { _needsFlush = NO; _flushes++; }
+- (void)flush { _needsFlush = NO; _failed = NO; _flushes++; }
 - (BOOL)isReadyForMoreMediaData { return _ready; }
 - (void)enqueueSampleBuffer:(CMSampleBufferRef)frame {
     assert(_ready);
+    if (_rejectNext) {
+        _rejectNext = NO;
+        _failed = YES;
+        return;
+    }
     _count++;
     _received = CMSampleBufferGetImageBuffer(frame);
 }
@@ -130,8 +139,9 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata) {
 @end
 
 @implementation FailingScaler
-- (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source {
+- (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source busy:(BOOL *)busy {
     assert(source);
+    *busy = NO;
     _attempts++;
     return NULL;
 }
@@ -148,6 +158,7 @@ static void checkPacing(void) {
     sink.needsFlush = YES;
     for (int i = 0; i < 12; i++) bm_video_present(0);
     assert(!sink.count && !bm_video_frames() && sink.flushes == 1 && bm_video_dropped() == 0);
+    assert(bm_video_pacing().busy == 12 && !bm_video_pacing().rejected);
     sink.ready = YES;
     bm_video_present(CACurrentMediaTime() + 0.01);
     bm_video_present(CACurrentMediaTime() - 0.01);
@@ -198,10 +209,158 @@ static void checkPacing(void) {
     assert(!bm_video_queue_image(second, false));
     bm_video_present(0);
     assert(sink.received == second && failed.attempts == 1);
+    assert(!bm_video_processed());
     bm_video_reset();
     bm_video_attach(nil, nil);
     CFRelease(first);
     CFRelease(second);
+}
+
+static void checkBursts(void) {
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+    STREAM_CONFIGURATION cfg = {.fps = 60, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    CVPixelBufferRef a = NULL, b = NULL;
+    OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &a));
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &b));
+    // Refresh targets are synthetic. Retry if the test process was
+    // descheduled long enough to age out this deliberately fresh burst.
+    for (int i = 0; i < 5; i++) {
+        bm_video_attach((id)sink, nil);
+        assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
+        double target = CACurrentMediaTime() + 1;
+        bm_video_present(target);
+        bm_video_input(1, 1000, 2000);
+        assert(!bm_video_queue_image(b, false));
+        assert(!bm_video_queue_image(a, false));
+        assert(!bm_video_queue_image(b, false));
+        assert(bm_video_dropped() == 1);
+        bm_video_present(target + 1.0 / 60);
+        if (!bm_video_pacing().paired) continue;
+        assert(sink.received == a && bm_video_frames() == 1);
+        bm_video_present(target + 2.0 / 60);
+        assert(sink.received == b && bm_video_frames() == 2);
+        break;
+    }
+    assert(bm_video_pacing().paired == 1 && bm_video_dropped() == 1);
+    assert(bm_video_pacing().maxWaitMs >= bm_video_average_wait_ms());
+    // A busy renderer, a timer fallback and a failed enqueue are three
+    // distinct outcomes. None may replay a stale frame on recovery.
+    sink.ready = NO;
+    assert(!bm_video_queue_image(a, false));
+    bm_video_present(0);
+    assert(!bm_video_queue_image(b, false));
+    sink.ready = YES;
+    bm_video_present(0);
+    assert(sink.received == b && bm_video_pacing().busy == 1 && bm_video_dropped() == 2);
+    assert(!bm_video_queue_image(b, false));
+    assert(!bm_video_queue_image(a, false));
+    bm_video_present(0);
+    assert(sink.received == a && bm_video_dropped() == 3 && !bm_video_take());
+    sink.rejectNext = YES;
+    assert(!bm_video_queue_image(b, false));
+    bm_video_present(0);
+    assert(bm_video_pacing().rejected == 1 && bm_video_dropped() == 4 && sink.flushes == 1);
+    assert(!bm_video_queue_image(a, false));
+    bm_video_present(0);
+    assert(bm_video_frames() == 5 && bm_video_decoded() == 9);
+    assert(!bm_video_queue_image(a, false));
+    assert(!bm_video_queue_image(b, false));
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    assert(!bm_video_take() && bm_video_pacing().paired == 1);
+    bm_video_attach((id)sink, nil);
+    assert(!bm_video_pacing().paired && !bm_video_pacing().busy && !bm_video_pacing().maxWaitMs);
+    bm_video_attach(nil, nil);
+    CFRelease(a);
+    CFRelease(b);
+}
+
+static void checkDetail(void) {
+    if (!MTLCreateSystemDefaultDevice()) return;
+    BMUpscaler *processor = [[BMUpscaler alloc] initWithWidth:128 height:128 upscale:NO sharpen:YES];
+    assert(processor);
+    CVPixelBufferRef image = NULL;
+    NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    assert(!CVPixelBufferCreate(NULL, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                (__bridge CFDictionaryRef)attrs, &image));
+    // A blurred rising edge and a hard falling edge, with flat gray below.
+    const uint8_t ramp[] = {48,48,48,48,58,88,136,166,176,176,176,176,176,48,48,48};
+    assert(!CVPixelBufferLockBaseAddress(image, 0));
+    for (int p = 0; p < 2; p++) {
+        uint8_t *base = CVPixelBufferGetBaseAddressOfPlane(image, p);
+        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, p);
+        for (int y = 0; y < 128 / (p + 1); y++) {
+            for (int x = 0; x < 128; x++) base[y * stride + x] = p ? 128 : y < 64 ? ramp[x % 16] : 160;
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(image, 0);
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+    bm_video_attach((id)sink, processor);
+    assert(!bm_video_queue_image(image, false));
+    bm_video_present(0);
+    assert(bm_video_processed() && bm_video_dimensions().width == 128 && bm_video_dimensions().height == 128);
+    // Hold a second sample while reading its pixels. The mock renderer
+    // borrows its buffer only during enqueue.
+    assert(!bm_video_queue_image(image, false));
+    CMSampleBufferRef frame = bm_video_take();
+    assert(frame);
+    CVPixelBufferRef out = CMSampleBufferGetImageBuffer(frame);
+    assert(CVPixelBufferGetPixelFormatType(out) == kCVPixelFormatType_32BGRA);
+    assert(!CVPixelBufferLockBaseAddress(out, kCVPixelBufferLock_ReadOnly));
+    size_t stride = CVPixelBufferGetBytesPerRow(out);
+    uint8_t *row = (uint8_t *)CVPixelBufferGetBaseAddress(out) + 32 * stride;
+    int low = row[4], high = row[40];
+    assert(low < 45 && high > 160 && row[64 * stride] > 140);
+    assert(row[6 * 4] - row[5 * 4] > 0.41 * (high - low));
+    assert(abs(row[12 * 4] - high) <= 1 && abs(row[13 * 4] - low) <= 1);
+    for (int i = 0; i < 16; i++) assert(row[i * 4] >= low - 1 && row[i * 4] <= high + 1);
+    CVPixelBufferUnlockBaseAddress(out, kCVPixelBufferLock_ReadOnly);
+    CFRelease(frame);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    // Hold real pool surfaces to exercise both retry and fallback, without
+    // relying on how long this machine's renderer holds an IOSurface.
+    processor = [[BMUpscaler alloc] initWithWidth:128 height:128 upscale:NO sharpen:YES];
+    bm_video_attach((id)sink, processor);
+    STREAM_CONFIGURATION cfg = {.fps = 60, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
+    CVPixelBufferRef held[6];
+    BOOL busy;
+    for (int i = 0; i < 4; i++) @autoreleasepool {
+        held[i] = [processor copyOutput:image busy:&busy];
+        assert(held[i] && !busy);
+    }
+    for (int i = 0; i < 3; i++) @autoreleasepool {
+        assert(!bm_video_queue_image(image, false));
+    }
+    assert(bm_video_dropped() == 1 && !bm_video_pacing().surfaceDrops);
+    bm_video_present(0);
+    assert(bm_video_processed());
+    for (int i = 4; i < 6; i++) @autoreleasepool {
+        held[i] = [processor copyOutput:image busy:&busy];
+        assert(held[i] && !busy);
+    }
+    assert(!bm_video_queue_image(image, false));
+    assert(!bm_video_take() && bm_video_pacing().surfaceDrops == 1);
+    CFRelease(held[5]);
+    @autoreleasepool {
+        assert(!bm_video_queue_image(image, false));
+        bm_video_present(0);
+        assert(bm_video_processed());
+    }
+    held[5] = [processor copyOutput:image busy:&busy];
+    assert(held[5] && !busy);
+    for (int i = 0; i < 4; i++) assert(!bm_video_queue_image(image, false));
+    bm_video_present(0);
+    assert(!bm_video_processed() && sink.received == image && bm_video_pacing().surfaceDrops == 4);
+    for (int i = 0; i < 6; i++) CFRelease(held[i]);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    CFRelease(image);
+    puts("PASS: native SDR sharpening, soft edge contrast, flat fields and hard edge bounds");
 }
 
 // A vertically asymmetric NV12 chart catches a flipped Metal texture and
@@ -211,10 +370,10 @@ static void checkUpscale(void) {
         puts("SKIP: MetalFX spatial scaling unavailable on this device");
         return;
     }
-    assert(![[BMUpscaler alloc] initWithWidth:3840 height:2160]);
+    assert(![[BMUpscaler alloc] initWithWidth:3840 height:2160 upscale:YES sharpen:NO]);
     for (int h = 720; h <= 1440; h += 360) @autoreleasepool {
         int w = h * 16 / 9;
-        BMUpscaler *scaler = [[BMUpscaler alloc] initWithWidth:w height:h];
+        BMUpscaler *scaler = [[BMUpscaler alloc] initWithWidth:w height:h upscale:YES sharpen:h == 1080];
         assert(scaler);
         CVPixelBufferRef image = NULL;
         NSDictionary *attrs = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
@@ -263,6 +422,8 @@ int main(void) {
         checkAV1();
         checkHDR();
         checkPacing();
+        checkBursts();
+        checkDetail();
         checkUpscale();
         puts("PASS: AV1 configuration, HDR10 metadata, SDR transitions and busy renderer recovery");
     }

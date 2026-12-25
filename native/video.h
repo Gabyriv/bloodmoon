@@ -7,7 +7,7 @@
 #ifdef __OBJC__
 #import <CoreMedia/CoreMedia.h>
 @class AVSampleBufferDisplayLayer, BMUpscaler;
-// Decoder completion borrows this surface and publishes the newest frame.
+// Decoder completion borrows this surface and publishes a display sample.
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 // Main thread only. Attach before starting Moonlight, detach after it stops.
 void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler);
@@ -20,8 +20,16 @@ void bm_video_present(double deadline);
 void bm_video_cancel_wait(void);
 uint64_t bm_video_frames(void);
 bool bm_video_hdr(void);
+bool bm_video_processed(void);
 double bm_video_average_fps(void);
 double bm_video_average_wait_ms(void);
+
+// Main-thread counters. A busy refresh can leave a frame pending.
+typedef struct {
+    uint64_t paired, rejected, busy, surfaceDrops;
+    double maxWaitMs;
+} BMPacingStats;
+BMPacingStats bm_video_pacing(void);
 
 // The negotiated format and decoded count are readable on either thread.
 int bm_video_format(void);
@@ -30,6 +38,7 @@ uint64_t bm_video_dropped(void);
 double bm_video_decode_ms(void);
 
 // Moonlight's serial worker owns decoder configuration, decode and reset.
+void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs);
 // config is a VPS for HEVC or a sequence OBU for AV1. All slices are borrowed.
 int bm_video_setup(int format, int width, int height, int fps, void *context, int flags);
 int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *sps, size_t spsLength,

@@ -19,7 +19,7 @@ brew install cmake meson ninja openssl@3
 git submodule update --init --recursive
 ./release.sh
 cd .build/distribution
-shasum -a 256 -c Bloodmoon-0.2.0-arm64-local.dmg.sha256
+shasum -a 256 -c Bloodmoon-0.3.0-arm64-local.dmg.sha256
 ```
 
 The `-local.dmg` contains an ad hoc signed app for local testing. Open it,
@@ -69,7 +69,7 @@ command line. **This command uploads the app and disk image to Apple.**
 The script waits for acceptance, staples and validates the app ticket,
 then creates and signs the DMG. It submits the signed DMG, staples its
 ticket and checks Gatekeeper assessments. A successful run writes
-`Bloodmoon-0.2.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
+`Bloodmoon-0.3.0-arm64.dmg` and its SHA-256 file under `.build/distribution`.
 Publishing these files is a separate step.
 
 ## Check the installed app
@@ -91,9 +91,12 @@ moving content and a 120 Hz display. This command makes a single attempt.
 
 Repeat with `--resolution 1080p --fps 120 --bandwidth 10 --upscale` in place of
 `--resolution 4k --fps 120` to test local 4K output from a constrained stream.
+Add `--sharpen` for a separate SDR run. Check that the title still reports
+4K MetalFX and sharpening at the end of playback.
 Check both requests against the [measurement guide](streaming.md).
 
 Record the received dimensions, codec, frame gaps, decoded and submitted
-counts, mean decode time and display wait. A hardware replay checks the
-Mac playback path alone. Live results also depend on host capture, encoding
-and the network. See the [measurement notes](architecture.md#checking-a-migration).
+counts, burst frames, drops, mean decode time and display wait. A hardware
+replay checks the Mac playback path alone. Live results also depend on host
+capture, encoding and the network. See the
+[measurement notes](architecture.md#checking-a-migration).
