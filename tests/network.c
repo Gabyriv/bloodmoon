@@ -5,6 +5,8 @@
 #include <stdio.h>
 
 extern int bm_queue_video_packet(PRTP_VIDEO_QUEUE, PRTP_PACKET, int, PRTPV_QUEUE_ENTRY);
+extern int bm_init_video_queue(PLINKED_BLOCKING_QUEUE, int);
+extern int bm_offer_video_unit(PLINKED_BLOCKING_QUEUE, void *, PLINKED_BLOCKING_QUEUE_ENTRY);
 static int calls;
 static RTP_PACKET original;
 static RTPV_QUEUE_ENTRY item;
@@ -21,8 +23,47 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
     return RTPF_RET_QUEUED;
 }
 
+// Simulate just the pinned queue's capacity check. It does not wait to
+// fill the queue before exposing an item to the decoder.
+int LbqInitializeLinkedBlockingQueue(PLINKED_BLOCKING_QUEUE queue, int bound) {
+    queue->sizeBound = bound;
+    queue->currentSize = 0;
+    return LBQ_SUCCESS;
+}
+
+int LbqGetItemCount(PLINKED_BLOCKING_QUEUE queue) { return queue->currentSize; }
+
+int LbqOfferQueueItem(PLINKED_BLOCKING_QUEUE queue, void *data, PLINKED_BLOCKING_QUEUE_ENTRY entry) {
+    assert(entry == &((PQUEUED_DECODE_UNIT)data)->entry);
+    if (queue->currentSize == queue->sizeBound) return LBQ_BOUND_EXCEEDED;
+    queue->currentSize++;
+    return LBQ_SUCCESS;
+}
+
+static void checkQueue(int fps, int spacing, int size, int fragments, int expected) {
+    bm_network_reset(fps);
+    LINKED_BLOCKING_QUEUE queue = {0};
+    assert(!bm_init_video_queue(&queue, 15));
+    QUEUED_DECODE_UNIT frame = {.decodeUnit = {.fullLength = size}};
+    LENTRY pieces[513] = {0};
+    for (int i = 1; i < fragments; i++) pieces[i-1].next = &pieces[i];
+    frame.decodeUnit.bufferList = pieces;
+    for (int i = 0; i <= expected; i++) {
+        frame.decodeUnit.enqueueTimeUs = 1000 + i * spacing;
+        int status = bm_offer_video_unit(&queue, &frame, &frame.entry);
+        assert(status == (i == expected ? LBQ_BOUND_EXCEEDED : LBQ_SUCCESS));
+    }
+    assert(queue.currentSize == expected && bm_network_snapshot().overflows == 1);
+}
+
 int main(void) {
-    bm_network_reset();
+    checkQueue(120, 300, 5200, 7, 30);
+    checkQueue(120, 8333, 5200, 7, 15);
+    checkQueue(120, 300, 131073, 200, 15);
+    checkQueue(120, 300, 5200, 513, 15);
+    checkQueue(60, 300, 5200, 7, 15);
+    bm_network_reset(120);
+    assert(!bm_network_snapshot().overflows);
     RTP_VIDEO_QUEUE q = { .bufferHighestSequenceNumber = 99, .bufferDataPackets = 5, .receivedDataPackets = 1 };
     assert(bm_queue_video_packet(&q, &original, 1008, &item) == RTPF_RET_REJECTED);
     assert(calls == 1 && bm_network_snapshot().loss.missing == 0);
@@ -35,7 +76,7 @@ int main(void) {
     BMNetwork snapshot = bm_network_snapshot();
     assert(snapshot.poor && snapshot.delivery.frames == 2 && snapshot.delivery.gaps == 2);
     assert(snapshot.delivery.host_ms == 2);
-    bm_network_reset();
+    bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
     puts("PASS: video queue forwarding, packet gaps, timing and session reset");
     return 0;

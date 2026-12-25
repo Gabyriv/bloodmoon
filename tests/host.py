@@ -203,6 +203,8 @@ def run(state, server, plain):
     server.codecs = 0x30101  # AV1 Main8/Main10, HEVC Main and H.264
     cli("resume", "--resolution", "720p", "--fps", "120", "--bandwidth", "10")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["1280x720x120"]
+    cli("resume", "--resolution", "auto", "--fps", "120", "--bandwidth", "10")
+    assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["1920x1080x120"]
     cli("resume", "--resolution", "4k", "--fps", "120", "--bitrate", "89")
     assert server.seen[-1][0] == "/resume" and server.seen[-1][1]["mode"] == ["3840x2160x120"]
     server.running = 0
@@ -238,9 +240,22 @@ def run(state, server, plain):
     assert gui("adapt-sleep-early-wake", 42) == validated + ["/resume"]
     assert gui("adapt-replaced", 42) == library + ["/applist"]
     assert gui("adapt-resume", 42) == validated + ["/resume"]
+    assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     saved = plistlib.loads(gui_profile.read_bytes())
     assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0, "bandwidth": 10, "adapt": 1, "upscale": 0,
                                  "sharpen": 1, "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
+    # Auto follows the retry budget, including after sleep. A new session
+    # starts with the saved link speed again. Input stays view-only.
+    assert gui("auto", 42) == validated + ["/resume"]
+    assert server.seen[-1][1]["mode"] == ["1920x1080x120"]
+    auto = plistlib.loads(gui_profile.read_bytes())["settings"]
+    assert auto["height"] == 0 and auto["adapt"] == 1 and auto["bandwidth"] == 10
+    for mode in ("adapt-auto", "adapt-sleep-auto"):
+        assert gui(mode, 42) == validated + ["/resume"]
+        assert server.seen[-1][1]["mode"] == ["1280x720x120"]
+        assert plistlib.loads(gui_profile.read_bytes())["settings"] == auto
+    assert gui("active", 42) == validated + ["/resume"]
+    assert server.seen[-1][1]["mode"] == ["1920x1080x120"]
     # Malformed video settings must not disable view-only.
     saved["settings"]["codec"] = ["invalid"]
     gui_profile.write_bytes(plistlib.dumps(saved))

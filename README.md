@@ -118,19 +118,20 @@ the four digits printed by the client. Once paired, list apps and start a stream
 
 ## Playing on a 10 Mbps connection
 
-In **Stream options**, open the video settings. Choose **1080p**, **120 fps**,
-**Link speed → 10 Mbps** and **Auto** bitrate. Turn on **MetalFX to 4K** for
-a 4K output surface on a compatible Mac. This preserves the lower network
-resolution. Fine detail lost in compression cannot be restored. A 120 Hz
-display and a host that can produce 120 frames per second are still needed
-to see 120 distinct frames.
+In **Stream options**, open video quality. Set **Link speed** to **10 Mbps**,
+choose **Auto** for resolution and bitrate, and pick **120 fps**.
+Bloodmoon requests 1080p at 7 Mbps. For SDR on a compatible Mac, selecting
+Auto also enables **MetalFX to 4K**. The Mac upscales the picture locally.
+It cannot restore fine detail lost in compression. Try **60 fps** for
+more consistent detail in fast scenes. To see 120 distinct frames you
+need a 120 Hz display, a host that produces them and timely delivery.
 
-<img src="docs/quality.png" width="324" alt="1080p at 120 fps, 10 Mbps link, 7 Mbps request with adaptation, MetalFX and sharpening enabled">
+<img src="docs/quality.png" width="324" alt="Auto selects 1080p at 120 fps on a 10 Mbps link with 4K MetalFX output">
 
 To check a paired computer that already has Desktop running, use
 
 ```sh
-.build/bloodmoon resume studio.local Desktop --resolution 1080p --fps 120 \
+.build/bloodmoon resume studio.local Desktop --resolution auto --fps 120 \
   --bandwidth 10 --upscale --stats --view-only --mute --seconds 60
 ```
 
@@ -138,13 +139,20 @@ To check a paired computer that already has Desktop running, use
   Bloodmoon requests at most 70% of that value, reserving space for audio,
   control traffic, headers and bursts. The host can still exceed the request.
   Use **Unrestricted** or omit the flag to keep normal packet sizing and presets.
+- **Auto resolution** (`--resolution auto`) needs a link speed. It chooses the
+  source from the effective bitrate and frame rate at connection time.
+  Choosing a fixed resolution keeps that size even under a tight budget.
+  The quality panel flags settings likely to blur in motion.
 - **Adapt bitrate** is off by default and available in the Mac app with a
   link speed selected. After sustained loss it briefly disconnects and tries
-  to resume the same app at a lower rate. It can do this twice per session.
+  to resume the same app at a lower rate. Auto resolution may then choose a
+  smaller source at the same FPS. This can happen twice per session.
   Click to take control again. **Cancel** stops the resume. The saved rate
   stays unchanged. With a budget and `--stats`, the CLI suggests a lower rate
   once and leaves the next connection to you.
 - **MetalFX to 4K** (`--upscale`) accepts 720p, 1080p and 1440p SDR video.
+  With Auto resolution, native 4K passes through. In the CLI add the flag
+  explicitly to enable upscaling.
   The window title distinguishes the stream size from the local 3840 × 2160
   output. If processing fails during play, the original stream stays visible.
 - **Sharpen details** (`--sharpen`) adds contrast to soft edges on the Mac.
@@ -192,7 +200,8 @@ start with them visible. The overlay passes clicks through to the video.
 
 <img src="docs/statistics.png" width="448" alt="Stream and network statistics with sample values">
 
-The overlay updates about once a second. Read the two FPS values together.
+The overlay shows the source, codec, any 4K upscaling, target FPS and
+requested rate. It updates about once a second. Read the two live FPS values together.
 **Incoming** counts frames reaching the decoder. The orange number counts
 submissions to the renderer. A quiet desktop can have a low incoming rate.
 **Media rate** counts received audio and video bytes including repair
@@ -204,7 +213,9 @@ missing video packets before repair, including gaps between entire blocks.
 **FEC shortfalls** counts observed blocks with insufficient parity for repair.
 A completely missing block has no repair report. **Frame gaps** counts
 missing sequence numbers at the decoder, including frames skipped during
-recovery. See [how the counters work](docs/streaming.md#reading-the-counters).
+recovery. **Delivery pauses** counts frames that took at least 50 ms longer
+to arrive than the sender's timestamps suggest.
+See [how the counters work](docs/streaming.md#reading-the-counters).
 
 **Host avg** uses the host processing times reported by Sunshine. A dash
 means no estimate is available. **Decode avg** includes VideoToolbox output,
@@ -213,10 +224,13 @@ time from a prepared frame to renderer submission, excluding physical scanout.
 
 **Burst frames** counts times Bloodmoon submitted the earlier of two fresh
 frames to smooth a burst. **Renderer busy** counts attempts that had to wait.
-**Renderer drops** includes frames replaced after decoding, rejected by the
-renderer or skipped when all output surfaces were in use. **Rejected / pool**
-shows the last two counts. When busy, Bloodmoon keeps the newest frame
-available for the next refresh.
+**Renderer drops** includes frames replaced after decoding, skipped during
+catch-up, rejected by the renderer or skipped when all output surfaces were
+in use. **Rejected / pool** shows the last two counts. **Catch-up skips**
+counts images the Mac decoded for reference but skipped before further GPU
+work to reach newer frames. When busy, Bloodmoon keeps the newest queued
+frame available for the next refresh.
+
 **Audio underruns** counts times the device needed more audio than was
 available. **Audio queue** shows how much decoded sound remained after the
 latest device request. **Silence added** totals the time Bloodmoon filled

@@ -231,7 +231,7 @@ static void checkBursts(void) {
         assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
         double target = CACurrentMediaTime() + 1;
         bm_video_present(target);
-        bm_video_input(1, 1000, 2000);
+        bm_video_input(1, 1000, 2000, 0);
         assert(!bm_video_queue_image(b, false));
         assert(!bm_video_queue_image(a, false));
         assert(!bm_video_queue_image(b, false));
@@ -272,6 +272,28 @@ static void checkBursts(void) {
     assert(!bm_video_take() && bm_video_pacing().paired == 1);
     bm_video_attach((id)sink, nil);
     assert(!bm_video_pacing().paired && !bm_video_pacing().busy && !bm_video_pacing().maxWaitMs);
+    // A full decode queue must not replay stale frames or lose the last
+    // image when the display is busy and the source then goes idle.
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
+    for (int i = 0; i < 14; i++) {
+        bm_video_input(i + 1, 1000, 2000, 13 - i);
+        assert(!bm_video_queue_image(i == 13 ? b : a, false));
+        if (!i) {
+            assert(!bm_video_pacing().catchUpDrops);
+            bm_video_present(0);
+            assert(sink.received == a);
+        }
+    }
+    assert(bm_video_decoded() == 14 && bm_video_dropped() == 12);
+    assert(bm_video_pacing().catchUpDrops <= bm_video_dropped());
+    sink.ready = NO;
+    bm_video_present(0);
+    sink.ready = YES;
+    bm_video_present(0);
+    assert(sink.received == b && bm_video_frames() == 2 && !bm_video_take());
+    bm_video_reset();
+    bm_video_attach((id)sink, nil);
+    assert(!bm_video_pacing().catchUpDrops);
     bm_video_attach(nil, nil);
     CFRelease(a);
     CFRelease(b);

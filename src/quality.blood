@@ -73,6 +73,49 @@ fn limit_video(video: VideoProfile, bandwidth: i32, upscale: i32, sharpen: i32) 
     result
 }
 
+// Auto resolution spends the negotiated rate on fewer pixels during
+// motion. These are request thresholds (including parity), not estimates
+// of encoder throughput. Keep the chosen frame rate, codec and HDR mode.
+@export("bm_fit_video")
+pub fn fitted_profile(video: VideoProfile, upscale: i32) -> VideoProfile {
+    fit_video(video, upscale)
+}
+
+fn fit_video(video: VideoProfile, upscale: i32) -> VideoProfile {
+    let result = video
+    if video.bandwidth == 0 || video.kbps <= 0 ||
+       (upscale != 0 && (video.formats & (av1_10 | hevc10)) != 0) {
+        result.formats = 0
+        return result
+    }
+    let fast = video.fps == 120
+    let hd = if fast { 6000 } else { 4000 }
+    let qhd = if fast { 13000 } else { 9000 }
+    let uhd = if fast { 24000 } else { 16000 }
+    result.height = if video.kbps >= uhd { 2160 } else if video.kbps >= qhd { 1440 }
+                    else if video.kbps >= hd { 1080 } else { 720 }
+    result.upscale = if result.height == 2160 { 0 } else { upscale }
+    result
+}
+
+test "auto resolution follows the effective rate including guarded retries" {
+    let source = profile(2160, 120, 1, 0, 0)
+    assert fit_video(source, 1).formats == 0
+    let requested = limit_video(source, 10, 0, 1)
+    let matched = fit_video(requested, 1)
+    assert matched.height == 1080 && matched.fps == 120 && matched.formats == avc8
+    assert matched.upscale == 1 && matched.sharpen == 1 && matched.kbps == 7000
+    let retry = matched
+    retry.kbps = 5250
+    assert fit_video(retry, 1).height == 720 && matched.height == 1080
+    assert fit_video(limit_video(source, 20, 0, 0), 0).height == 1440
+    let full = fit_video(limit_video(source, 50, 0, 0), 1)
+    assert full.height == 2160 && full.upscale == 0 && full.kbps == 35000
+    let slow = limit_video(profile(2160, 60, 2, 1, 5), 50, 0, 0)
+    assert fit_video(slow, 0).height == 1080 && fit_video(slow, 0).formats == hevc10
+    assert fit_video(slow, 1).formats == 0
+}
+
 test "link budgets reserve headroom and keep the requested mode" {
     let uhd = profile(2160, 120, 3, 0, 0)
     let low = limit_video(uhd, 10, 0, 0)

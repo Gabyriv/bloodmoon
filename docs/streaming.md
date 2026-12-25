@@ -1,8 +1,9 @@
 # Streaming on a limited connection
 
-For a **10 Mbps** connection, try **1080p120 SDR** with **MetalFX to 4K**.
-Try 1440p120 for more spatial detail, 720p120 for fast motion or 1080p60 to
-spend more bits per frame. Start with Automatic codec. If motion stutters,
+For a **10 Mbps** connection, set the link speed first, then choose **Auto**
+resolution, **120 fps** and **MetalFX to 4K** for SDR. The source will be
+1080p. Try 60 fps to spend more bits per frame, especially if the picture
+gets softer when turning. Start with Automatic codec. If motion stutters,
 compare AV1, HEVC and H.264 on the same scene. A host can encode one format
 much faster than another.
 
@@ -10,7 +11,7 @@ The [playback options](../README.md#playing-on-a-10-mbps-connection)
 include this one-minute check on an already running Desktop.
 
 ```sh
-.build/bloodmoon resume studio.local Desktop --resolution 1440p --fps 120 \
+.build/bloodmoon resume studio.local Desktop --resolution auto --fps 120 \
   --bandwidth 10 --upscale --view-only --mute --stats --seconds 60
 ```
 
@@ -58,13 +59,33 @@ Bloodmoon uses the route macOS provides. It neither changes the network nor
 requires a VPN. If using Tailscale, check [the connection type](https://tailscale.com/docs/reference/connection-types)
 separately. RTT alone cannot distinguish a direct connection from a relay.
 
+**Auto resolution** uses the stream request after the video and link caps.
+Each cell below gives the minimum requested Mbps for that source. These
+are starting points for motion. Results vary by encoder.
+At 10 Mbps with Auto bitrate both rows use 1080p. A manual 5 Mbps video cap
+instead selects 720p at 120 fps or 1080p at 60 fps.
+
+| Frame rate | 720p | 1080p | 1440p | 4K |
+|---|---:|---:|---:|---:|
+| 60 fps | Below 4 | 4 | 9 | 16 |
+| 120 fps | Below 6 | 6 | 13 | 24 |
+
+The app shows the source it will request next to Auto. Selecting Auto
+enables MetalFX on supported SDR setups. You can turn it off. The CLI
+requires both `--resolution auto` and `--bandwidth`, with `--upscale` optional.
+If you remove the link speed, the app keeps the current source size fixed.
+The default and existing fixed profiles stay unchanged.
+
 **Adapt bitrate** is optional in the library. After four consecutive bad
-samples, Bloodmoon briefly disconnects to negotiate a 25% lower rate. A bad
-sample needs at least two repair shortfalls, or a poor connection report from
+samples, Bloodmoon briefly disconnects to negotiate a 25% lower rate.
+With Auto it recalculates the resolution at the same FPS. For example,
+7 → 5.25 Mbps at 120 fps takes 1080p to 720p. A bad sample needs at least
+two repair shortfalls, at least two unseen packets between blocks together
+with two or more missing frames, or a poor connection report from
 Moonlight together with a shortfall or frame gap. The first four seconds of
 playback and the first 15 seconds after a reduction are settling time. A long
 stall in the sampling timer breaks the streak. Low incoming FPS and local
-renderer drops alone never trigger adaptation.
+renderer drops or delivery pauses alone never trigger adaptation.
 
 Each reduction uses the [normal guarded resume](architecture.md#interrupted-streams).
 The library checks the pairing, title, ID and active app, releases control and
@@ -75,7 +96,10 @@ sustained congestion produces one suggested `--bitrate` for the next run.
 
 ## Reading the counters
 
-Press **⌘S** during playback. Statistics reset on each connection.
+Press **⌘S** during playback. Statistics reset on each connection. The
+header gives the source dimensions and codec, any active 4K scaling,
+and the requested frame rate and bitrate. The two live FPS values and
+media rate below show how much of that request is reaching the client.
 
 | Signal | What it measures |
 |---|---|
@@ -85,12 +109,14 @@ Press **⌘S** during playback. Statistics reset on each connection.
 | Packet gaps | Missing data packets in observed video blocks before repair, plus skipped sequence ranges between blocks. The latter can include parity or packets the receiver discarded. Counts update on the next accepted block, so the last block is excluded. This is an estimate, unsuitable for calculating a wire loss percentage. |
 | FEC shortfalls | Observed blocks where missing data exceeded the received parity available for forward error correction. Entirely skipped blocks have no repair sample. |
 | Frame gaps | Missing frame numbers at the decoder, including frames skipped during recovery. This can increase even when the transport reports no packet gaps. |
+| Delivery pauses | First-packet intervals at least 50 ms longer than the change in sender timestamps. An idle host with matching timing and the burst that follows a pause do not add extra counts. |
 | Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. A dash indicates unavailable data. |
 | Display wait avg / max | Mean and longest wait from queuing a processed image to renderer submission. Physical scanout is outside this interval. |
 | Burst frames | Submissions of the earlier frame in a close pair. The second can still be replaced. |
 | Renderer busy | Times the renderer could not take a sample, even after a needed flush. The newest frame stays available for retry. |
-| Renderer drops | Frames replaced, rejected by the renderer or skipped when no output surface was available. The terminal's skipped total also includes pending frames at shutdown. |
-| Rejected / pool | Two subsets of renderer drops. The first counts failed submissions and the second counts skips when all six processing surfaces were in use. Subtract both from drops to find replacements. |
+| Renderer drops | Replacements, catch-up skips, failed submissions and processing surface shortages. The terminal's skipped total also includes pending frames at shutdown. |
+| Catch-up skips | Older frames decoded for reference but skipped before scaling and display to reach a newer complete frame. |
+| Rejected / pool | Failed submissions and skips when all six processing surfaces were in use. Subtract these two counts and catch-up skips from drops to find replacements. |
 | Audio underruns | Times the output device needed more audio than was buffered. `--mute` keeps sound on the host. |
 | Audio queue | Decoded sound remaining after the latest device pull. This is one sample of the local queue. Host processing and audio hardware latency are separate. |
 | Silence added | Total duration of unfilled device requests after startup, including the wait to restart. Encoded silence and samples that Opus reconstructed do not count. |
@@ -100,14 +126,78 @@ wait with the 8.33 ms frame interval at 120 Hz. Try disabling video processing a
 check the display refresh rate. If both rates fall, check host processing
 time, RTT and packet gaps together before changing the bitrate.
 
+## Picture detail at 10 Mbps
+
+An offline comparison used a three-second 4K pan across a synthetic skyline,
+foliage and a faster-moving road. The encoder target was 4.908 Mbps, the
+video share observed in one 7 Mbps Sunshine request. All eight H.264 clips
+averaged 4.88–4.91 Mbps. The test resized with Lanczos before encoding
+with x264 `veryfast`, zero latency, CBR and a one-sixth-second buffer.
+
+The Mac converted each decoded frame to sRGB, applying MetalFX to sub-4K
+frames. Sharpening was off. The test compared 45 common timestamps at
+3840 × 2160 with the uncompressed reference, using luma SSIM on 8 × 8
+blocks. Higher scores mean closer agreement. Each cell gives **mean /
+10th percentile**. The latter indicates how the harder frames held up.
+
+| Source size | 60 fps | 120 fps |
+|---|---:|---:|
+| 720p | 0.770 / 0.764 | 0.758 / 0.745 |
+| 1080p | 0.787 / 0.778 | 0.765 / 0.731 |
+| 1440p | 0.792 / 0.758 | 0.742 / 0.679 |
+| 4K | 0.766 / 0.698 | 0.680 / 0.673 |
+
+1080p had the highest average at 120 fps. At 60 fps, 1440p had a slightly
+higher mean and 1080p held up better on the harder frames. This one scene
+doesn't measure perceived sharpness, input latency or hardware encoder
+quality. Matching timestamps also omits the motion advantage of 120 fps.
+
 ## Lab results
 
 The client was an M5 Max Mac with a 120 Hz display. A disposable Linux VM ran
 Sunshine with software H.264 encoding and a 120 Hz synthetic scene. Three
 scrolling layers, moving targets, a crosshair, small fixed text and a frame
 counter filled a virtual display matching each requested size. A guest-only
-egress queue added 20 ms delay and limited throughput to 10 Mbps (72 packets)
-or 60 Mbps (220 packets). The Mac and other networks were unchanged.
+egress queue added 20 ms delay and limited throughput to 10 Mbps (usually
+72 packets) or 60 Mbps (220 packets). The Mac and other networks were unchanged.
+
+### Recovery after a Wi-Fi pause in 0.4.0
+
+These 14-second comparisons isolated late delivery. The 10 Mbps guest
+queue held up to 1,000 packets. Starting three seconds in, a test hook
+paused the Mac's video receive thread every 524 ms. Both builds used a
+screen display link behind the active window, requested 7 Mbps at 1080p120
+and scaled to 4K with MetalFX. Version 0.3.1 used a fixed resolution and
+0.4.0 used Auto. Input and audio were off. Each cell compares **0.3.1 → 0.4.0**.
+
+| Pause | Frame gaps | Incoming FPS | Submitted FPS |
+|---|---:|---:|---:|
+| None | 0 → 0 | 119.9 → 120.0 | 119.8 → 120.0 |
+| 115 ms | 0 → 0 | 119.3 → 119.9 | 97.8 → 98.1 |
+| 155 ms | 482 → 0 | 86.6 → 119.3 | 86.1 → 91.5 |
+| 198 ms | 590 → 0 | 78.4 → 118.6 | 78.0 → 83.8 |
+
+All eight runs reported zero packet gaps. With a longer burst, the old
+decoder queue could discard an entire series of frames and wait for a new
+keyframe. Version 0.4.0 kept the references and skipped rendering stale
+frames. The display still freezes during a long pause. At 275 ms the
+bounded queue overflowed 21 times and 779 frame numbers went missing.
+A separate steady 60-second run on 0.4.0 submitted 7,199 frames (119.9 fps)
+with zero frame gaps and 7.02 Mbps average received media.
+
+To isolate processing time, a second test fed the Mac hardware decoder
+the same H.264 pan in groups of 14 frames with 18 ms between groups.
+Each build processed 200 groups across three runs, taking each available
+output immediately. The per-run median time to the newest 4K image ranged
+from 47–68 ms on 0.3.1 and 20–36 ms on 0.4.0. The sampled pixels on the
+final images had matching checksums. This excludes network and display time.
+
+Bloodmoon does not generate intermediate frames. An exploratory test of
+[VideoToolbox interpolation](https://developer.apple.com/documentation/videotoolbox/vtlowlatencyframeinterpolationconfiguration)
+needed two input frames and averaged 8.61 ms for one 1080p intermediate
+frame over 60 warm calls on uniform inputs, before scaling. That already
+exceeded a 120 Hz refresh interval on this Mac. It could not fill a pause
+before the next source image arrived.
 
 ### Bursts on a 10 Mbps connection
 

@@ -61,6 +61,23 @@ channels with the same phase and advances the cursor only after reading
 all input. Ordinary pulls still use a direct copy. Video and input run
 independently of this recovery.
 
+The pinned core normally clears its queue and asks for a keyframe if 15
+compressed frames are already waiting. At 120 fps, 125 ms of delayed
+delivery can reach this limit. Two [build hooks](../native/moonlight.cmake)
+apply only to completed video units. The [producer](../native/network.c)
+stores the last 15 enqueue timestamps. A 120 fps stream can hold up to 30
+units when 15 new units arrived within 50 ms. Above the normal limit each
+additional unit must also fit in 128 KiB and 512 fragments. A steady stream
+backed up behind a slow decoder still triggers normal overflow recovery.
+The receiver never waits to fill this queue.
+
+The serial decoder takes the pending count before decoding each unit.
+Blood lets the first frame after a pause through. With two or more newer
+frames already waiting, it skips output work on intermediate references
+until a source interval has elapsed or no newer frame is waiting. Every
+unit still reaches VideoToolbox. The last frame in a burst bypasses the
+optional pair so it can displace stale output immediately.
+
 The decoder publishes up to two owned samples. A short lock protects the
 handoff and one wake request. The renderer, GPU and surface releases stay
 outside the lock. A new frame displaces the oldest if both slots are full.
@@ -73,8 +90,8 @@ three quarters of a period apart. When choosing, the first must be less than
 one period old and the second at most half a period old. The display targets
 must keep up with the source within 5%. A solo sample never waits for a pair.
 After a missed refresh, renderer stall or format change, the newest wins.
-An empty refresh during active playback can arm one wake when a frame
-arrives, until 1 ms before the display deadline.
+An empty refresh up to 250 ms after the last submission can arm one wake
+when a frame arrives, until 1 ms before the display deadline.
 The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.
@@ -148,7 +165,10 @@ The [rate controller](../src/network.blood) needs four consecutive bad
 intervals after settling. The library can opt in to two reductions. Because
 the pinned core negotiates bitrate during setup, each change goes through
 the same guarded resume path. Transport retries and wake keep the reduced
-rate. Ending the session clears it without touching the paired preferences.
+rate. With Auto resolution the library computes the new source size from
+that rate, preserving FPS, codec selection and HDR. Fixed resolutions
+ignore the size policy. Ending the session clears the reduction without
+touching the paired preferences.
 
 At startup Moonlight calls `LiSendMouseMoveEvent` twice to wake the display.
 [The build hook](../native/moonlight.cmake) redirects those calls in `Connection.c`

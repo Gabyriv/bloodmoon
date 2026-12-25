@@ -9,12 +9,12 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 }
 
 @implementation BMStatisticsView {
-    NSTextField *_fps, *_warning;
+    NSTextField *_fps, *_warning, *_video;
     NSArray<NSTextField *> *_values;
 }
 
 - (instancetype)init {
-    self = [super initWithFrame:NSMakeRect(0, 0, 448, 259)];
+    self = [super initWithFrame:NSMakeRect(0, 0, 448, 305)];
     if (!self) return nil;
     self.identifier = @"stream.statistics";
     self.wantsLayer = YES;
@@ -37,14 +37,18 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
                      accent, NSMakeRect(145, 13, 166, 19));
     _warning.alignment = NSTextAlignmentCenter;
     [self addSubview:_warning];
+    _video = field(@"", [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+                   NSColor.whiteColor, NSMakeRect(14, 38, 420, 18));
+    [_video setAccessibilityLabel:@"Video source and output"];
+    [self addSubview:_video];
     NSArray *names = @[@"Incoming", @"Media rate", @"Network RTT", @"Frame jitter", @"Packet gaps", @"FEC shortfalls",
-                       @"Frame gaps", @"Audio underruns", @"Audio queue", @"Host avg", @"Decode avg", @"Display wait avg",
-                       @"Display wait max", @"Burst frames", @"Renderer busy", @"Renderer drops", @"Rejected / pool",
-                       @"Silence added"];
+                       @"Frame gaps", @"Delivery pauses", @"Audio underruns", @"Audio queue",
+                       @"Host avg", @"Decode avg", @"Display wait avg", @"Display wait max", @"Burst frames",
+                       @"Renderer busy", @"Renderer drops", @"Catch-up skips", @"Rejected / pool", @"Silence added"];
     NSMutableArray *fields = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {
-        CGFloat x = i < 9 ? 14 : 236;
-        CGFloat y = 42 + (i % 9) * 23;
+        CGFloat x = i < 10 ? 14 : 236;
+        CGFloat y = 65 + i % 10 * 23;
         [self addSubview:field(names[i], [NSFont systemFontOfSize:12], secondary, NSMakeRect(x, y, 104, 18))];
         NSTextField *value = field(@"—", [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],
                                    NSColor.whiteColor, NSMakeRect(x + 104, y, 94, 18));
@@ -60,6 +64,10 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 
+- (void)setVideoDescription:(NSString *)description {
+    _video.stringValue = description;
+}
+
 - (void)update:(BMStatistics)s {
     _fps.stringValue = [NSString stringWithFormat:@"%.1f fps", s.fps];
     _warning.stringValue = s.poor ? @"Poor connection" : @"";
@@ -70,19 +78,21 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
     _values[4].stringValue = [NSString stringWithFormat:@"%llu", s.missing];
     _values[5].stringValue = [NSString stringWithFormat:@"%llu", s.shortBlocks];
     _values[6].stringValue = [NSString stringWithFormat:@"%llu", s.gaps];
-    _values[7].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
+    _values[7].stringValue = [NSString stringWithFormat:@"%llu", s.pauses];
+    _values[8].stringValue = s.hostAudio ? @"On host" : s.underruns < 0 ? @"Unavailable" :
         [NSString stringWithFormat:@"%lld", s.underruns];
     BOOL local = !s.hostAudio && s.underruns >= 0;
-    _values[8].stringValue = local ? [NSString stringWithFormat:@"%.1f ms", s.queuedFrames / 48.0] : @"—";
-    _values[9].stringValue = s.hostMs ? [NSString stringWithFormat:@"%.2f ms", s.hostMs] : @"—";
-    _values[10].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
-    _values[11].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
-    _values[12].stringValue = [NSString stringWithFormat:@"%.2f ms", s.maxWaitMs];
-    _values[13].stringValue = [NSString stringWithFormat:@"%llu", s.paired];
-    _values[14].stringValue = [NSString stringWithFormat:@"%llu", s.busy];
-    _values[15].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
-    _values[16].stringValue = [NSString stringWithFormat:@"%llu / %llu", s.rejected, s.surfaceDrops];
-    _values[17].stringValue = !local ? @"—" : s.silentFrames < 48000 ?
+    _values[9].stringValue = local ? [NSString stringWithFormat:@"%.1f ms", s.queuedFrames / 48.0] : @"—";
+    _values[10].stringValue = s.hostMs ? [NSString stringWithFormat:@"%.2f ms", s.hostMs] : @"—";
+    _values[11].stringValue = [NSString stringWithFormat:@"%.2f ms", s.decodeMs];
+    _values[12].stringValue = [NSString stringWithFormat:@"%.2f ms", s.waitMs];
+    _values[13].stringValue = [NSString stringWithFormat:@"%.2f ms", s.maxWaitMs];
+    _values[14].stringValue = [NSString stringWithFormat:@"%llu", s.paired];
+    _values[15].stringValue = [NSString stringWithFormat:@"%llu", s.busy];
+    _values[16].stringValue = [NSString stringWithFormat:@"%llu", s.drops];
+    _values[17].stringValue = [NSString stringWithFormat:@"%llu", s.catchUpDrops];
+    _values[18].stringValue = [NSString stringWithFormat:@"%llu / %llu", s.rejected, s.surfaceDrops];
+    _values[19].stringValue = !local ? @"—" : s.silentFrames < 48000 ?
         [NSString stringWithFormat:@"%.1f ms", s.silentFrames / 48.0] :
         [NSString stringWithFormat:@"%.2f s", s.silentFrames / 48000.0];
 }

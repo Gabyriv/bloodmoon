@@ -94,12 +94,12 @@ static void stage_failed(int stage, int error) {
 
 static int receive_frame(PDECODE_UNIT unit) {
     bm_network_frame(unit);
-    bm_video_input((uint32_t)unit->frameNumber, unit->receiveTimeUs, unit->enqueueTimeUs);
+    bm_video_input((uint32_t)unit->frameNumber, unit->receiveTimeUs, unit->enqueueTimeUs, LiGetPendingVideoFrames());
     return bm_submit_decode_unit(unit);
 }
 
 static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute, BOOL wake) {
-    bm_network_reset();
+    bm_network_reset(config->fps);
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
     events.stageFailed = stage_failed;
@@ -111,7 +111,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     video.submitDecodeUnit = receive_frame;
     video.cleanup = bm_video_reset;
     AUDIO_RENDERER_CALLBACKS audio = bm_audio_callbacks();
-    // Without DIRECT_SUBMIT Moonlight gives each decoder its own thread.
+    // Keep video on its serial decoder thread. Audio submits directly.
     bm_allow_wake(wake);
     int result = LiStartConnection(server, config, &events, &video, mute ? NULL : &audio, config, 0, NULL, 0);
     bm_allow_wake(false);
@@ -193,18 +193,22 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     bm_video_present(link.targetTimestamp);
 }
 
-- (NSString *)videoDescription {
+- (NSString *)videoMode {
     int format = bm_video_format();
     NSString *codec = (format & VIDEO_FORMAT_MASK_AV1) ? @"AV1" :
         (format & VIDEO_FORMAT_MASK_H265) ? @"HEVC" : @"H.264";
     NSString *range = (format & VIDEO_FORMAT_MASK_10BIT) ? (bm_video_hdr() ? @" HDR" : @" 10-bit SDR") : @"";
     CMVideoDimensions size = bm_video_dimensions();
-    NSString *detail = !_sharpen ? @"" : bm_video_processed() ? @" · Sharpened" : @" · Sharpening off";
     if (_upscale && size.width == 3840 && size.height == 2160) {
-        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX%@", _config.width, _config.height, codec, detail];
+        return [NSString stringWithFormat:@"%dx%d %@ → 4K MetalFX", _config.width, _config.height, codec];
     }
-    return [NSString stringWithFormat:@"%dx%d %@%@%@%@", size.width, size.height, codec, range,
-            _upscale ? @" · MetalFX off" : @"", detail];
+    return [NSString stringWithFormat:@"%dx%d %@%@", size.width, size.height, codec, range];
+}
+
+- (NSString *)videoDescription {
+    NSString *detail = !_sharpen ? @"" : bm_video_processed() ? @" · Sharpened" : @" · Sharpening off";
+    return [NSString stringWithFormat:@"%@%@%@", self.videoMode,
+            _upscale && !bm_video_processed() ? @" · MetalFX off" : @"", detail];
 }
 
 - (void)updateTitle {
@@ -239,6 +243,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     }
     bloodmoon_Delivery d = _network.delivery;
     BMPacingStats timing = bm_video_pacing();
+    [_statistics setVideoDescription:[NSString stringWithFormat:@"%@  ·  %d fps  ·  %g Mbps requested",
+                                     self.videoMode, _config.fps, _config.bitrate / 1000.0]];
     [_statistics update:(BMStatistics){
         .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
         .decodeMs = bm_video_decode_ms(),
@@ -246,6 +252,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         .missing = _network.loss.missing, .shortBlocks = _network.loss.short_blocks, .poor = _network.poor,
         .waitMs = bm_video_average_wait_ms(), .rttMs = _lastRTT, .gaps = d.gaps,
         .paired = timing.paired, .busy = timing.busy, .maxWaitMs = timing.maxWaitMs,
+        .pauses = d.pauses, .catchUpDrops = timing.catchUpDrops,
         .rejected = timing.rejected, .surfaceDrops = timing.surfaceDrops,
         .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns(),
         .queuedFrames = bm_audio_queued_frames(), .silentFrames = bm_audio_silent_frames()
@@ -320,6 +327,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         if (_bandwidth && _playback.first && !_suggestedRate) {
             int rate = bm_backoff(&_congestion, _config.bitrate, _reductions, now - _playback.first, elapsed,
                 _network.loss.short_blocks - previous.loss.short_blocks,
+                _network.loss.unseen - previous.loss.unseen,
                 _network.delivery.gaps - previous.delivery.gaps, _network.poor);
             if (rate && _adaptBitrate) {
                 _resumeKbps = rate;
@@ -399,8 +407,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                 BMPacingStats timing = bm_video_pacing();
                 fprintf(stderr, "Burst frames %llu. Replaced %llu, rejected %llu, no surface %llu. "
                                 "Renderer busy %llu times. Max display wait %.2f ms.\n",
-                        timing.paired, bm_video_dropped() - timing.rejected - timing.surfaceDrops,
+                        timing.paired, bm_video_dropped() - timing.rejected - timing.surfaceDrops - timing.catchUpDrops,
                         timing.rejected, timing.surfaceDrops, timing.busy, timing.maxWaitMs);
+                fprintf(stderr, "Delivery pauses %llu. Decode queue overflows %llu. Skipped %llu while catching up.\n",
+                        final.delivery.pauses, final.overflows, timing.catchUpDrops);
                 bloodmoon_Traffic t = self->_traffic;
                 double duration = t.last - t.first;
                 if (duration > 0) {

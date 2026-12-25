@@ -8,3 +8,9 @@ set_property(SOURCE src/Connection.c APPEND PROPERTY COMPILE_DEFINITIONS
 # The queue and control-stream feedback paths run unchanged.
 set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
     RtpvAddPacket=bm_queue_video_packet)
+
+# Only the completed video units can use short burst headroom. Keep the
+# packet, audio, input and control queues on their original limits.
+set_property(SOURCE src/VideoDepacketizer.c APPEND PROPERTY COMPILE_DEFINITIONS
+    LbqInitializeLinkedBlockingQueue=bm_init_video_queue
+    LbqOfferQueueItem=bm_offer_video_unit)

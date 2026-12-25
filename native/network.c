@@ -1,14 +1,61 @@
 #include "network.h"
 #include <RtpVideoQueue.h>
 #include <os/lock.h>
+#include <string.h>
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static BMNetwork network;
 
-void bm_network_reset(void) {
+// One producer, reset before LiStartConnection. Only timestamps cross
+// calls. The core still owns every unit, the queue lock and all flushes.
+// For a short burst, allow the same quarter second at 120 fps that
+// Moonlight's 15 slots already cover at 60 fps.
+enum { normalLimit = 15, burstLimit = 2 * normalLimit };
+static int requestedFps;
+static bool burstEnabled;
+static uint64_t enqueued[normalLimit];
+static unsigned cursor;
+
+void bm_network_reset(int fps) {
+    requestedFps = fps;
     os_unfair_lock_lock(&lock);
     network = (BMNetwork){0};
     os_unfair_lock_unlock(&lock);
+}
+
+int bm_init_video_queue(PLINKED_BLOCKING_QUEUE queue, int limit) {
+    cursor = 0;
+    memset(enqueued, 0, sizeof(enqueued));
+    burstEnabled = requestedFps == 120 && limit == normalLimit;
+    return LbqInitializeLinkedBlockingQueue(queue, burstEnabled ? burstLimit : limit);
+}
+
+// A full core queue discards the entire reference chain. Allow a small
+// amount of extra room only while compressed frames arrive in a burst.
+// Never wait for more frames or change a live queue's bound.
+int bm_offer_video_unit(PLINKED_BLOCKING_QUEUE queue, void *data, PLINKED_BLOCKING_QUEUE_ENTRY entry) {
+    bool allow = true;
+    if (burstEnabled) {
+        const DECODE_UNIT *unit = &((PQUEUED_DECODE_UNIT)data)->decodeUnit;
+        uint64_t before = enqueued[cursor];
+        enqueued[cursor] = unit->enqueueTimeUs;
+        cursor = (cursor + 1) % normalLimit;
+        if (LbqGetItemCount(queue) >= normalLimit) {
+            allow = bm_allow_burst(before, unit->enqueueTimeUs, unit->fullLength);
+            // Also bound the allocation overhead of fragmented units.
+            int fragments = 0;
+            for (PLENTRY part = unit->bufferList; allow && part; part = part->next) {
+                if (++fragments > 512) allow = false;
+            }
+        }
+    }
+    int result = allow ? LbqOfferQueueItem(queue, data, entry) : LBQ_BOUND_EXCEEDED;
+    if (result == LBQ_BOUND_EXCEEDED) {
+        os_unfair_lock_lock(&lock);
+        network.overflows++;
+        os_unfair_lock_unlock(&lock);
+    }
+    return result;
 }
 
 void bm_network_status(int status) {
