@@ -6,8 +6,7 @@
 // One connection at a time. Snapshots do not reference Moonlight buffers.
 typedef struct {
     bloodmoon_Delivery delivery;
-    uint64_t missing;
-    uint64_t shortBlocks;
+    bloodmoon_PacketLoss loss;
     bool poor;
 } BMNetwork;
 

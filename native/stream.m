@@ -248,7 +248,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         .fps = _playback.report > _playback.first ? _playback.fps : bm_video_average_fps(),
         .decodeMs = bm_video_decode_ms(),
         .incoming = _traffic.fps, .mbps = _traffic.mbps, .jitterMs = d.jitter_ms, .hostMs = d.host_ms,
-        .missing = _network.missing, .shortBlocks = _network.shortBlocks, .poor = _network.poor,
+        .missing = _network.loss.missing, .shortBlocks = _network.loss.short_blocks, .poor = _network.poor,
         .waitMs = bm_video_average_wait_ms(), .rttMs = _lastRTT, .gaps = d.gaps,
         .drops = bm_video_dropped(), .hostAudio = _mute, .underruns = bm_audio_underruns()
     }];
@@ -322,7 +322,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [self updateStatistics];
         if (_bandwidth && _playback.first) {
             int rate = bm_backoff(&_congestion, _config.bitrate, _reductions, now - _playback.first, elapsed,
-                _network.shortBlocks - previous.shortBlocks, _network.delivery.gaps - previous.delivery.gaps, _network.poor);
+                _network.loss.short_blocks - previous.loss.short_blocks, _network.delivery.gaps - previous.delivery.gaps, _network.poor);
             if (rate && _adaptBitrate) {
                 _resumeKbps = rate;
                 _retryable = YES;
@@ -401,8 +401,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
                             t.bytes * 0.000008 / duration, t.peak, (t.frames - self->_initialFrames) / duration, final.delivery.jitter_ms);
                     if (final.delivery.samples) fprintf(stderr, "Host processing %.2f ms average.\n", final.delivery.host_ms);
                     else fprintf(stderr, "Host processing unavailable.\n");
-                    fprintf(stderr, "Missing video data packets before repair %llu. FEC blocks short %llu.\n",
-                            final.missing, final.shortBlocks);
+                    fprintf(stderr, "Video packet gaps %llu (%llu between blocks). FEC shortfalls %llu.\n",
+                            final.loss.missing, final.loss.unseen, final.loss.short_blocks);
                 }
             }
             fprintf(stderr, "Disconnected. No quit request was sent to the host.\n");

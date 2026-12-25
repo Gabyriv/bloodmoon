@@ -47,8 +47,8 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     exit 1
 fi
 
-if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_frame_fec_status >/dev/null; then
-    echo "Missing video FEC reports from Moonlight." >&2
+if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_queue_video_packet >/dev/null; then
+    echo "Missing video packet measurements from Moonlight." >&2
     exit 1
 fi
 

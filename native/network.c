@@ -1,6 +1,5 @@
 #include "network.h"
-#include <Video.h> // Moonlight's SS_FRAME_FEC_STATUS
-#include <arpa/inet.h>
+#include <RtpVideoQueue.h>
 #include <os/lock.h>
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
@@ -32,20 +31,18 @@ BMNetwork bm_network_snapshot(void) {
     return snapshot;
 }
 
-// The pinned core reports data missing at repair or abandonment in big
-// endian. Count only data packets, including ones parity can repair. Whole
-// missing frames have no report. Always pass the original feedback through.
-extern void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS status);
-
-void bm_frame_fec_status(PSS_FRAME_FEC_STATUS status) {
-    uint16_t total = ntohs(status->totalDataPackets);
-    uint16_t received = ntohs(status->receivedDataPackets);
-    if (received < total) {
-        uint16_t missing = total - received;
+// VideoStream.c owns the queue on one receive thread. Only inspect the
+// core's counters. The packet and entry can be consumed by RtpvAddPacket.
+int bm_queue_video_packet(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_QUEUE_ENTRY entry) {
+    uint16_t last = (uint16_t)queue->bufferHighestSequenceNumber;
+    uint32_t expected = queue->bufferDataPackets;
+    uint32_t data = queue->receivedDataPackets, parity = queue->receivedParityPackets;
+    int result = RtpvAddPacket(queue, packet, length, entry);
+    // A single accepted packet in the new block closes the previous one.
+    if (result == RTPF_RET_QUEUED && queue->receivedDataPackets + queue->receivedParityPackets == 1) {
         os_unfair_lock_lock(&lock);
-        network.missing += missing;
-        if (missing > ntohs(status->receivedParityPackets)) network.shortBlocks++;
+        bm_packet_loss(&network.loss, last, (uint16_t)queue->bufferLowestSequenceNumber, expected, data, parity);
         os_unfair_lock_unlock(&lock);
     }
-    connectionSendFrameFecStatus(status);
+    return result;
 }

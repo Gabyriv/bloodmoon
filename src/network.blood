@@ -92,6 +92,44 @@ test "media rate accounts for both wraps, delayed sampling and short final inter
     assert t.bytes == 2750000 && t.mbps == 12.0 && t.peak == 8.0 && t.fps == 2.0
 }
 
+// Inspect each block once when Moonlight accepts the next block. The
+// completed block's data counters exclude synthetic repairs. Its sequence
+// range already includes parity, which the core can skip after decoding.
+// A gap between ranges represents packets in completely unseen blocks.
+@repr(C) @derive(Copy)
+pub struct PacketLoss {
+    missing: u64 = 0
+    unseen: u64 = 0
+    short_blocks: u64 = 0
+}
+
+@export("bm_packet_loss")
+pub fn packet_loss(mut loss: PacketLoss, last: u16, next: u16, expected: u32, data: u32, parity: u32) {
+    if expected == 0 || data > expected { return }
+    let gap = next.wrapping_sub(last.wrapping_add(1))
+    if gap < 32768 {
+        loss.unseen += gap.to_u64()
+        loss.missing += gap.to_u64()
+    }
+    let missing = expected - data
+    loss.missing += missing.to_u64()
+    if missing > parity { loss.short_blocks += 1 }
+}
+
+test "loss includes wholly skipped blocks and distinguishes repair from failure" {
+    let loss = PacketLoss {}
+    packet_loss(mut loss, 0, 50, 0, 0, 0)
+    packet_loss(mut loss, 65535, 0, 7, 7, 0)
+    assert loss.missing == 0
+    packet_loss(mut loss, 5, 6, 7, 4, 3)
+    assert loss.missing == 3 && loss.short_blocks == 0 && loss.unseen == 0
+    packet_loss(mut loss, 65533, 3, 10, 8, 1)
+    assert loss.missing == 10 && loss.short_blocks == 1 && loss.unseen == 5
+    packet_loss(mut loss, 100, 90, 5, 5, 0)
+    packet_loss(mut loss, 100, 200, 1, 2, 0)
+    assert loss.missing == 10
+}
+
 // Changing Sunshine's negotiated rate requires resuming the active app.
 // Require four bad intervals after settling, and cool down for longer on
 // the second attempt. Never infer congestion from low FPS or local drops.

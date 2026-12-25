@@ -37,7 +37,7 @@ static NSTextField *field(NSString *text, NSFont *font, NSColor *color, NSRect f
                      accent, NSMakeRect(145, 13, 166, 19));
     _warning.alignment = NSTextAlignmentCenter;
     [self addSubview:_warning];
-    NSArray *names = @[@"Incoming", @"Media rate", @"Network RTT", @"Frame jitter", @"Missing packets", @"FEC blocks short",
+    NSArray *names = @[@"Incoming", @"Media rate", @"Network RTT", @"Frame jitter", @"Packet gaps", @"FEC shortfalls",
                        @"Host avg", @"Decode avg", @"Display wait avg", @"Frame gaps", @"Renderer drops", @"Audio underruns"];
     NSMutableArray *fields = [NSMutableArray array];
     for (NSUInteger i = 0; i < names.count; i++) {

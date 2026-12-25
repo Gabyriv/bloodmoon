@@ -1,31 +1,33 @@
 #include "network.h"
-#include <Video.h>
-#include <arpa/inet.h>
+#include <RtpVideoQueue.h>
 #undef NDEBUG // Moonlight's private platform headers disable assertions.
 #include <assert.h>
 
-extern void bm_frame_fec_status(PSS_FRAME_FEC_STATUS status);
-static PSS_FRAME_FEC_STATUS forwarded;
+extern int bm_queue_video_packet(PRTP_VIDEO_QUEUE, PRTP_PACKET, int, PRTPV_QUEUE_ENTRY);
 static int calls;
+static RTP_PACKET original;
+static RTPV_QUEUE_ENTRY item;
 
-void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS status) {
-    forwarded = status;
+// Simulate the core switching to the next block. A rejected packet must
+// never publish a sample, even with a single packet in the current block.
+int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_QUEUE_ENTRY entry) {
+    assert(packet == &original && entry == &item && length == 1008);
     calls++;
+    if (calls == 1) return RTPF_RET_REJECTED;
+    queue->bufferLowestSequenceNumber = 104;
+    queue->receivedDataPackets = 1;
+    queue->receivedParityPackets = 0;
+    return RTPF_RET_QUEUED;
 }
 
 int main(void) {
     bm_network_reset();
-    SS_FRAME_FEC_STATUS status = { .totalDataPackets = htons(201), .receivedDataPackets = htons(198),
-                                   .receivedParityPackets = htons(3) };
-    SS_FRAME_FEC_STATUS original = status;
-    bm_frame_fec_status(&status);
-    assert(calls == 1 && forwarded == &status && !memcmp(&status, &original, sizeof(status)));
-    assert(bm_network_snapshot().missing == 3 && !bm_network_snapshot().shortBlocks);
-    status.receivedParityPackets = htons(2);
-    bm_frame_fec_status(&status);
-    status.receivedDataPackets = htons(202);
-    bm_frame_fec_status(&status);
-    assert(calls == 3 && bm_network_snapshot().missing == 6 && bm_network_snapshot().shortBlocks == 1);
+    RTP_VIDEO_QUEUE q = { .bufferHighestSequenceNumber = 99, .bufferDataPackets = 5, .receivedDataPackets = 1 };
+    assert(bm_queue_video_packet(&q, &original, 1008, &item) == RTPF_RET_REJECTED);
+    assert(calls == 1 && bm_network_snapshot().loss.missing == 0);
+    assert(bm_queue_video_packet(&q, &original, 1008, &item) == RTPF_RET_QUEUED);
+    bloodmoon_PacketLoss loss = bm_network_snapshot().loss;
+    assert(calls == 2 && loss.missing == 8 && loss.unseen == 4 && loss.short_blocks == 1);
     bm_network_frame(&(DECODE_UNIT){ .frameNumber = 5, .frameHostProcessingLatency = 20 });
     bm_network_frame(&(DECODE_UNIT){ .frameNumber = 8 });
     bm_network_status(CONN_STATUS_POOR);
@@ -33,6 +35,6 @@ int main(void) {
     assert(snapshot.poor && snapshot.delivery.frames == 2 && snapshot.delivery.gaps == 2);
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset();
-    assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().missing);
+    assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
     return 0;
 }

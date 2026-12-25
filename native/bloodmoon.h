@@ -227,6 +227,19 @@ _Static_assert(sizeof(bloodmoon_Motion) == 16, "bloodmoon_Motion size mismatch")
 _Static_assert(_Alignof(bloodmoon_Motion) == 8, "bloodmoon_Motion alignment mismatch");
 #endif
 
+typedef struct bloodmoon_PacketLoss {
+    uint64_t missing;
+    uint64_t unseen;
+    uint64_t short_blocks;
+} bloodmoon_PacketLoss;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_PacketLoss) == 24, "bloodmoon_PacketLoss size mismatch");
+static_assert(alignof(bloodmoon_PacketLoss) == 8, "bloodmoon_PacketLoss alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_PacketLoss) == 24, "bloodmoon_PacketLoss size mismatch");
+_Static_assert(_Alignof(bloodmoon_PacketLoss) == 8, "bloodmoon_PacketLoss alignment mismatch");
+#endif
+
 typedef int32_t bloodmoon_PairStep;
 enum {
     bloodmoon_PairStep_Abort = 0,
@@ -369,6 +382,7 @@ extern bloodmoon_VideoProfile bm_limit_video(const bloodmoon_VideoProfile *video
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
 extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double dy, int32_t wheel, int32_t precise);
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
+extern void bm_packet_loss(bloodmoon_PacketLoss *loss, uint16_t last, uint16_t next, uint32_t expected, uint32_t data, uint32_t parity);
 extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_server_pin);
 extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t codec, int32_t hdr, int32_t mbps);
 extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, int32_t retryable, int32_t woke);
