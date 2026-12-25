@@ -187,17 +187,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 }
 
 - (void)displayFrame:(CADisplayLink *)link {
-    double tick = link.timestamp;
-    _lastRefresh = tick;
-    double deadline = link.targetTimestamp;
-    uint32_t delay = bm_video_present(deadline);
-    if (!delay) return;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
-        // Ignore a late dispatch after another tick or a disconnect.
-        if (self->_displayLink == link && self->_lastRefresh == tick && CACurrentMediaTime() < deadline) {
-            bm_video_present(0);
-        }
-    });
+    _lastRefresh = link.timestamp;
+    bm_video_present(link.targetTimestamp);
 }
 
 - (NSString *)videoDescription {
@@ -369,6 +360,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _result = result;
     [_timer invalidate];
     [_displayLink invalidate];
+    bm_video_cancel_wait();
     _displayLink = nil;
     _window.title = @"Bloodmoon — Disconnecting…";
     if (!_connected) LiInterruptConnection();

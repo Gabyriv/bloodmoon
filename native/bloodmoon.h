@@ -378,6 +378,7 @@ extern bloodmoon_HostPoint bm_host_point(double x, double y, double width, doubl
 extern bloodmoon_HostTask bm_host_task(bloodmoon_HostEvent event, int32_t paired);
 extern bloodmoon_GamepadSlot bm_join_gamepad(uint16_t mask);
 extern bloodmoon_KeyEvent bm_key_event(bloodmoon_Keyboard *k, uint16_t code, uint8_t down, uint64_t flags, int32_t repeated);
+extern double bm_late_deadline(double now, double deadline, double last);
 extern bloodmoon_VideoProfile bm_limit_video(const bloodmoon_VideoProfile *video, int32_t bandwidth, int32_t upscale);
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
 extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double dy, int32_t wheel, int32_t precise);
@@ -388,7 +389,6 @@ extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t co
 extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, int32_t retryable, int32_t woke);
 extern int32_t bm_refresh_due(double now, double last_refresh);
 extern bloodmoon_RefreshRange bm_refresh_range(int32_t requested, int32_t peak);
-extern uint32_t bm_retry_delay_ns(double now, double deadline, double last);
 extern int32_t bm_running_app(const uint8_t *state_ptr, size_t state_len, int32_t game);
 extern bloodmoon_Endpoint bm_saved_endpoint(const uint8_t *file_ptr, size_t file_len);
 extern int32_t bm_select_app(int32_t chosen, int32_t id, int32_t same_title, int32_t numeric, int32_t gui_id);

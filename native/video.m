@@ -14,6 +14,10 @@ static bool showingHDR;
 static CMVideoDimensions dimensions;
 static double firstSubmission, lastSubmission, totalWait;
 static _Atomic(CMSampleBufferRef) pending;
+// The decoder consumes one wake request. Only the main thread can decide
+// whether the originating refresh is still valid when that wake runs.
+static _Atomic double waitingUntil;
+static double currentDeadline;
 static _Atomic uint64_t decoded, dropped;
 static _Atomic double meanDecodeMs;
 static uint64_t samples; // Serial decoder only, reset before starting it.
@@ -27,9 +31,14 @@ static void replacePending(CMSampleBufferRef frame) {
     CMSampleBufferRef old = atomic_exchange(&pending, frame);
     if (old && frame) atomic_fetch_add(&dropped, 1);
     if (old) CFRelease(old);
+    double expires = atomic_exchange(&waitingUntil, 0);
+    if (frame && expires) dispatch_async(dispatch_get_main_queue(), ^{
+        if (currentDeadline == expires && CACurrentMediaTime() < expires) bm_video_present(0);
+    });
 }
 
 void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
+    bm_video_cancel_wait();
     upscaler = scaler;
     replacePending(NULL);
     renderer = layer.sampleBufferRenderer;
@@ -72,18 +81,30 @@ static bloodmoon_FrameAction frameAction(void) {
                           renderer.requiresFlushToResumeDecoding, renderer.readyForMoreMediaData);
 }
 
-uint32_t bm_video_present(double deadline) {
+void bm_video_cancel_wait(void) {
+    currentDeadline = 0;
+    atomic_store(&waitingUntil, 0);
+}
+
+void bm_video_present(double deadline) {
+    bm_video_cancel_wait();
     if (!atomic_load(&pending)) {
-        return renderer && deadline > 0 ? bm_retry_delay_ns(CACurrentMediaTime(), deadline, lastSubmission) : 0;
+        if (!renderer || !deadline) return;
+        currentDeadline = bm_late_deadline(CACurrentMediaTime(), deadline, lastSubmission);
+        if (!currentDeadline) return;
+        atomic_store(&waitingUntil, currentDeadline);
+        // A frame may have arrived between checking the slot and arming.
+        if (!atomic_load(&pending)) return;
+        bm_video_cancel_wait();
     }
     bloodmoon_FrameAction action = frameAction();
     if (action == bloodmoon_FrameAction_Flush) {
         [renderer flush];
         action = frameAction();
     }
-    if (action != bloodmoon_FrameAction_Submit) return 0;
+    if (action != bloodmoon_FrameAction_Submit) return;
     CMSampleBufferRef frame = bm_video_take();
-    if (!frame) return 0;
+    if (!frame) return;
     [renderer enqueueSampleBuffer:frame];
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         atomic_fetch_add(&dropped, 1);
@@ -100,7 +121,6 @@ uint32_t bm_video_present(double deadline) {
         submitted++;
     }
     CFRelease(frame);
-    return 0;
 }
 
 int bm_video_setup(int format, int w, int h, int fps, void *context, int flags) {

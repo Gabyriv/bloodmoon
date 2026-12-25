@@ -122,24 +122,19 @@ test "hidden playback can make decoder progress but a visible stall times out" {
     assert tick(mut mini, 14.0, 50, 60, 0, 0, 0, 1) == .Wait
 }
 
-// When a decode finishes just after an empty refresh, the next decode can
-// overwrite it before the next refresh. Give that slot one more chance,
-// capped at 3 ms. Never delay a ready frame or poll an idle connection.
-@export("bm_retry_delay_ns")
-pub fn retry_delay_ns(now: f64, deadline: f64, last: f64) -> u32 {
-    let remaining = deadline - now
-    if last <= 0.0 || now < last || now - last > 0.1 || remaining < 0.002 { return 0 }
-    let delay = remaining * 0.4
-    if delay >= 0.003 { return 3000000 }
-    (delay * 1000000000.0).to_u32()
+// An empty refresh can accept one new frame until 1 ms before its
+// deadline. Never arm a wake during pauses or after the refresh expires.
+@export("bm_late_deadline")
+pub fn late_deadline(now: f64, deadline: f64, last: f64) -> f64 {
+    if last <= 0.0 || now < last || now - last > 0.1 || deadline - now < 0.002 { return 0.0 }
+    deadline - 0.001
 }
 
-test "a single late frame check fits inside the refresh and stops during pauses" {
-    assert retry_delay_ns(10.0, 10.0083, 9.99) == 3000000
-    let short = retry_delay_ns(10.0, 10.005, 9.99)
-    assert short >= 1999999 && short <= 2000001
-    assert retry_delay_ns(10.0, 10.001, 9.99) == 0
-    assert retry_delay_ns(10.0, 9.99, 9.99) == 0
-    assert retry_delay_ns(10.0, 10.0083, 9.8) == 0
-    assert retry_delay_ns(10.0, 10.0083, 0.0) == 0
+test "one late frame fits in this refresh and never wakes an idle connection" {
+    let expires = late_deadline(10.0, 10.0083, 9.99)
+    assert expires > 10.0072 && expires < 10.0074
+    assert late_deadline(10.0, 10.001, 9.99) == 0.0
+    assert late_deadline(10.0, 9.99, 9.99) == 0.0
+    assert late_deadline(10.0, 10.0083, 9.8) == 0.0
+    assert late_deadline(10.0, 10.0083, 0.0) == 0.0
 }

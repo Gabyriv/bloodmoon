@@ -137,9 +137,9 @@ static void checkPacing(void) {
     for (int i = 0; i < 12; i++) bm_video_present(0);
     assert(!sink.count && !bm_video_frames() && sink.flushes == 1 && bm_video_dropped() == 0);
     sink.ready = YES;
-    assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
-    assert(bm_video_present(CACurrentMediaTime() - 0.01) == 0);
-    assert(bm_video_present(0) == 0);
+    bm_video_present(CACurrentMediaTime() + 0.01);
+    bm_video_present(CACurrentMediaTime() - 0.01);
+    bm_video_present(0);
     assert(sink.count == 1 && sink.received == first && bm_video_frames() == 1);
     assert(bm_video_dimensions().width == 128 && bm_video_dimensions().height == 128);
     sink.ready = NO;
@@ -151,7 +151,23 @@ static void checkPacing(void) {
     sink.ready = YES;
     bm_video_present(0);
     assert(sink.count == 2 && bm_video_frames() == 2 && sink.received == second && bm_video_hdr());
+    // An empty refresh wakes on arrival. A cancelled or expired refresh
+    // never submits after teardown and leaves the newest frame pending.
+    bm_video_present(CACurrentMediaTime() + 0.5);
     assert(!bm_video_queue_image(first, false));
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(sink.count == 3 && sink.received == first);
+    bm_video_present(CACurrentMediaTime() + 0.5);
+    assert(!bm_video_queue_image(second, true));
+    bm_video_cancel_wait();
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(sink.count == 3);
+    bm_video_present(0);
+    assert(sink.count == 4 && sink.received == second);
+    bm_video_present(CACurrentMediaTime() - 1);
+    assert(!bm_video_queue_image(first, false));
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(sink.count == 4);
     bm_video_reset();
     bm_video_attach(nil, nil);
     assert(!bm_video_take());
@@ -160,7 +176,7 @@ static void checkPacing(void) {
     assert(!bm_video_dropped() && !bm_video_decoded() && !bm_video_decode_ms());
     assert(!bm_video_dimensions().width && !bm_video_dimensions().height);
     bm_video_attach(nil, nil);
-    assert(bm_video_present(CACurrentMediaTime() + 0.01) == 0);
+    bm_video_present(CACurrentMediaTime() + 0.01);
     CFRelease(first);
     CFRelease(second);
 }
