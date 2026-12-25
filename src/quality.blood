@@ -15,6 +15,7 @@ pub struct VideoProfile {
     formats: i32
     bandwidth: i32 = 0
     upscale: i32 = 0
+    sharpen: i32 = 0
 }
 
 // The library and CLI share presets. Zero Mbps selects the suggested rate,
@@ -49,19 +50,19 @@ fn profile(height: i32, fps: i32, codec: i32, hdr: i32, mbps: i32) -> VideoProfi
 // parity granularity, headers and short encoder bursts. This is a request
 // made to the host, not a traffic shaper. Preserve explicit lower rates.
 @export("bm_limit_video")
-pub fn limited_profile(video: VideoProfile, bandwidth: i32, upscale: i32) -> VideoProfile {
-    limit_video(video, bandwidth, upscale)
+pub fn limited_profile(video: VideoProfile, bandwidth: i32, upscale: i32, sharpen: i32) -> VideoProfile {
+    limit_video(video, bandwidth, upscale, sharpen)
 }
 
-fn limit_video(video: VideoProfile, bandwidth: i32, upscale: i32) -> VideoProfile {
+fn limit_video(video: VideoProfile, bandwidth: i32, upscale: i32, sharpen: i32) -> VideoProfile {
     let result = video
-    if upscale != 0 {
-        if video.height >= 2160 || (video.formats & (av1_10 | hevc10)) != 0 {
-            result.formats = 0
-            return result
-        }
-        result.upscale = 1
+    if (upscale != 0 && video.height >= 2160) ||
+       ((upscale != 0 || sharpen != 0) && (video.formats & (av1_10 | hevc10)) != 0) {
+        result.formats = 0
+        return result
     }
+    result.upscale = upscale
+    result.sharpen = sharpen
     if bandwidth == 0 { return result }
     if bandwidth < 3 || bandwidth > 200 {
         result.formats = 0
@@ -74,18 +75,29 @@ fn limit_video(video: VideoProfile, bandwidth: i32, upscale: i32) -> VideoProfil
 
 test "link budgets reserve headroom and keep the requested mode" {
     let uhd = profile(2160, 120, 3, 0, 0)
-    let low = limit_video(uhd, 10, 0)
+    let low = limit_video(uhd, 10, 0, 0)
     assert low.kbps == 7000 && low.bandwidth == 10 && low.formats == av1_8
     assert low.height == 2160 && low.fps == 120
-    assert limit_video(uhd, 0, 0).kbps == 100000
-    assert limit_video(uhd, 200, 0).kbps == 100000
-    assert limit_video(uhd, 2, 0).formats == 0 && limit_video(uhd, 201, 0).formats == 0
-    assert limit_video(profile(720, 120, 2, 0, 5), 10, 0).kbps == 5000
+    assert limit_video(uhd, 0, 0, 0).kbps == 100000
+    assert limit_video(uhd, 200, 0, 0).kbps == 100000
+    assert limit_video(uhd, 2, 0, 0).formats == 0 && limit_video(uhd, 201, 0, 0).formats == 0
+    assert limit_video(profile(720, 120, 2, 0, 5), 10, 0, 0).kbps == 5000
     assert profile(720, 60, 1, 0, 0).kbps == 8000
-    assert limit_video(uhd, 10, 1).formats == 0
-    assert limit_video(profile(1440, 60, 2, 1, 0), 10, 1).formats == 0
-    let scaled = limit_video(profile(1080, 120, 0, 0, 0), 10, 1)
+    assert limit_video(uhd, 10, 1, 0).formats == 0
+    assert limit_video(profile(1440, 60, 2, 1, 0), 10, 1, 0).formats == 0
+    let scaled = limit_video(profile(1080, 120, 0, 0, 0), 10, 1, 0)
     assert scaled.upscale == 1 && scaled.height == 1080 && scaled.kbps == 7000
+}
+
+test "SDR detail adjustment never changes the transmission format or bitrate" {
+    let source = profile(1080, 120, 2, 0, 0)
+    let native = limit_video(source, 10, 0, 1)
+    assert native.sharpen == 1 && native.upscale == 0
+    assert native.formats == hevc8 && native.kbps == 7000 && native.fps == 120
+    let scaled = limit_video(source, 10, 1, 1)
+    assert scaled.sharpen == 1 && scaled.upscale == 1 && scaled.height == 1080
+    assert limit_video(profile(2160, 60, 3, 0, 0), 0, 0, 1).formats == av1_8
+    assert limit_video(profile(1080, 60, 2, 1, 0), 10, 0, 1).formats == 0
 }
 
 test "stream presets scale bitrate and never silently downgrade HDR" {

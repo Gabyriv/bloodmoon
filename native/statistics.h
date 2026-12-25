@@ -9,6 +9,8 @@ typedef struct {
     BOOL poor;
     uint32_t rttMs;
     uint64_t gaps, drops;
+    uint64_t paired, busy, rejected, surfaceDrops;
+    double maxWaitMs;
     int64_t underruns;
     BOOL hostAudio;
 } BMStatistics;

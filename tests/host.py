@@ -240,7 +240,7 @@ def run(state, server, plain):
     assert gui("adapt-resume", 42) == validated + ["/resume"]
     saved = plistlib.loads(gui_profile.read_bytes())
     assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0, "bandwidth": 10, "adapt": 1, "upscale": 0,
-                                 "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
+                                 "sharpen": 1, "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
     # Malformed video settings must not disable view-only.
     saved["settings"]["codec"] = ["invalid"]
     gui_profile.write_bytes(plistlib.dumps(saved))

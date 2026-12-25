@@ -16,7 +16,7 @@ pub fn refresh_due(now: f64, last_refresh: f64) -> i32 {
     if now - last_refresh > 0.1 { 1 } else { 0 }
 }
 
-// Only take the most recent pending frame if the renderer can consume it.
+// Only take a pending frame if the renderer can consume it.
 // Recheck readiness after a flush, without entering a retry loop.
 @repr(C, i32) @derive(Copy, Eq)
 pub enum FrameAction { Hold, Flush, Submit }
@@ -26,6 +26,39 @@ pub fn frame_action(failed: i32, needs_flush: i32, ready: i32) -> FrameAction {
     if failed != 0 || needs_flush != 0 { return .Flush }
     if ready == 0 { return .Hold }
     .Submit
+}
+
+// Recover a pair that landed in one display interval. Never prefill a
+// queue, keep a backlog at a steady cadence or buffer for a slower screen.
+// At the decision point the older image must be less than one source
+// interval old, the newer at most half an interval old.
+@export("bm_keep_burst")
+pub fn keep_burst(fps: i32, older: f64, newer: f64, now: f64, refresh: f64) -> i32 {
+    if fps != 60 && fps != 120 { return 0 }
+    let interval = 1.0 / fps.to_f64()
+    // Allow slight variation in display targets, including 59.94 Hz.
+    if refresh > 0.0 && refresh <= 1.05 * interval &&
+       older > 0.0 && older < newer && newer <= now &&
+       newer - older < 0.75 * interval && now - older < interval &&
+       now - newer <= 0.5 * interval { return 1 }
+    0
+}
+
+test "only fresh bursts can borrow a second display opportunity" {
+    for fps in [60i32, 120] {
+        let t = 1.0 / fps.to_f64()
+        assert keep_burst(fps, 1.0, 1.0 + 0.4 * t, 1.0 + 0.8 * t, t) == 1
+        assert keep_burst(fps, 1.0, 1.0 + 0.9 * t, 1.0 + 0.95 * t, t) == 0
+        assert keep_burst(fps, 1.0, 1.0 + 0.2 * t, 1.0 + 0.8 * t, t) == 0
+        assert keep_burst(fps, 1.0, 1.0 + 0.7 * t, 1.0 + 1.1 * t, t) == 0
+        assert keep_burst(fps, 1.0, 1.0 + 0.4 * t, 1.0 + 0.8 * t, 2.0 * t) == 0
+        assert keep_burst(fps, 1.0, 1.0 + 0.4 * t, 1.0 + 0.8 * t, 1.2 * t) == 0
+        assert keep_burst(fps, 1.0, 1.0 + 0.4 * t, 1.0 + 0.8 * t, 1.001 * t) == 1
+        assert keep_burst(fps, 1.0, 1.0 + 0.4 * t, 1.0 + 0.8 * t, 0.0) == 0
+    }
+    assert keep_burst(0, 1.0, 1.001, 1.002, 0.016) == 0
+    assert keep_burst(60, 1.0, 1.002, 1.001, 0.016) == 0
+    assert keep_burst(60, 1.002, 1.0, 1.003, 0.016) == 0
 }
 
 @export("bm_sequence_gap")

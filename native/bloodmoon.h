@@ -206,12 +206,13 @@ typedef struct bloodmoon_VideoProfile {
     int32_t formats;
     int32_t bandwidth;
     int32_t upscale;
+    int32_t sharpen;
 } bloodmoon_VideoProfile;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(bloodmoon_VideoProfile) == 24, "bloodmoon_VideoProfile size mismatch");
+static_assert(sizeof(bloodmoon_VideoProfile) == 28, "bloodmoon_VideoProfile size mismatch");
 static_assert(alignof(bloodmoon_VideoProfile) == 4, "bloodmoon_VideoProfile alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(bloodmoon_VideoProfile) == 24, "bloodmoon_VideoProfile size mismatch");
+_Static_assert(sizeof(bloodmoon_VideoProfile) == 28, "bloodmoon_VideoProfile size mismatch");
 _Static_assert(_Alignof(bloodmoon_VideoProfile) == 4, "bloodmoon_VideoProfile alignment mismatch");
 #endif
 
@@ -377,9 +378,10 @@ extern int32_t bm_host_formats(int32_t requested, int32_t codecs, int32_t height
 extern bloodmoon_HostPoint bm_host_point(double x, double y, double width, double height, int16_t video_w, int16_t video_h, int32_t dragging);
 extern bloodmoon_HostTask bm_host_task(bloodmoon_HostEvent event, int32_t paired);
 extern bloodmoon_GamepadSlot bm_join_gamepad(uint16_t mask);
+extern int32_t bm_keep_burst(int32_t fps, double older, double newer, double now, double refresh);
 extern bloodmoon_KeyEvent bm_key_event(bloodmoon_Keyboard *k, uint16_t code, uint8_t down, uint64_t flags, int32_t repeated);
 extern double bm_late_deadline(double now, double deadline, double last);
-extern bloodmoon_VideoProfile bm_limit_video(const bloodmoon_VideoProfile *video, int32_t bandwidth, int32_t upscale);
+extern bloodmoon_VideoProfile bm_limit_video(const bloodmoon_VideoProfile *video, int32_t bandwidth, int32_t upscale, int32_t sharpen);
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
 extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double dy, int32_t wheel, int32_t precise);
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
