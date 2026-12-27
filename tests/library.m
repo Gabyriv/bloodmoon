@@ -304,6 +304,121 @@ static void testSidebar(BMLibrary *library) {
     drain();
 }
 
+static NSArray<BMApp *> *makeApps(int count, int first, NSString *prefix) {
+    NSMutableArray *apps = [NSMutableArray array];
+    for (int i = 0; i < count; ++i) {
+        // Mix in a desktop, two apps with one name, and a name wider than the row.
+        NSString *name = [NSString stringWithFormat:@"%@ %d", prefix, i];
+        if (i % 7 == 1) name = @"desktop";
+        if (i % 7 == 2 || i % 7 == 3) name = @"Twin";
+        if (i % 7 == 4) name = [name stringByPaddingToLength:400 withString:@" and a long name" startingAtIndex:0];
+        BMApp *app = [BMApp new];
+        [app setValue:name forKey:@"name"];
+        [app setValue:@(first + i) forKey:@"identifier"];
+        [apps addObject:app];
+    }
+    return apps;
+}
+
+// Check every visible row, then press its button. Return the cards on screen.
+static NSArray<NSView *> *checkRows(BMLibrary *library, NSArray<BMApp *> *apps, int running, NSMutableArray *started) {
+    [root layoutSubtreeIfNeeded];
+    NSTableView *table = find(root, @"apps");
+    assert(table.numberOfRows == (NSInteger)apps.count);
+    NSMutableArray *cards = [NSMutableArray array];
+    NSRange rows = [table rowsInRect:table.visibleRect];
+    assert(rows.length);
+    for (NSUInteger row = rows.location; row < NSMaxRange(rows); ++row) {
+        BMApp *app = apps[row];
+        BOOL resume = running && app.identifier == running;
+        NSString *verb = resume ? @"Resume" : @"Play";
+        NSView *card = [table viewAtColumn:0 row:row makeIfNecessary:YES];
+        [cards addObject:card];
+        NSTextField *title = find(card, app.name);
+        NSButton *play = find(card, verb);
+        assert(title && [title.toolTip isEqual:app.name]);
+        assert(play && play.enabled == (resume || !running) && !play.state && (play.bezelColor != nil) == resume);
+        NSString *spoken = [NSString stringWithFormat:@"%@ %@", verb, app.name];
+        assert([play.accessibilityLabel isEqual:spoken]);
+        NSImageView *icon = nil;
+        for (NSView *view in title.superview.subviews)
+            if ([view isKindOfClass:NSImageView.class]) icon = (NSImageView *)view;
+        assert([icon.contentTintColor isEqual:resume ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor]);
+        NSString *symbol = [app.name isEqual:@"desktop"] ? @"display" : @"gamecontroller";
+        NSString *described = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil].accessibilityDescription;
+        assert(described && [icon.image.accessibilityDescription isEqual:described]);
+
+        [started removeAllObjects];
+        [play performClick:nil];
+        if (play.enabled) assert([started isEqual:(@[@(app.identifier), @(resume)])]);
+        else assert(!started.count);
+        [library setValue:[BMHost new] forKey:@"request"]; // Busy: the same press does nothing.
+        [started removeAllObjects];
+        [play performClick:nil];
+        assert(!started.count);
+        [library setValue:nil forKey:@"request"];
+    }
+    return cards;
+}
+
+static void scrollTo(CGFloat y) {
+    NSTableView *table = find(root, @"apps");
+    NSClipView *clip = (NSClipView *)table.superview;
+    [clip scrollToPoint:NSMakePoint(0, MAX(0, MIN(y, NSHeight(table.frame) - NSHeight(clip.bounds))))];
+    [table.enclosingScrollView reflectScrolledClipView:clip];
+    [root layoutSubtreeIfNeeded];
+}
+
+static void testRows(BMLibrary *library) {
+    NSMutableArray *started = [NSMutableArray array];
+    replace(BMLibrary.class, NSSelectorFromString(@"connectSession:"), ^(BMLibrary *target, BOOL resume) {
+        BMApp *app = [target valueForKey:@"sessionApp"];
+        [started addObjectsFromArray:@[@(app.identifier), @(resume)]];
+        [target setValue:nil forKey:@"sessionApp"];
+    });
+    [library setValue:[BMEndpoint parse:@"studio.local"] forKey:@"selected"];
+    for (NSNumber *count in @[@5, @50, @500, @5000]) {
+        NSArray *apps = makeApps(count.intValue, 1000, @"App"), *other = makeApps(count.intValue / 2 + 1, 9000, @"Other");
+        // Nothing running, the first app, and an app this host does not list.
+        for (NSNumber *running in @[@0, @1000, @7, @0]) {
+            [library displayApps:apps running:running.intValue];
+            NSMutableSet *cards = [NSMutableSet set]; // Retained, so an address cannot repeat.
+            NSUInteger visible = checkRows(library, apps, running.intValue, started).count;
+            for (NSNumber *y in @[@40, @300, @700, @1100, @1500, @1900, @(CGFLOAT_MAX), @(count.intValue * 35), @300, @0]) {
+                scrollTo(y.doubleValue);
+                [cards addObjectsFromArray:checkRows(library, apps, running.intValue, started)];
+            }
+            // Building new cards while scrolling drops frames.
+            if (cards.count > 3 * visible + 3) NSLog(@"%@ apps used %lu cards for %lu rows", count, cards.count, visible);
+            assert(cards.count <= 3 * visible + 3);
+        }
+        [library displayApps:other running:9000];
+        checkRows(library, other, 9000, started);
+        scrollTo(CGFLOAT_MAX);
+        checkRows(library, other, 9000, started);
+    }
+    // The running app moves to the top. Its old neighbors must not keep its button.
+    NSArray<BMApp *> *apps = makeApps(50, 1000, @"App");
+    [library displayApps:apps running:1030];
+    NSMutableArray *ordered = apps.mutableCopy;
+    [ordered removeObjectAtIndex:30];
+    [ordered insertObject:apps[30] atIndex:0];
+    checkRows(library, ordered, 1030, started);
+    scrollTo(1500);
+    checkRows(library, ordered, 1030, started);
+    scrollTo(0);
+    checkRows(library, ordered, 1030, started);
+
+    // One press leaves a button's state on. The next app to use the card starts with it off.
+    [library displayApps:apps running:0];
+    [root layoutSubtreeIfNeeded];
+    [(NSButton *)find([(NSTableView *)find(root, @"apps") viewAtColumn:0 row:0 makeIfNecessary:YES], @"Play") performClick:nil];
+    for (NSNumber *y in @[@700, @1400, @2100, @0]) {
+        scrollTo(y.doubleValue);
+        checkRows(library, apps, 0, started);
+    }
+}
+
 static void settle(void) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 }
@@ -387,6 +502,10 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"sidebar"]) {
             testSidebar(library);
+            return 0;
+        }
+        if ([mode isEqual:@"rows"]) {
+            testRows(library);
             return 0;
         }
         if ([mode isEqual:@"cancel"]) {
