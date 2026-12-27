@@ -677,7 +677,7 @@ static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableVie
     assert([settings isEqual:[library valueForKey:@"settings"]]);
 }
 
-extern _Atomic int bm_test_lookup;
+extern _Atomic int bm_test_lookup, bm_test_connects;
 static int launches;
 
 static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
@@ -706,6 +706,7 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     NSArray<NSString *> *words = [mode componentsSeparatedByString:@"-"];
     NSString *act = words[1], *phase = words.lastObject;
+    const BOOL silent = [words containsObject:@"ignore"];
     Method method = class_getInstanceMethod(BMHost.class,
         @selector(launch:selection:appID:resumeOnly:hostAudio:config:server:));
     int (*launch)(id, SEL, id, id, int, BOOL, BOOL, void *, void *) = (void *)method_getImplementation(method);
@@ -721,16 +722,17 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     [start sendAction:start.action to:start.target];
     [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
     waitFor(@"Waiting for wake…");
-    launches = 0;
+    launches = bm_test_connects = 0;
     tell("down");
     if ([phase isEqual:@"name"]) bm_test_lookup = 1;
     if ([phase isEqual:@"lookup"]) bm_test_lookup = 2;
     [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
     waitFor(@"Reconnecting in 1 s…");
-    // Leave the last second in which a try may start.
-    if ([act isEqual:@"never"]) [library setValue:@(uptime() - 77.8) forKey:@"lostAt"];
+    // Skip ahead: to the last tries of the search, or to the end of the limit.
+    double skip = [act isEqual:@"late"] ? (silent ? 30 : 29.5) : [act isEqual:@"over"] ? 77.8 : 0;
+    if (skip) [library setValue:@(uptime() - skip) forKey:@"lostAt"];
     // The first attempt can end between two looks at the screen in these.
-    BOOL brief = [act isEqual:@"lose"] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"]);
+    BOOL brief = [@[@"lose", @"over"] containsObject:act] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"]);
     if (!brief) waitFor(@"Reconnecting…");
     NSButton *cancel = find(root, @"Cancel");
     assert(cancel.enabled);
@@ -764,7 +766,37 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         waitFor(@"Reconnecting in 2 s…");
         assert(launches == 1);
         tell("answer");
-    } else if (![act isEqual:@"never"] && ![act isEqual:@"slow"] && ![act isEqual:@"lose"]) {
+    } else if ([act isEqual:@"late"] && [phase isEqual:@"last"]) {
+        // The host returns with the search still on, but nearly over.
+        while (uptime() - [[library valueForKey:@"lostAt"] doubleValue] < (silent ? 31.6 : 31.2)) run(0.02);
+        assert(find(root, @"Reconnecting…") && find(root, @"Cancel") == cancel && launches == 1);
+        tell("answer");
+    } else if ([act isEqual:@"late"] || [act isEqual:@"never"]) {
+        // The search is over. Each later attempt makes one try after its delay.
+        waitUntil(@"Reconnecting in 2 s…", 40);
+        int searched = bm_test_connects;
+        assert(launches == 1 && searched <= (silent ? 7 : 63));
+        if ([phase isEqual:@"wake"]) {
+            [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+            [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+            waitFor(@"Reconnecting in 1 s…");
+            waitFor(@"Reconnecting…");
+            run(1.3);
+            assert(find(root, @"Reconnecting…") && launches == 2 && bm_test_connects > searched + !silent);
+            tell("answer");
+        } else {
+            int missed = 3;
+            if ([act isEqual:@"late"]) {
+                NSString *delay = [NSString stringWithFormat:@"Reconnecting in %@ s…", phase];
+                waitUntil(delay, 20);
+                missed = launches - 1;
+                tell("answer");
+            }
+            waitUntil(@"Connection failed", 40);
+            BOOL found = [act isEqual:@"late"];
+            assert(launches == 1 + missed + found && bm_test_connects == searched + missed + 3 * found);
+        }
+    } else if (![act isEqual:@"never"] && ![act isEqual:@"over"] && ![act isEqual:@"slow"] && ![act isEqual:@"lose"]) {
         run(1.3);
         // One steady message, with the same button, however many tries fail.
         assert(find(root, @"Reconnecting…") && find(root, @"Cancel") == cancel && launches == 1);
@@ -782,16 +814,15 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         if ([phase isEqual:@"idle"]) end = @"No app is running. Refresh the app list to launch it.";
         if ([phase isEqual:@"other"]) end = @"Another app is active. Resume it or quit it in Sunshine before switching apps.";
     }
-    if ([act isEqual:@"never"]) end = [phase isEqual:@"refuse"] ?
-        @"Couldn’t reach Sunshine. Check the address, local network access and host status." :
-        @"The request timed out. Check Sunshine and try again.";
+    if ([act isEqual:@"never"] || [act isEqual:@"over"]) end = silent ?
+        @"The request timed out. Check Sunshine and try again." :
+        @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
     waitUntil(@"Connection failed", 30);
     waitFor(end);
-    if ([act isEqual:@"never"]) {
-        // The limit is over for every attempt. No backoff follows.
-        double waited = uptime() - [[library valueForKey:@"lostAt"] doubleValue];
-        assert(launches == 1 && waited > 79.2 && waited < ([phase isEqual:@"refuse"] ? 81 : 86));
-    }
+    double waited = uptime() - [[library valueForKey:@"lostAt"] doubleValue];
+    if ([act isEqual:@"never"]) assert(waited > (silent ? 64 : 45) && waited < (silent ? 67 : 48));
+    // The limit is over for every attempt. No backoff follows.
+    if ([act isEqual:@"over"]) assert(launches == 1 && bm_test_connects == 1 && waited < (silent ? 85 : 80));
 }
 
 int main(int argc, const char **argv) {

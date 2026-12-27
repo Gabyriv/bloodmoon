@@ -75,10 +75,10 @@ before changing these options. Relative mouse takes effect when you click
 to take control. You can also change it with **⌘G** while playing.
 
 After a network interruption, the Mac app tries to resume the same app after
-a second. If it can’t reach the computer, it looks again twice a second for up
-to 80 seconds. If the computer answers but the stream doesn’t start, it tries
-again after 2, 4 and 8 seconds. Stable playback for 15 seconds starts the count
-over. Sleep releases input and pauses recovery until the Mac wakes. Use
+a second. If it can’t reach the computer, it looks again twice a second during
+the first 32 seconds. After that, or if the computer answers but the stream
+doesn’t start, it tries again after 2, 4 and 8 seconds. Stable playback for 15
+seconds starts the count over. Sleep releases input and pauses recovery until the Mac wakes. Use
 **Cancel** to stop retrying. A different active app, changed pairing or
 closed session stops recovery. Click the video again to take control.
 

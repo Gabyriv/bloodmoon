@@ -219,22 +219,28 @@ The peer address is never saved for the next attempt.
 
 After a wake or an outage the network often needs a few seconds. If
 `/applist` or `/serverinfo` never gets a TCP connection, nothing can have
-reached Sunshine, so the same attempt starts over after half a second. It reads
-the pairing again before each look, so a host that returns still goes through
-every check. A refusing host sees at most 120 connections a minute. For a
-silent host each look keeps its 5-second timeout, so a slow handshake is never
-cut short and the kernel repeats the SYN meanwhile. That makes at most 12
-connections a minute.
+reached Sunshine, so the same attempt starts over after half a second. This
+search lasts for the first 32 seconds of a recovery. It reads the pairing again
+before each look, so a host that returns still goes through every check. A
+refusing host sees at most 63 connections in that time. For a silent host each
+look keeps its 5-second timeout, so a slow handshake is never cut short and the
+kernel repeats the SYN meanwhile. That makes at most 7.
+
+The window covers hosts that return within 30 seconds. A refusing host then
+meets a try within half a second, and a silent one meets the try that starts at
+31 seconds. A read that finds no host later ends its attempt, and the remaining
+attempts make one try each.
 
 Every other failure uses the schedule of 1, 2, 4 and 8 seconds. That includes
 a read that connected, and every failure of `/resume`, even a refused
 connection. One attempt therefore never sends `/resume` twice.
 
-All attempts share one limit of 100 seconds without a stream. A look or an
-attempt starts only if its slowest course of 20 seconds still fits, so a host
-that stays away ends the recovery after 80 to 85 seconds. The limit leaves room
-for four attempts that each take their longest, 95 seconds with the delays.
-Time spent starting or playing a stream doesn’t count. A wake starts over.
+All attempts share one limit of 100 seconds without a stream. An attempt starts
+only if its slowest course of 20 seconds still fits. The limit leaves room for
+four attempts that each take their longest, 95 seconds with the delays. A host
+that stays away ends the recovery sooner: after about 46 seconds if it refuses
+connections and 65 if it is silent. Time spent starting or playing a stream
+doesn’t count. A wake or a stable stream starts both times over.
 
 libcurl waits for an unfinished name lookup when it cleans up. During recovery
 that cleanup moves to a background queue, so **Cancel**, quitting and sleep

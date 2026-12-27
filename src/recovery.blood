@@ -16,6 +16,11 @@ pub struct Reconnect {
 // of those and the delays below take 95 s, so all four attempts always fit.
 const recovery_limit: f64 = 100.0
 const slowest_try: f64 = 20.0
+// The part of it, from the same start, in which to search twice a second. A
+// host that returns within 30 s must meet one more try. A refusing host's next
+// one is at most half a second later. A silent host's tries start at 1, 6 and
+// so on to 31 s. The rest is room for a slow Mac to fall behind.
+const search_window: f64 = 32.0
 
 fn fits(start: f64) -> bool { start + slowest_try <= recovery_limit }
 
@@ -36,11 +41,12 @@ pub fn reconnect(attempt: i32, played: f64, waited: f64, retryable: i32, woke: i
 
 // A read never reached the host, so the network or the computer is still
 // coming back. Start tries half a second apart within the same attempt. A
-// silent host already takes 5 s for each. Return the pause, or -1 to stop.
+// silent host already takes 5 s for each. Return the pause, or -1 once the
+// window is over, which leaves the host to the delays above.
 @export("bm_look_again")
 pub fn look_again(waited: f64, tried: f64) -> f64 {
     let pause = if tried < 0.5 { 0.5 - tried } else { 0.0 }
-    if fits(waited + pause) { pause } else { -1.0 }
+    if waited + pause <= search_window { pause } else { -1.0 }
 }
 
 test "only interrupted playback or a wake can start a resume sequence" {
@@ -91,7 +97,28 @@ test "a refusing host gets two tries a second and a silent one gets no pause" {
         waited += pause
         tries += 1
     }
-    assert tries == 159 && waited == 80.0
-    // A refusal at the limit ends the recovery instead of another backoff.
-    assert reconnect(1, 0.0, waited, 1, 0).attempt == 0
+    assert tries == 63 && waited == 32.0
+}
+
+test "after the search window a missing host gets the last three delays" {
+    assert look_again(31.5, 0.0) == 0.5 && look_again(31.6, 0.0) == -1.0
+    assert look_again(32.0, 5.0) == 0.0 && look_again(32.1, 5.0) == -1.0
+    let took: f64 = 0.0
+    while took <= 5.0 {
+        // Refused at once or silent for 5 s, no later attempt searches.
+        let attempt: i32 = 1
+        let waited: f64 = 32.0 + took
+        while attempt < 4 {
+            let next = reconnect(attempt, 0.0, waited, 1, 0)
+            assert next.attempt == attempt + 1
+            attempt = next.attempt
+            waited += next.delay.to_f64() + took
+            assert look_again(waited, took) == -1.0
+        }
+        assert waited == 46.0 + 4.0 * took
+        assert reconnect(4, 0.0, waited, 1, 0).attempt == 0
+        took += 5.0
+    }
+    // A wake or a stable stream begins a new recovery, which searches again.
+    assert reconnect(4, 0.0, 46.0, 1, 1).attempt == 1 && look_again(1.0, 0.0) == 0.5
 }

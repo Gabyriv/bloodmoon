@@ -428,10 +428,11 @@ READS = ["/applist", "/serverinfo"]
 RESUME = READS + ["/resume"]
 PHASES = {"refuse": [], "ignore": [], "lookup": [], "tls": [], "applist": READS[:1], "serverinfo": READS, "resume": RESUME}
 RETURNS = {
+    "back-never-refuse": [], "back-never-ignore": [], "back-over-refuse": [], "back-over-ignore": [],
+    **{f"back-late-{how}-{when}": RESUME for how in ("ignore", "refuse") for when in ("8", "4", "2", "last", "wake")},
     "back-refuse": RESUME, "back-ignore": RESUME, "back-refuse-name": RESUME,
     "back-refuse-pairing": [], "back-refuse-key": [], "back-refuse-other": READS, "back-refuse-idle": READS,
     "back-refuse-serverinfo": READS[:1] + RESUME, "back-refuse-resume": READS + RESUME,
-    "back-never-refuse": [], "back-never-ignore": [],
     "back-slow-tls": RESUME, "back-slow-reply": RESUME,
     "back-stall-tls": RESUME, "back-stall-applist": READS[:1] + RESUME,
     "back-lose-applist": READS[:1] + RESUME, "back-lose-resume": RESUME * 2,
@@ -443,6 +444,7 @@ RETURNS = {
 def reconnect(state, mode, expected, record, contexts):
     """Drive one recovery against its own host and compare that host's record of requests."""
     act, phase = mode.split("-")[1], mode.split("-")[-1]
+    silent = "ignore" in mode
     name = "studio.test" if phase in ("name", "lookup") else "127.0.0.1"
     folder = state / mode
     folder.mkdir(mode=0o700)
@@ -475,7 +477,7 @@ def reconnect(state, mode, expected, record, contexts):
                 gate.delay = 20
             elif phase in ("applist", "serverinfo", "resume"):
                 host.hold = "/" + phase
-            elif phase == "ignore":
+            elif silent:
                 gate.ignore()
             elif phase not in ("name", "lookup"):
                 gate.refuse()
@@ -484,7 +486,7 @@ def reconnect(state, mode, expected, record, contexts):
             gate.delay, gate.closing, host.hold = 0, None, None
             gate.host = impostor if phase == "key" else host
             host.running = {"other": 99, "idle": 0}.get(phase, 42)
-            if not gate.listener or phase == "ignore":
+            if not gate.listener or silent:
                 gate.answer()
             gate.opened = time.monotonic()
             quiet[:] = [list(host.seen), len(gate.accepted)]
@@ -494,7 +496,7 @@ def reconnect(state, mode, expected, record, contexts):
         env = {**os.environ, "BLOODMOON_STATE_DIR": str(folder)}
         with tempfile.TemporaryFile("w+") as errors:
             client = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
-            timer = threading.Timer(60, client.kill)
+            timer = threading.Timer(90, client.kill)
             timer.start()
             launches = None
             for line in client.stdout:
@@ -528,10 +530,12 @@ def reconnect(state, mode, expected, record, contexts):
         if seen and act not in ("cancel", "quit", "sleep", "stall"):
             # No try is abandoned while its connection makes progress.
             assert len(gate.accepted) == len(seen), f"{mode}: {len(gate.accepted)} connections"
-        if act in ("refuse", "ignore") and phase in ("refuse", "ignore", "name", "other", "idle"):
+        if act == "late" or phase in ("refuse", "ignore", "name", "other", "idle") and act in ("refuse", "ignore"):
             found = gate.accepted[0] - gate.opened
             # A refusal is retried twice a second. The kernel repeats a SYN.
-            assert found < (1 if phase != "ignore" else 2.5), f"{mode}: found after {found:.2f} s"
+            # After the search, the host returns as one of the delays begins.
+            most = int(phase) + 1 if phase.isdigit() else 2.5 if silent else 1
+            assert found < most, f"{mode}: found after {found:.2f} s"
     return mode
 
 
