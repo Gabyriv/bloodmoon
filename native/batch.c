@@ -4,9 +4,8 @@
 #include <string.h>
 #include <time.h>
 
-// Moonlight has one input sender. It stops adding movement to a packet
-// when a button is queued, so waiting for more motion then delays the
-// click without saving a packet. Never hold this lock inside Moonlight.
+// Moonlight has one input sender. A mouse batching wait also delays
+// queued clicks and keystrokes. Never hold this lock inside Moonlight.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static int pending;
@@ -18,8 +17,7 @@ void bm_input_reset(void) {
     pthread_mutex_unlock(&lock);
 }
 
-int bm_mouse_button(char action, int button) {
-    int result = LiSendMouseButtonEvent(action, button);
+static int wake_sender(int result) {
     if (!result) {
         pthread_mutex_lock(&lock);
         pending++;
@@ -29,19 +27,36 @@ int bm_mouse_button(char action, int button) {
     return result;
 }
 
-// A subsequent drag (even a rejected one) tells us nothing about whether
-// the sender has reached the button. Retire it only at the control stream.
+int bm_mouse_button(char action, int button) {
+    return wake_sender(LiSendMouseButtonEvent(action, button));
+}
+
+int bm_send_key(short key, char action, char modifiers) {
+    return wake_sender(LiSendKeyboardEvent(key, action, modifiers));
+}
+
+// A subsequent move can join an earlier packet, even after a key was
+// queued. Retire each event only when it reaches the control stream.
+static bool is_transition(const unsigned char *data, unsigned int length, uint8_t channel) {
+    bool mouse = channel == CTRL_CHANNEL_MOUSE && length == sizeof(NV_MOUSE_BUTTON_PACKET);
+    bool key = channel == CTRL_CHANNEL_KEYBOARD && length == sizeof(NV_KEYBOARD_PACKET);
+    if (!mouse && !key) return false;
+    NV_INPUT_HEADER header;
+    memcpy(&header, data, sizeof(header));
+    if (mouse) {
+        return header.magic == LE32(MOUSE_BUTTON_DOWN_EVENT_MAGIC) ||
+               header.magic == LE32(MOUSE_BUTTON_UP_EVENT_MAGIC);
+    }
+    return header.magic == LE32(KEY_DOWN_EVENT_MAGIC) || header.magic == LE32(KEY_UP_EVENT_MAGIC);
+}
+
 int bm_send_input(unsigned char *data, unsigned int length, uint8_t channel, uint32_t flags, bool more) {
-    if (channel == CTRL_CHANNEL_MOUSE && length == sizeof(NV_MOUSE_BUTTON_PACKET)) {
-        NV_INPUT_HEADER header;
-        memcpy(&header, data, sizeof(header));
-        if (header.magic == LE32(MOUSE_BUTTON_DOWN_EVENT_MAGIC) || header.magic == LE32(MOUSE_BUTTON_UP_EVENT_MAGIC)) {
-            pthread_mutex_lock(&lock);
-            // If dispatch beats the producer back from LiSendMouseButtonEvent,
-            // the balance can briefly be negative. The click is already out.
-            pending--;
-            pthread_mutex_unlock(&lock);
-        }
+    if (is_transition(data, length, channel)) {
+        pthread_mutex_lock(&lock);
+        // If dispatch beats the producer back from Moonlight, the
+        // balance can briefly be negative. The event is already out.
+        pending--;
+        pthread_mutex_unlock(&lock);
     }
     return sendInputPacketOnControlStream(data, length, channel, flags, more);
 }
