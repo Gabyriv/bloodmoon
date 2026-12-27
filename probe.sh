@@ -45,7 +45,7 @@ done
 symbols=$(xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a)
 for hook in _bm_wake_mouse _bm_input_wait _bm_send_input _bm_name_thread \
             _bm_queue_video_packet _bm_init_video_queue _bm_offer_video_unit \
-            _bm_rtsp_handshake _bm_socket_poll \
+            _bm_rtsp_handshake _bm_socket_poll _bm_rtsp_retry_wait \
             _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait; do
     if ! grep -Fx "$hook" <<<"$symbols" >/dev/null; then
         echo "Missing Moonlight hook: $hook" >&2
