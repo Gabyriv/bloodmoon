@@ -13,7 +13,7 @@ The pinned Moonlight core owns the wire protocol.
 | Delivery | Link budget, media rate, sender-relative jitter, sequence and repair gaps, congestion backoff | Moonlight queue observations, RTP byte counters, connection state, RTT and the statistics overlay |
 | Video | H.264, HEVC and AV1 framing, refresh range, burst timing, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, Metal, MetalFX, frame handoff, display link and renderer |
 | Audio | Whole-packet admission, ring offsets, startup, recovery, trimming and underrun accounting | Opus, interleaved PCM storage, acquire/release cursor publication, device copies and silence |
-| Controls | Modifier chords, held keys, mouse buttons, motion remainders, gamepad axes and slot selection | AppKit event delivery, cursor capture, controller objects and Moonlight sends |
+| Controls | Modifier chords, held keys, mouse buttons, repeated positions, motion remainders, gamepad axes and slot selection | AppKit event delivery, cursor capture, controller objects and Moonlight sends |
 
 ## Native boundary
 
