@@ -143,7 +143,7 @@ pub struct PlaybackClock {
 @repr(C, i32) @derive(Copy, Eq)
 pub enum PlaybackEvent { Wait, Start, Rate, Timeout, Done }
 
-// Called from the main thread's timer. Start a timed run only once a frame
+// Called on the main thread. Start a timed run only once a frame
 // is displayable. A visible player needs actual renderer progress, while
 // decoded frames alone count as progress if macOS has obscured the window.
 @export("bm_tick")

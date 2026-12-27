@@ -188,9 +188,17 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [self updateRefreshRate];
 }
 
+// The first frame can become visible between 100 ms timer ticks. Use the
+// same startup path on a refresh or a click, keeping the timer as fallback.
+- (void)startIfReady {
+    if (!_playback.first && _connected && !_stopping && bm_video_frames() && _layer.readyForDisplay)
+        [self tick:nil];
+}
+
 - (void)displayFrame:(CADisplayLink *)link {
     _lastRefresh = link.timestamp;
     bm_video_present(link.targetTimestamp);
+    [self startIfReady];
 }
 
 - (NSString *)videoMode {
@@ -299,6 +307,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (NSEvent *)routeEvent:(NSEvent *)event {
     if (_stopping) return event;
+    if (!_input && event.type == NSEventTypeLeftMouseDown) [self startIfReady];
     BOOL wasControlling = _input.controlling;
     if ([_input handleEvent:event]) {
         if (wasControlling != _input.controlling) {
