@@ -108,6 +108,15 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
 @implementation BMHostButton
 @end
 
+// Views in one app row. The table hands a card that scrolled away to another app.
+@interface BMAppCard : NSView
+@property NSImageView *icon;
+@property NSTextField *title;
+@property NSButton *play;
+@end
+@implementation BMAppCard
+@end
+
 @interface BMList : NSStackView
 @end
 @implementation BMList
@@ -875,33 +884,44 @@ static int setting(NSDictionary *settings, NSString *name) {
     return _apps.count;
 }
 
-- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-    (void)table; (void)column;
-    BMApp *app = _apps[row];
-    BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
-    NSView *card = [NSView new];
+- (BMAppCard *)newCard {
+    BMAppCard *card = [BMAppCard new];
+    card.identifier = @"card";
     card.wantsLayer = YES;
     card.layer.cornerRadius = 13;
     card.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.065].CGColor;
-    NSImageView *icon = [NSImageView imageViewWithImage:symbol(
-        [app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame ? @"display" : @"gamecontroller", 23)];
-    [icon.widthAnchor constraintEqualToConstant:34].active = YES;
-    icon.contentTintColor = action == BMResume ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
-    NSTextField *title = label(app.name, 15, NSFontWeightMedium, NSColor.labelColor);
-    title.toolTip = app.name;
-    [title setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSButton *play = button(action == BMResume ? @"Resume" : @"Play", self, @selector(play:));
-    play.enabled = action != BMHostBusy;
-    play.tag = row;
-    play.image = symbol(@"play.fill", 11);
-    play.imagePosition = NSImageLeading;
-    play.imageHugsTitle = YES;
-    if (action == BMResume) play.bezelColor = accent();
-    [play setAccessibilityLabel:[NSString stringWithFormat:@"%@ %@", play.title, app.name]];
-    [play.widthAnchor constraintEqualToConstant:108].active = YES;
-    NSStackView *items = stack(@[icon, title, play], NO, 14);
+    card.icon = [NSImageView new];
+    [card.icon.widthAnchor constraintEqualToConstant:34].active = YES;
+    card.title = label(@"", 15, NSFontWeightMedium, NSColor.labelColor);
+    [card.title setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    card.play = button(@"Play", self, @selector(play:));
+    card.play.image = symbol(@"play.fill", 11);
+    card.play.imagePosition = NSImageLeading;
+    card.play.imageHugsTitle = YES;
+    [card.play.widthAnchor constraintEqualToConstant:108].active = YES;
+    NSStackView *items = stack(@[card.icon, card.title, card.play], NO, 14);
     items.distribution = NSStackViewDistributionFill;
     inset(card, items, 16, 4);
+    return card;
+}
+
+// A reused card still shows its previous app. Set everything that depends on the row.
+- (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    (void)column;
+    BMApp *app = _apps[row];
+    BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
+    BMAppCard *card = [table makeViewWithIdentifier:@"card" owner:nil] ?: [self newCard];
+    card.icon.image = symbol(
+        [app.name caseInsensitiveCompare:@"Desktop"] == NSOrderedSame ? @"display" : @"gamecontroller", 23);
+    card.icon.contentTintColor = action == BMResume ? NSColor.systemOrangeColor : NSColor.secondaryLabelColor;
+    card.title.stringValue = app.name;
+    card.title.toolTip = app.name;
+    card.play.title = action == BMResume ? @"Resume" : @"Play";
+    card.play.enabled = action != BMHostBusy;
+    card.play.state = NSControlStateValueOff;
+    card.play.tag = row;
+    card.play.bezelColor = action == BMResume ? accent() : nil;
+    [card.play setAccessibilityLabel:[NSString stringWithFormat:@"%@ %@", card.play.title, app.name]];
     return card;
 }
 
