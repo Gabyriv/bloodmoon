@@ -222,8 +222,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (void)updateTitle {
     if (!_playback.first || _stopping) return;
     NSString *controls = _viewOnly ? @"View only" : @"Click video to take control";
-    if (_input.controlling) controls = _input.relative ? @"Relative mouse  ·  ⌘I to release" :
-                                                       @"⌘I to release  ·  ⌘G for relative mouse";
+    if (_input.controlling) {
+        if (!_input.relative) controls = @"⌘I to release  ·  ⌘G for relative mouse";
+        else controls = _input.rawMotion ? @"Raw mouse  ·  ⌘I to release" : @"Relative mouse  ·  ⌘I to release";
+    }
     NSString *rate = _playback.fps ? [NSString stringWithFormat:@"  ·  %.0f fps", _playback.fps] : @"";
     _window.title = [NSString stringWithFormat:@"Bloodmoon — %@%@  ·  %@", self.videoDescription, rate, controls];
 }
@@ -290,6 +292,13 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [self updateTitle];
 }
 
+- (void)toggleRawMotion:(id)sender {
+    (void)sender;
+    if (!_input.relative) return;
+    _input.rawMotion = !_input.rawMotion;
+    [self updateTitle];
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(toggleStatistics:)) {
         item.state = _showStatistics ? NSControlStateValueOn : NSControlStateValueOff;
@@ -297,6 +306,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     }
     if (item.action == @selector(toggleRelative:)) {
         item.state = _input.relative ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (item.action == @selector(toggleRawMotion:)) {
+        item.state = _input.rawMotion ? NSControlStateValueOn : NSControlStateValueOff;
+        return _input.relative;
     }
     return _input.controlling;
 }
@@ -542,6 +555,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (!_viewOnly) {
         [actions addItemWithTitle:@"Release Control" action:@selector(releaseControl:) keyEquivalent:@"i"].target = self;
         [actions addItemWithTitle:@"Relative Mouse" action:@selector(toggleRelative:) keyEquivalent:@"g"].target = self;
+        [actions addItemWithTitle:@"Raw Mouse Motion" action:@selector(toggleRawMotion:) keyEquivalent:@"G"].target = self;
         [actions addItem:NSMenuItem.separatorItem];
     }
     [actions addItemWithTitle:@"Stream Statistics" action:@selector(toggleStatistics:) keyEquivalent:@"s"].target = self;

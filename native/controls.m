@@ -117,6 +117,29 @@
     }
 }
 
+- (void)setRawMotion:(BOOL)rawMotion {
+    if (_rawMotion == rawMotion) return;
+    _rawMotion = rawMotion;
+    _movement = (bloodmoon_Motion){0};
+}
+
+- (void)moveRelative:(NSEvent *)event {
+    // Stay on the same event stream as button transitions. Some devices
+    // and synthesized events supply only the ordinary AppKit deltas.
+    CGEventRef source = _rawMotion ? event.CGEvent : NULL;
+    double dx = 0, dy = 0;
+    if (source) {
+        dx = CGEventGetDoubleValueField(source, kCGEventUnacceleratedPointerMovementX);
+        dy = CGEventGetDoubleValueField(source, kCGEventUnacceleratedPointerMovementY);
+    }
+    if (!dx && !dy) {
+        dx = event.deltaX;
+        dy = event.deltaY;
+    }
+    bloodmoon_HostPoint delta = bm_motion(&_movement, dx, dy, NO, NO);
+    if (delta.x || delta.y) LiSendMouseMoveEvent(delta.x, delta.y);
+}
+
 - (void)releaseControl {
     if (!_controlling) return;
     if (_relative) [self toggleRelative];
@@ -171,8 +194,7 @@
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged:
             if (_relative) {
-                bloodmoon_HostPoint delta = bm_motion(&_movement, event.deltaX, event.deltaY, NO, NO);
-                if (delta.x || delta.y) LiSendMouseMoveEvent(delta.x, delta.y);
+                [self moveRelative:event];
             } else {
                 [self position:pos at:event.timestamp];
             }
