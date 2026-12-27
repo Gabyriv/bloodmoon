@@ -430,6 +430,7 @@ extern bloodmoon_KeyEvent bm_key_event(bloodmoon_Keyboard *k, uint16_t code, uin
 extern double bm_late_deadline(double now, double deadline, double last);
 extern bloodmoon_VideoProfile bm_limit_video(const bloodmoon_VideoProfile *video, int32_t bandwidth, int32_t upscale, int32_t sharpen);
 extern int32_t bm_local_formats(int32_t requested, int32_t hardware, int32_t edr);
+extern double bm_look_again(double waited, double tried);
 extern bloodmoon_HostPoint bm_motion(bloodmoon_Motion *rest, double dx, double dy, int32_t wheel, int32_t precise);
 extern int32_t bm_number(const uint8_t *value_ptr, size_t value_len);
 extern int32_t bm_output_due(int32_t hidden, double now, double last);
@@ -437,7 +438,7 @@ extern int32_t bm_packet_budget(int32_t requested, uint32_t mtu, int32_t ipv6);
 extern void bm_packet_loss(bloodmoon_PacketLoss *loss, uint16_t last, uint16_t next, uint32_t expected, uint32_t data, uint32_t parity);
 extern bloodmoon_PairStep bm_pair_step(bloodmoon_PairStep previous, int32_t status, const uint8_t *path_ptr, size_t path_len, int32_t https, int32_t wait_for_pin, int32_t cancelled, int32_t has_server_pin);
 extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t codec, int32_t hdr, int32_t mbps);
-extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, int32_t retryable, int32_t woke);
+extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, double waited, int32_t retryable, int32_t woke);
 extern int32_t bm_refresh_due(double now, double last_refresh);
 extern bloodmoon_RefreshRange bm_refresh_range(int32_t requested, int32_t peak);
 extern int32_t bm_repeat_point(const bloodmoon_HostPoint *last, const bloodmoon_HostPoint *next, double elapsed);

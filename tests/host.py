@@ -8,10 +8,13 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 import plistlib
+import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -84,6 +87,91 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class Returning(Sunshine):
+    """A host that takes its time, never replies to one request, or drops one."""
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in (self.server.hold, self.server.lose):
+            self.server.seen.append((path, None))
+            self.close_connection = True
+            if path == self.server.lose:
+                self.server.lose = None
+            else:
+                self.server.reached.set()
+                self.connection.settimeout(20)
+                self.rfile.read(1)
+            return
+        time.sleep(self.server.delay)
+        super().do_GET()
+
+
+class Gate:
+    """A loopback port in front of a host that can refuse, ignore or delay connections."""
+
+    def __init__(self, host):
+        self.host, self.listener, self.port = host, None, 0
+        self.delay, self.accepted, self.closing = 0, [], None
+        self.answer()
+
+    def refuse(self):
+        listener, self.listener = self.listener, None
+        if listener:
+            listener.close()
+
+    def ignore(self):
+        # macOS drops a SYN sent to a port that is bound but not listening.
+        self.refuse()
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", self.port))
+        self.port = self.listener.getsockname()[1]
+
+    def answer(self):
+        if not self.listener:
+            self.ignore()
+        self.listener.settimeout(0.02)
+        self.listener.listen()
+        threading.Thread(target=self.accept, args=(self.listener,), daemon=True).start()
+
+    def accept(self, listener):
+        while listener is self.listener:
+            try:
+                client, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.accepted.append(time.monotonic())
+            if len(self.accepted) == self.closing:
+                self.refuse()
+            threading.Thread(target=self.carry, args=(client,), daemon=True).start()
+
+    def carry(self, client):
+        with client, socket.create_connection(self.host.server_address) as server:
+            hello = client.recv(65536)
+            if self.delay:
+                self.host.reached.set()
+                time.sleep(self.delay)
+            try:
+                server.sendall(hello)
+            except OSError:
+                return
+            back = threading.Thread(target=self.pump, args=(server, client), daemon=True)
+            back.start()
+            self.pump(client, server)
+            back.join()
+
+    @staticmethod
+    def pump(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
 
 
 def openssl(*args, data=None):
@@ -334,7 +422,158 @@ def run(state, server, plain):
     assert not profile.exists()
 
 
+# What the host must see after a wake, by mode. The names say what happens to
+# the connection, or which action interrupts it, and when.
+READS = ["/applist", "/serverinfo"]
+RESUME = READS + ["/resume"]
+PHASES = {"refuse": [], "ignore": [], "lookup": [], "tls": [], "applist": READS[:1], "serverinfo": READS, "resume": RESUME}
+RETURNS = {
+    "back-never-refuse": [], "back-never-ignore": [], "back-over-refuse": [], "back-over-ignore": [],
+    **{f"back-late-{how}-{when}": RESUME for how in ("ignore", "refuse") for when in ("8", "4", "2", "last", "wake")},
+    "back-refuse": RESUME, "back-ignore": RESUME, "back-refuse-name": RESUME,
+    "back-refuse-pairing": [], "back-refuse-key": [], "back-refuse-other": READS, "back-refuse-idle": READS,
+    "back-refuse-serverinfo": READS[:1] + RESUME, "back-refuse-resume": READS + RESUME,
+    "back-slow-tls": RESUME, "back-slow-reply": RESUME,
+    "back-stall-tls": RESUME, "back-stall-applist": READS[:1] + RESUME,
+    "back-lose-applist": READS[:1] + RESUME, "back-lose-resume": RESUME * 2,
+    **{f"back-{act}-{phase}": seen + (RESUME if act == "sleep" else [])
+       for act in ("cancel", "quit", "sleep") for phase, seen in PHASES.items()},
+}
+
+
+def reconnect(state, mode, expected, record, contexts):
+    """Drive one recovery against its own host and compare that host's record of requests."""
+    act, phase = mode.split("-")[1], mode.split("-")[-1]
+    silent = "ignore" in mode
+    name = "studio.test" if phase in ("name", "lookup") else "127.0.0.1"
+    folder = state / mode
+    folder.mkdir(mode=0o700)
+    hosts = []
+    for context in contexts:
+        host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Returning)
+        host.socket = context.wrap_socket(host.socket, server_side=True)
+        host.daemon_threads, host.handle_error = True, lambda *args: None
+        host.library, host.running, host.seen = True, 42, []
+        host.hold, host.lose, host.delay, host.reached = None, None, 0, threading.Event()
+        hosts.append(host)
+    host, impostor = hosts
+    with serving(host), serving(impostor):
+        gate = Gate(host)
+        host.https_port = impostor.https_port = gate.port
+        profile = folder / f"{name}-{gate.port}.plist"
+        profile.write_bytes(plistlib.dumps(record | {"httpsPort": str(gate.port)}))
+        profile.chmod(0o600)
+
+        def down():
+            host.seen, gate.accepted, quiet[:] = [], [], []
+            if act == "slow":
+                gate.delay, host.delay = (2.5, 0) if phase == "tls" else (0, 2.5)
+            elif act == "lose":
+                host.lose = "/" + phase
+            elif act == "refuse" and phase in ("serverinfo", "resume"):
+                # Refuse this request's connection, after the ones before it.
+                gate.closing = RESUME.index("/" + phase)
+            elif phase == "tls":
+                gate.delay = 20
+            elif phase in ("applist", "serverinfo", "resume"):
+                host.hold = "/" + phase
+            elif silent:
+                gate.ignore()
+            elif phase not in ("name", "lookup"):
+                gate.refuse()
+
+        def answer():
+            gate.delay, gate.closing, host.hold = 0, None, None
+            gate.host = impostor if phase == "key" else host
+            host.running = {"other": 99, "idle": 0}.get(phase, 42)
+            if not gate.listener or silent:
+                gate.answer()
+            gate.opened = time.monotonic()
+            quiet[:] = [list(host.seen), len(gate.accepted)]
+
+        quiet = []
+        command = [".build/library-test", mode, f"{name}:{gate.port}"]
+        env = {**os.environ, "BLOODMOON_STATE_DIR": str(folder)}
+        with tempfile.TemporaryFile("w+") as errors:
+            client = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+            timer = threading.Timer(90, client.kill)
+            timer.start()
+            launches = None
+            for line in client.stdout:
+                request = line.split()
+                if request[0] == "launches":
+                    launches = int(request[1])
+                    continue
+                if request[0] == "down":
+                    down()
+                elif request[0] == "answer":
+                    answer()
+                elif request[0] == "reached" and phase in ("tls", "applist", "serverinfo", "resume"):
+                    assert host.reached.wait(5), f"{mode}: the host never got that far"
+                elif request[0] == "quiet":
+                    assert quiet == [host.seen, len(gate.accepted)], f"{mode}: a request followed"
+                client.stdin.write("ok\n")
+                client.stdin.flush()
+            code = client.wait()
+            timer.cancel()
+            errors.seek(0)
+            text = errors.read()
+        gate.refuse()
+        if profile.exists():  # A failure must not strand the fixture credentials.
+            subprocess.run([command[0], "forget", command[2]], env=env, capture_output=True, timeout=15)
+        assert code == 0 and launches is not None, f"{mode}: {text}"
+        seen = [path for path, _ in host.seen]
+        assert seen == expected and not impostor.seen, f"{mode}: the host saw {seen}"
+        # Every /resume follows its own fresh reads, and no attempt sends two.
+        resumes = [i for i, path in enumerate(seen) if path == "/resume"]
+        assert all(seen[i - 2:i] == READS for i in resumes) and len(resumes) <= launches, f"{mode}: {seen}"
+        if seen and act not in ("cancel", "quit", "sleep", "stall"):
+            # No try is abandoned while its connection makes progress.
+            assert len(gate.accepted) == len(seen), f"{mode}: {len(gate.accepted)} connections"
+        if act == "late" or phase in ("refuse", "ignore", "name", "other", "idle") and act in ("refuse", "ignore"):
+            found = gate.accepted[0] - gate.opened
+            # A refusal is retried twice a second. The kernel repeats a SYN.
+            # After the search, the host returns as one of the delays begins.
+            most = int(phase) + 1 if phase.isdigit() else 2.5 if silent else 1
+            assert found < most, f"{mode}: found after {found:.2f} s"
+    return mode
+
+
+def returns(state, only=""):
+    """Losing and finding the host, in every mode at once since they mostly wait."""
+    def certificate(name, bits):
+        openssl("req", "-x509", "-newkey", f"rsa:{bits}", "-nodes", "-subj", f"/CN=Test {name}",
+                "-keyout", state / f"{name}.key", "-out", state / f"{name}.crt", "-days", "1")
+        return state / f"{name}.crt", state / f"{name}.key"
+
+    cert, key = certificate("Client", 4096)
+    contexts = []
+    for name in ("Host", "Impostor"):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate(name, 2048))
+        context.load_verify_locations(cafile=str(cert))
+        context.verify_mode = ssl.CERT_REQUIRED
+        contexts.append(context)
+    public = openssl("x509", "-in", state / "Host.crt", "-pubkey", "-noout")
+    der = openssl("pkey", "-pubin", "-outform", "DER", data=public)
+    record = dict(id="1234567890ABCDEF", cert=cert.read_text(), key=key.read_text(),
+                  pin=base64.b64encode(hashlib.sha256(der).digest()).decode())
+    modes = {mode: seen for mode, seen in RETURNS.items() if mode.startswith(only)}
+    failures = []
+    with ThreadPoolExecutor(16) as pool:
+        for job in [pool.submit(reconnect, state, mode, seen, record, contexts) for mode, seen in modes.items()]:
+            if error := job.exception():
+                failures.append(f"{type(error).__name__}: {error}")
+    assert modes and not failures, "\n".join(failures)
+    print(f"PASS: {len(modes)} ways to lose the host and find it again, with one fresh check for every /resume")
+
+
 if __name__ == "__main__":
+    # Run only these with "python3 tests/host.py back-", or name one mode.
+    with tempfile.TemporaryDirectory() as directory:
+        returns(Path(directory), "".join(sys.argv[1:]))
+    if sys.argv[1:]:
+        sys.exit()
     with tempfile.TemporaryDirectory() as directory, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sunshine) as server:
         state = Path(directory)
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Test Sunshine",

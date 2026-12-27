@@ -1,0 +1,27 @@
+// Stand in for DNS after a wake: a name that fails at once, or a lookup that
+// hangs. tests/library.m sets the mode. The reserved name studio.test is this
+// computer and never leaves it. Also count this process's IPv4 connections,
+// since a port that refuses them keeps no record.
+#include <netdb.h>
+#include <stdatomic.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+_Atomic int bm_test_lookup, bm_test_connects;
+
+static int lookup(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
+    if (!name || strcmp(name, "studio.test")) return getaddrinfo(name, service, hints, result);
+    int mode = bm_test_lookup;
+    if (mode == 2) sleep(8);
+    return mode ? EAI_NONAME : getaddrinfo("127.0.0.1", service, hints, result);
+}
+
+static int counted(int file, const struct sockaddr *address, socklen_t length) {
+    if (address->sa_family == AF_INET) bm_test_connects++;
+    return connect(file, address, length);
+}
+
+__attribute__((used, section("__DATA,__interpose"))) static const struct { const void *to, *from; } hooks[] = {
+    {(const void *)lookup, (const void *)getaddrinfo}, {(const void *)counted, (const void *)connect}
+};
