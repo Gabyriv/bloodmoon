@@ -1,11 +1,15 @@
 // Drive the real AppKit controls against tests/host.py's temporary loopback
 // server. All successful API responses stop before opening a player window.
 #import "library.h"
+#import "discovery.h"
 #import "state.h"
 #import "statistics.h"
 #import "stream.h"
 #import "upscale.h"
 #include <assert.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 // Capture AppKit's termination reply and control when player teardown completes.
 @interface TestApplication : NSApplication
@@ -36,8 +40,26 @@
 - (BOOL)closedByUser { return self.simulatedClose; }
 @end
 
+// Stand in for a Bonjour search. Each sidebar reload reads the services once.
+@interface TestDiscovery : BMDiscovery
+@property BOOL browsing;
+@property (nonatomic) NSArray<BMEndpoint *> *endpoints;
+@property NSString *errorMessage;
+@property NSUInteger reads;
+@end
+@implementation TestDiscovery
+@synthesize browsing, endpoints = _found, errorMessage;
+- (NSArray<BMEndpoint *> *)endpoints { self.reads++; return _found; }
+- (void)stop {
+    self.browsing = NO;
+    self.endpoints = @[];
+    self.errorMessage = nil;
+}
+@end
+
 @interface BMLibrary (TestQuit)
 - (void)sessionEnded:(int)result;
+- (void)displayApps:(NSArray<BMApp *> *)apps running:(int)running;
 @end
 
 static NSView *root;
@@ -70,6 +92,147 @@ static void click(NSString *title) {
     [button performClick:nil];
 }
 
+static void drain(void) {
+    __block BOOL drained = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ drained = YES; });
+    while (!drained) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1, true);
+}
+
+// The sidebar needs only a private file to list a computer. No request reads it.
+static void saveHost(NSString *address, mode_t mode) {
+    const char *path = [BMEndpoint parse:address].recordPath.fileSystemRepresentation;
+    int file = open(path, O_CREAT | O_WRONLY, 0600);
+    assert(file >= 0 && !close(file) && !chmod(path, mode));
+}
+
+static void removeHost(NSString *address) {
+    assert(!unlink([BMEndpoint parse:address].recordPath.fileSystemRepresentation));
+}
+
+static NSArray<NSString *> *sidebarText(NSStackView *hosts) {
+    NSMutableArray *text = [NSMutableArray array];
+    for (NSView *view in hosts.arrangedSubviews) {
+        BOOL row = [view isKindOfClass:NSButton.class];
+        NSString *title = row ? [(NSButton *)view title] : [(NSTextField *)view stringValue];
+        [text addObject:row && view.menu ? [title stringByAppendingString:@" (paired)"] : title];
+        if (row) assert([view.toolTip isEqual:title]);
+    }
+    return text;
+}
+
+static void testSidebar(BMLibrary *library) {
+    NSString *none = @"Paired computers appear here.", *searching = @"Searching the local network…";
+    NSStackView *hosts = [library valueForKey:@"hosts"];
+    TestDiscovery *search = [TestDiscovery new];
+    search.changed = [[library valueForKey:@"discovery"] changed];
+    [library setValue:search forKey:@"discovery"];
+    void (^expect)(NSArray *) = ^(NSArray *text) {
+        search.changed();
+        drain();
+        if (![sidebarText(hosts) isEqual:text]) NSLog(@"Unexpected sidebar %@", sidebarText(hosts));
+        assert([sidebarText(hosts) isEqual:text]);
+    };
+    expect(@[@"My computers", none]);
+    saveHost(@"studio.local", 0600);
+    saveHost(@"den.local", 0600);
+    NSArray *both = @[@"My computers", @"den.local (paired)", @"studio.local (paired)"];
+    expect(both);
+
+    // A new screen keeps the rows and updates what depends on it.
+    NSButton *den = find(hosts, @"den.local"), *studio = find(hosts, @"studio.local");
+    assert([library.window makeFirstResponder:den]);
+    expect(both);
+    assert(library.window.firstResponder == den);
+    [library setValue:[BMEndpoint parse:@"den.local"] forKey:@"selected"];
+    [library setValue:[BMHost new] forKey:@"request"];
+    expect(both);
+    assert(!den.enabled && !studio.enabled);
+    assert([den.contentTintColor isEqual:NSColor.systemOrangeColor] && !studio.contentTintColor);
+    [library setValue:[BMEndpoint parse:@"studio.local"] forKey:@"selected"];
+    [library setValue:nil forKey:@"request"];
+    expect(both);
+    assert(den.enabled && studio.enabled);
+    assert([studio.contentTintColor isEqual:NSColor.systemOrangeColor] && !den.contentTintColor);
+    click(@"Add Computer");
+    assert(find(hosts, @"den.local") == den && find(hosts, @"studio.local") == studio);
+    assert(!den.contentTintColor && !studio.contentTintColor);
+    NSMenuItem *forget = [den.menu itemAtIndex:0];
+    assert([[forget.representedObject address] isEqual:@"den.local"] && forget.target == library);
+
+    // Only a different kind of screen needs another background.
+    NSView *sky = library.window.contentView;
+    [sky.layer displayIfNeeded];
+    assert(sky.layer && !sky.layer.needsDisplay);
+    click(@"Add Computer");
+    assert(!sky.layer.needsDisplay);
+    [library setValue:[BMEndpoint parse:@"studio.local"] forKey:@"selected"];
+    [library displayApps:@[] running:0];
+    assert(sky.layer.needsDisplay);
+    [sky.layer displayIfNeeded];
+    click(@"Add Computer");
+    assert(sky.layer.needsDisplay);
+
+    // Records can change between reloads, including while a computer is nearby.
+    search.browsing = YES;
+    search.endpoints = @[[BMEndpoint parse:@"attic.local"], [BMEndpoint parse:@"den.local"]];
+    NSArray *near = [both arrayByAddingObjectsFromArray:@[@"Nearby", @"attic.local"]];
+    expect(near);
+    saveHost(@"attic.local", 0600);
+    expect(@[@"My computers", @"attic.local (paired)", both[1], both[2], @"Nearby", searching]);
+    removeHost(@"attic.local");
+    expect(near);
+    saveHost(@"den.local", 0644);
+    expect(@[@"My computers", both[2], @"Nearby", @"attic.local", @"den.local"]);
+    saveHost(@"den.local", 0600);
+    expect(near);
+    removeHost(@"den.local");
+    removeHost(@"studio.local");
+    expect(@[@"My computers", none, @"Nearby", @"attic.local", @"den.local"]);
+
+    // Every service in a burst calls back. The sidebar reloads once, with the last state.
+    NSMutableArray *found = [NSMutableArray array], *names = [NSMutableArray array];
+    search.reads = 0;
+    for (int i = 10; i < 74; ++i) {
+        [names addObject:[NSString stringWithFormat:@"host-%d.local", i]];
+        [found addObject:[BMEndpoint parse:names.lastObject]];
+        search.endpoints = found.copy;
+        search.changed();
+    }
+    drain();
+    assert(search.reads == 1);
+    expect([@[@"My computers", none, @"Nearby"] arrayByAddingObjectsFromArray:names]);
+    while (found.count) {
+        [found removeLastObject];
+        search.endpoints = found.copy;
+        search.changed();
+    }
+    expect(@[@"My computers", none, @"Nearby", searching]);
+
+    // A stopped, failed or restarted search replaces the queued result.
+    search.endpoints = @[[BMEndpoint parse:@"attic.local"]];
+    search.changed();
+    click(@"Stop Searching");
+    assert(find(root, @"Find Nearby") && hosts.arrangedSubviews.count == 2);
+    expect(@[@"My computers", none]);
+    search.changed();
+    search.errorMessage = @"Bonjour unavailable.";
+    expect(@[@"My computers", none, @"Nearby", search.errorMessage]);
+    search.changed();
+    [search stop];
+    search.browsing = YES;
+    expect(@[@"My computers", none, @"Nearby", searching]);
+
+    // A queued reload must not outlive or retain its library.
+    __weak BMLibrary *released;
+    @autoreleasepool {
+        BMLibrary *other = [BMLibrary new];
+        released = other;
+        [(BMDiscovery *)[other valueForKey:@"discovery"] changed]();
+    }
+    assert(!released);
+    drain();
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
@@ -85,6 +248,10 @@ int main(int argc, const char **argv) {
         click(@"Connect");
         assert(find(root, @"address") == field);
 
+        if ([mode isEqual:@"sidebar"]) {
+            testSidebar(library);
+            return 0;
+        }
         if ([mode isEqual:@"cancel"]) {
             BMStatisticsView *overlay = [BMStatisticsView new];
             [overlay setVideoDescription:@"1920x1080 H.264 → 4K MetalFX  ·  120 fps  ·  7 Mbps requested"];
