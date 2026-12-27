@@ -25,3 +25,8 @@ set_property(SOURCE src/VideoDepacketizer.c APPEND PROPERTY COMPILE_DEFINITIONS
 # Raise the QoS class of the media threads where each thread names itself.
 set_property(SOURCE src/Platform.c APPEND PROPERTY COMPILE_DEFINITIONS
     pthread_setname_np=bm_name_thread)
+
+# Let an accepted mouse button end the sender's pending motion wait.
+set_property(SOURCE src/InputStream.c APPEND PROPERTY COMPILE_DEFINITIONS
+    PltSleepMs=bm_input_wait
+    sendInputPacketOnControlStream=bm_send_input)

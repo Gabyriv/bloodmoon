@@ -64,6 +64,11 @@ int LiSendMouseButtonEvent(char event, int index) {
     button = index; action = event; buttonEvents++;
     return failSend ? -1 : 0;
 }
+void PltSleepMs(uint32_t ms) { (void)ms; abort(); }
+int sendInputPacketOnControlStream(unsigned char *data, unsigned int length, uint8_t channel, uint32_t flags, bool more) {
+    (void)data; (void)length; (void)channel; (void)flags; (void)more;
+    abort();
+}
 // callback.o also contains the video entry point, unused by this input test.
 int bm_video_format(void) { return 0; }
 int LiSendMouseMoveEvent(short dx, short dy) { x = dx; y = dy; return 0; }

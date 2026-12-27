@@ -4,6 +4,7 @@
 #include <Limelight.h>
 
 #include "bloodmoon.h"
+#include "batch.h"
 
 @implementation BMInput {
     __weak NSWindow *_window;
@@ -106,7 +107,7 @@
 }
 
 - (void)button:(bloodmoon_ButtonChange)change down:(BOOL)down {
-    if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
+    if (bm_mouse_button(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
         if (down) return;
         _buttonUps |= 1u << change.button;
     }
@@ -118,7 +119,7 @@
 - (void)retryReleases {
     for (int i = BUTTON_LEFT; _buttonUps && i <= BUTTON_X2; i++) {
         if (!(_buttonUps & (1u << i))) continue;
-        if (LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i)) return;
+        if (bm_mouse_button(BUTTON_ACTION_RELEASE, i)) return;
         _buttonUps &= ~(1u << i);
     }
     for (unsigned i = 0; _pendingKeyUps && i < sizeof(_keyboard.down); i++) {
