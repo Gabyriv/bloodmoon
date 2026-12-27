@@ -49,12 +49,13 @@ typedef struct bloodmoon_AudioSpan {
     uint32_t count;
     uint32_t skipped;
     uint32_t compress;
+    int32_t speed;
 } bloodmoon_AudioSpan;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(bloodmoon_AudioSpan) == 20, "bloodmoon_AudioSpan size mismatch");
+static_assert(sizeof(bloodmoon_AudioSpan) == 24, "bloodmoon_AudioSpan size mismatch");
 static_assert(alignof(bloodmoon_AudioSpan) == 4, "bloodmoon_AudioSpan alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(bloodmoon_AudioSpan) == 20, "bloodmoon_AudioSpan size mismatch");
+_Static_assert(sizeof(bloodmoon_AudioSpan) == 24, "bloodmoon_AudioSpan size mismatch");
 _Static_assert(_Alignof(bloodmoon_AudioSpan) == 4, "bloodmoon_AudioSpan alignment mismatch");
 #endif
 
@@ -71,12 +72,17 @@ typedef struct bloodmoon_Playout {
     uint64_t steady;
     uint32_t rest;
     uint32_t repeats;
+    uint32_t window;
+    uint32_t low;
+    uint32_t high;
+    uint32_t calm;
+    int32_t speed;
 } bloodmoon_Playout;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(bloodmoon_Playout) == 72, "bloodmoon_Playout size mismatch");
+static_assert(sizeof(bloodmoon_Playout) == 96, "bloodmoon_Playout size mismatch");
 static_assert(alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(bloodmoon_Playout) == 72, "bloodmoon_Playout size mismatch");
+_Static_assert(sizeof(bloodmoon_Playout) == 96, "bloodmoon_Playout size mismatch");
 _Static_assert(_Alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
 #endif
 

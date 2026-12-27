@@ -73,6 +73,21 @@ seconds of the last one ending, it is released after 30 steady seconds
 instead of two. Pauses are measured in whole device pulls, so one extra pull
 still counts. Larger allowances always use the two seconds.
 
+The host and the output device can run at slightly different rates.
+Blood watches the low and high points of the queue over each second.
+After three stable seconds it can slow consumption when the queue risks
+running dry, or speed it up before an abrupt trim. A swing above 16 ms,
+an underrun, a hard trim or a burst hold restarts the observation period.
+After the first underrun, clock correction can only rebuild the reserve.
+The separate burst recovery policy above still applies.
+
+The [renderer](../native/audio.c) adjusts by one input frame per 1,024
+output frames while correcting. It carries the fractional position across
+device pulls and uses the same cubic interpolation for both channels.
+It saves the last consumed stereo pair before releasing the ring space
+and clamps lookahead to the published samples. With no correction pending,
+normal playback still copies the samples directly.
+
 The pinned core normally clears its queue and asks for a keyframe if 15
 compressed frames are already waiting. At 120 fps, 125 ms of delayed
 delivery can reach this limit. Two [build hooks](../native/moonlight.cmake)
