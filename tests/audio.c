@@ -70,6 +70,40 @@ static void check_bursts(AUDIO_RENDERER_CALLBACKS callbacks, OPUS_MULTISTREAM_CO
     callbacks.cleanup();
 }
 
+// One packet group per pull. Set the reserve just above the high mark,
+// or empty it once and keep delivering exactly the requested frames.
+static void check_clock(AUDIO_RENDERER_CALLBACKS callbacks, OPUS_MULTISTREAM_CONFIGURATION config,
+                        OpusEncoder *encoder, const float *source, bool low) {
+    int packet = config.samplesPerFrame;
+    assert(!callbacks.init(AUDIO_CONFIGURATION_STEREO, &config, NULL, 0) && active);
+    float samples[960];
+    feed(callbacks, encoder, source, packet, low ? 2 : 4);
+    bm_audio_render(samples, 480);
+    if (low) bm_audio_render(samples, 480);
+    uint32_t start = bm_audio_queued_frames();
+    assert(start == (low ? 0 : 1440));
+    float last = samples[958];
+    for (int i = 0; i < 700; i++) {
+        uint32_t before = bm_audio_queued_frames();
+        feed(callbacks, encoder, source, packet, 1);
+        bm_audio_render(samples, 480);
+        uint32_t after = bm_audio_queued_frames();
+        assert(low ? after >= before && after <= before + 1 : after <= before && before <= after + 1);
+        if (i < 280) assert(after == start);
+        for (int j = 0; j < 480; j++) {
+            if (i > 280) {
+                assert(fabsf(samples[2 * j] - last) < 0.15f);
+                assert(fabsf(samples[2 * j + 1]) < 0.05f);
+            }
+            last = samples[2 * j];
+        }
+    }
+    assert(low ? bm_audio_queued_frames() > 80 : bm_audio_queued_frames() < start - 80);
+    assert(!bm_audio_underruns() && !bm_audio_silent_frames());
+    callbacks.stop();
+    callbacks.cleanup();
+}
+
 int main(void) {
     check_silence(256); // No playout callback until initialization.
     AUDIO_RENDERER_CALLBACKS callbacks = bm_audio_callbacks();
@@ -134,7 +168,9 @@ int main(void) {
         callbacks.cleanup();
         assert(!active);
         check_bursts(callbacks, config, encoder, source);
+        check_clock(callbacks, config, encoder, source, true);
+        check_clock(callbacks, config, encoder, source, false);
     }
     opus_encoder_destroy(encoder);
-    puts("PASS: stereo Opus, packet loss, ring wraparound, recurring stalls and recovery");
+    puts("PASS: stereo Opus, packet loss, ring wraparound, clock correction and recovery");
 }

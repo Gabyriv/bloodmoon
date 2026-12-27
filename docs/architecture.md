@@ -73,6 +73,29 @@ seconds of the last one ending, it is released after 30 steady seconds
 instead of two. Pauses are measured in whole device pulls, so one extra pull
 still counts. Larger allowances always use the two seconds.
 
+The host and the output device can run at slightly different rates.
+Blood watches the low and high points of the queue over each second.
+After three stable seconds it can slow consumption when the queue risks
+running dry, or speed it up before an abrupt trim. A swing above 16 ms,
+an underrun, a hard trim or a burst hold restarts the observation period.
+A steady 10 ms queue stays at its starting depth. After an underrun, the
+callback protects the restart reserve. After 30 seconds without a large
+swing, underrun or burst hold, it can speed up while the queue is within
+2 ms of a trim. After three quiet minutes, it can start within 10 ms and
+gradually return to the reserve. A trim alone does not reset these timers.
+Otherwise a fast host clock could keep disabling its own correction.
+Rebuilding a low queue can prevent a dropout that would have warned the
+burst recovery policy. For the next 30 seconds, one real underrun followed
+by at least 40 ms without a write is enough to retain a late burst. The
+correction itself never counts as lost audio or increases the restart reserve.
+
+The [renderer](../native/audio.c) adjusts by one input frame per 1,024
+output frames while correcting. It carries the fractional position across
+device pulls and uses the same cubic interpolation for both channels.
+It saves the last consumed stereo pair before releasing the ring space
+and clamps lookahead to the published samples. With no correction pending,
+normal playback still copies the samples directly.
+
 The pinned core normally clears its queue and asks for a keyframe if 15
 compressed frames are already waiting. At 120 fps, 125 ms of delayed
 delivery can reach this limit. Two [build hooks](../native/moonlight.cmake)
