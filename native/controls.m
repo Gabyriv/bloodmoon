@@ -11,6 +11,8 @@
     BMControllers *_controllers;
     bloodmoon_Keyboard _keyboard;
     unsigned _buttons;
+    bloodmoon_HostPoint _lastPoint;
+    NSTimeInterval _pointTime;
     bloodmoon_Motion _movement, _scroll;
 }
 
@@ -20,6 +22,7 @@
         _window = window;
         _width = width;
         _height = height;
+        _lastPoint.x = -1;
     }
     return self;
 }
@@ -62,12 +65,24 @@
     return plan.handled;
 }
 
+- (BOOL)position:(bloodmoon_HostPoint)point at:(NSTimeInterval)time {
+    if (bm_repeat_point(&_lastPoint, &point, time - _pointTime)) return YES;
+    if (LiSendMousePositionEvent(point.x, point.y, _width, _height)) {
+        _lastPoint.x = -1;
+        return NO;
+    }
+    _lastPoint = point;
+    _pointTime = time;
+    return YES;
+}
+
 - (void)releaseButtons {
     for (unsigned i = 0; i < 5; i++) {
         bloodmoon_ButtonChange change = bm_button(_buttons, i, NO);
         if (change.button > 0) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, change.button);
     }
     _buttons = 0;
+    _lastPoint.x = -1;
     _movement = _scroll = (bloodmoon_Motion){0};
 }
 
@@ -130,9 +145,15 @@
     if (!_relative) {
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
-        if (!_buttons && !NSPointInRect(p, view.bounds)) return NO;
+        if (!_buttons && !NSPointInRect(p, view.bounds)) {
+            _lastPoint.x = -1;
+            return NO;
+        }
         pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, _buttons != 0);
-        if (pos.x < 0) return NO;
+        if (pos.x < 0) {
+            _lastPoint.x = -1;
+            return NO;
+        }
     }
     if (!_controlling) {
         if (event.type != NSEventTypeLeftMouseDown) return NO;
@@ -153,7 +174,7 @@
                 bloodmoon_HostPoint delta = bm_motion(&_movement, event.deltaX, event.deltaY, NO, NO);
                 if (delta.x || delta.y) LiSendMouseMoveEvent(delta.x, delta.y);
             } else {
-                LiSendMousePositionEvent(pos.x, pos.y, _width, _height);
+                [self position:pos at:event.timestamp];
             }
             return YES;
         case NSEventTypeScrollWheel: {
@@ -174,7 +195,9 @@
                         event.type == NSEventTypeOtherMouseDown;
             bloodmoon_ButtonChange change = bm_button(_buttons, i, down);
             if (change.button <= 0) return change.button == 0;
-            if (!_relative) LiSendMousePositionEvent(pos.x, pos.y, _width, _height);
+            // Never press at a stale coordinate or strand a held button if
+            // the position could not be queued.
+            if (!_relative && ![self position:pos at:event.timestamp] && down) return YES;
             if (!LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button))
                 _buttons = change.mask;
             return YES;

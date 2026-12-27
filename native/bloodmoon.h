@@ -426,6 +426,7 @@ extern bloodmoon_VideoProfile bm_profile(int32_t height, int32_t fps, int32_t co
 extern bloodmoon_Reconnect bm_reconnect(int32_t attempt, double played, int32_t retryable, int32_t woke);
 extern int32_t bm_refresh_due(double now, double last_refresh);
 extern bloodmoon_RefreshRange bm_refresh_range(int32_t requested, int32_t peak);
+extern int32_t bm_repeat_point(const bloodmoon_HostPoint *last, const bloodmoon_HostPoint *next, double elapsed);
 extern int32_t bm_running_app(const uint8_t *state_ptr, size_t state_len, int32_t game);
 extern bloodmoon_Endpoint bm_saved_endpoint(const uint8_t *file_ptr, size_t file_len);
 extern int32_t bm_select_app(int32_t chosen, int32_t id, int32_t same_title, int32_t numeric, int32_t gui_id);

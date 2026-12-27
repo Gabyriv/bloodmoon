@@ -42,7 +42,8 @@
 @end
 
 static int lastKey, action, mods, keyEvents, button, buttonEvents, x, y;
-static bool failSend;
+static int positions;
+static bool failSend, failPosition;
 static uint16_t mask;
 static int slot, arrivals, flags, trigger, stickX, stickY;
 
@@ -52,6 +53,8 @@ int LiSendKeyboardEvent(short key, char event, char modifiers) {
 }
 int LiSendMousePositionEvent(short px, short py, short w, short h) {
     assert(w == 3840 && h == 2160);
+    positions++;
+    if (failPosition) return -1;
     x = px; y = py;
     return 0;
 }
@@ -142,8 +145,10 @@ int main(void) {
         assert(x == 1920 && y == 1080 && action == BUTTON_ACTION_PRESS);
         assert(mouse(NSEventTypeLeftMouseUp, 980, 0) && action == BUTTON_ACTION_RELEASE);
         assert(x == 3839 && y == 2159);
+        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == 3);
         assert(mouse(NSEventTypeRightMouseDown, 480, 360) && button == BUTTON_RIGHT);
         assert(mouse(NSEventTypeRightMouseUp, 480, 360) && action == BUTTON_ACTION_RELEASE);
+        assert(positions == 3 && buttonEvents == 4);
         Motion *motion = [Motion new];
         motion.target = window;
         motion.kind = NSEventTypeScrollWheel;
@@ -265,6 +270,30 @@ int main(void) {
         [input releaseControl];
         assert(keyEvents == oldKeys + 4 && buttonEvents == oldButtons + 4);
         assert(lastKey == 'D' && action == KEY_ACTION_UP && button == BUTTON_RIGHT);
+        // A new capture and a change of mouse mode both start without a
+        // known position. Only repeats of a successful send can be skipped.
+        int sent = positions;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 1);
+        [input toggleRelative];
+        [input toggleRelative];
+        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 2);
+        assert(!mouse(NSEventTypeMouseMoved, 480, 0));
+        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 3);
+        oldButtons = buttonEvents;
+        failPosition = true;
+        assert(mouse(NSEventTypeLeftMouseDown, 481, 360) && buttonEvents == oldButtons);
+        failPosition = false;
+        assert(mouse(NSEventTypeLeftMouseDown, 481, 360) && buttonEvents == oldButtons + 1);
+        assert(x == 1924 && positions == sent + 5);
+        assert(mouse(NSEventTypeLeftMouseDragged, 981, 0) && x == 3839 && y == 2159);
+        assert(mouse(NSEventTypeLeftMouseDragged, 982, 0) && positions == sent + 6);
+        failPosition = true;
+        assert(mouse(NSEventTypeLeftMouseUp, 470, 360) && buttonEvents == oldButtons + 2);
+        assert(action == BUTTON_ACTION_RELEASE);
+        failPosition = false;
+        [input releaseControl];
+        assert(buttonEvents == oldButtons + 2);
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }

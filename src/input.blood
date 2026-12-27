@@ -49,6 +49,24 @@ pub fn host_point(x: f64, y: f64, width: f64, height: f64, video_w: i16, video_h
     HostPoint { x: std.num.clamp(u.to_i16(), 0, video_w - 1), y: std.num.clamp(v.to_i16(), 0, video_h - 1) }
 }
 
+// Moonlight sends positions reliably and closes its motion batch on every
+// button event. Repeating one pixel can therefore delay the click behind it.
+// Refresh even a stationary pointer after a short gap in case the host moved it.
+@export("bm_repeat_point")
+pub fn repeat_point(last: HostPoint, next: HostPoint, elapsed: f64) -> i32 {
+    if last.x == next.x && last.y == next.y && elapsed >= 0.0 && elapsed < 1.0 / 30.0 { 1 } else { 0 }
+}
+
+test "absolute motion skips only recent repeats of the same host pixel" {
+    let origin = HostPoint { x: 0, y: 0 }
+    assert repeat_point(origin, origin, 0.0) == 1
+    assert repeat_point(origin, origin, 0.032) == 1
+    assert repeat_point(origin, origin, 1.0 / 30.0) == 0
+    assert repeat_point(origin, origin, -0.1) == 0
+    assert repeat_point(origin, HostPoint { x: 0, y: 1 }, 0.0) == 0
+    assert repeat_point(origin, HostPoint { x: 1, y: 0 }, 0.0) == 0
+}
+
 @export("bm_stick")
 pub fn stick(value: f32) -> i16 {
     // Use the full signed range on both halves of the stick.
