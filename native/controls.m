@@ -11,6 +11,9 @@
     BMControllers *_controllers;
     bloodmoon_Keyboard _keyboard;
     unsigned _buttons;
+    bloodmoon_KeyEvent _keyUps[sizeof((bloodmoon_Keyboard){0}.down)];
+    unsigned _pendingKeyUps;
+    unsigned _buttonUps;
     bloodmoon_HostPoint _lastPoint;
     NSTimeInterval _pointTime;
     bloodmoon_Motion _movement, _scroll;
@@ -27,10 +30,28 @@
     return self;
 }
 
+- (BOOL)readyForInput {
+    if (_buttonUps || _pendingKeyUps) [self retryReleases];
+    return !_buttonUps && !_pendingKeyUps;
+}
+
 - (BOOL)key:(unsigned short)code down:(BOOL)down flags:(NSEventModifierFlags)flags repeat:(BOOL)repeat {
     bloodmoon_KeyEvent event = bm_key_event(&_keyboard, code, down, flags, repeat);
-    if (event.key && LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
-        _keyboard.down[code] = !down;
+    if (!event.key) return event.handled;
+    if (down && _keyUps[code].key) {
+        // The host still holds this key. An up/down pair would lose the
+        // new press if only one queue slot has become available.
+        _keyUps[code].key = 0;
+        _pendingKeyUps--;
+        return event.handled;
+    }
+    if ((down && ![self readyForInput]) ||
+        LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
+        if (down) _keyboard.down[code] = 0;
+        else {
+            if (!_keyUps[code].key) _pendingKeyUps++;
+            _keyUps[code] = event;
+        }
     }
     return event.handled;
 }
@@ -51,13 +72,21 @@
         [self releaseKeys];
         return NO;
     }
-    [self key:kVK_Shift down:(plan.shift & 1) != 0];
-    [self key:kVK_RightShift down:(plan.shift & 2) != 0];
-    [self key:kVK_Control down:(plan.control & 1) != 0];
-    [self key:kVK_RightControl down:(plan.control & 2) != 0];
-    [self key:kVK_Option down:(plan.option & 1) != 0];
-    [self key:kVK_RightOption down:(plan.option & 2) != 0];
-    [self key:kVK_RightCommand down:plan.command];
+    const struct { unsigned short code; BOOL down; } keys[] = {
+        {kVK_Shift, (plan.shift & 1) != 0}, {kVK_RightShift, (plan.shift & 2) != 0},
+        {kVK_Control, (plan.control & 1) != 0}, {kVK_RightControl, (plan.control & 2) != 0},
+        {kVK_Option, (plan.option & 1) != 0}, {kVK_RightOption, (plan.option & 2) != 0},
+        {kVK_RightCommand, plan.command != 0}
+    };
+    size_t count = sizeof(keys) / sizeof(keys[0]);
+    // One snapshot can contain several presses. Cancel all superseded
+    // releases before a new press can flush any of them.
+    if (_pendingKeyUps) {
+        for (size_t i = 0; i < count; i++) {
+            if (keys[i].down && _keyUps[keys[i].code].key) [self key:keys[i].code down:YES];
+        }
+    }
+    for (size_t i = 0; i < count; i++) [self key:keys[i].code down:keys[i].down];
     if (code == kVK_CapsLock) {
         [self key:kVK_CapsLock down:YES];
         return [self key:kVK_CapsLock down:NO];
@@ -76,10 +105,35 @@
     return YES;
 }
 
+- (void)button:(bloodmoon_ButtonChange)change down:(BOOL)down {
+    if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
+        if (down) return;
+        _buttonUps |= 1u << change.button;
+    }
+    _buttons = change.mask;
+}
+
+// A full input queue can reject an up even after accepting the down.
+// Retain at most one release per control. Stop on the first rejection.
+- (void)retryReleases {
+    for (int i = BUTTON_LEFT; _buttonUps && i <= BUTTON_X2; i++) {
+        if (!(_buttonUps & (1u << i))) continue;
+        if (LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i)) return;
+        _buttonUps &= ~(1u << i);
+    }
+    for (unsigned i = 0; _pendingKeyUps && i < sizeof(_keyboard.down); i++) {
+        bloodmoon_KeyEvent key = _keyUps[i];
+        if (!key.key) continue;
+        if (LiSendKeyboardEvent(key.key, KEY_ACTION_UP, key.modifiers)) return;
+        _keyUps[i].key = 0;
+        _pendingKeyUps--;
+    }
+}
+
 - (void)releaseButtons {
     for (unsigned i = 0; i < 5; i++) {
         bloodmoon_ButtonChange change = bm_button(_buttons, i, NO);
-        if (change.button > 0) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, change.button);
+        if (change.button > 0) [self button:change down:NO];
     }
     _buttons = 0;
     _lastPoint.x = -1;
@@ -142,6 +196,7 @@
 
 - (void)releaseControl {
     if (!_controlling) return;
+    [self retryReleases];
     if (_relative) [self toggleRelative];
     else [self releaseButtons];
     [self releaseKeys];
@@ -193,6 +248,7 @@
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged:
+            if (![self readyForInput]) return YES;
             if (_relative) {
                 [self moveRelative:event];
             } else {
@@ -200,6 +256,7 @@
             }
             return YES;
         case NSEventTypeScrollWheel: {
+            if (![self readyForInput]) return YES;
             bloodmoon_HostPoint delta = bm_motion(&_scroll, event.scrollingDeltaX, event.scrollingDeltaY,
                                                   YES, event.hasPreciseScrollingDeltas);
             if (delta.y) LiSendHighResScrollEvent(delta.y);
@@ -217,11 +274,23 @@
                         event.type == NSEventTypeOtherMouseDown;
             bloodmoon_ButtonChange change = bm_button(_buttons, i, down);
             if (change.button <= 0) return change.button == 0;
+            // Coalesce a re-press before retrying the old release or
+            // spending the last queue slot on an absolute position.
+            unsigned bit = 1u << change.button;
+            if (down && (_buttonUps & bit)) {
+                _buttonUps &= ~bit;
+                _buttons = change.mask;
+                return YES;
+            }
+            // No new position or click may overtake a rejected up. Still
+            // deliver (or retain) another button's release at this point.
+            if (down && ![self readyForInput]) return YES;
             // Never press at a stale coordinate or strand a held button if
             // the position could not be queued.
-            if (!_relative && ![self position:pos at:event.timestamp] && down) return YES;
-            if (!LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button))
-                _buttons = change.mask;
+            if (!_relative && !_buttonUps && !_pendingKeyUps) {
+                if (![self position:pos at:event.timestamp] && down) return YES;
+            }
+            [self button:change down:down];
             return YES;
         }
         default: return NO;

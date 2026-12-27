@@ -316,6 +316,134 @@ int main(void) {
         failPosition = false;
         [input releaseControl];
         assert(buttonEvents == oldButtons + 2);
+        // A release rejected during focus loss must make it to the host
+        // even if no more local input occurs.
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_KeypadEnter, 0));
+        failSend = true;
+        window.focused = NO;
+        [input releaseControl];
+        oldButtons = buttonEvents;
+        oldKeys = keyEvents;
+        failSend = false;
+        [input retryReleases];
+        [input retryReleases];
+        assert(buttonEvents == oldButtons + 1 && button == BUTTON_RIGHT);
+        assert(keyEvents == oldKeys + 1 && lastKey == 0x0d && mods == MODIFIER_EXTENDED);
+        // A re-press before the queue drains means the host should
+        // continue holding the button and key until the new release.
+        window.focused = YES;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        failSend = true;
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360));
+        sent = positions;
+        assert(mouse(NSEventTypeMouseMoved, 590, 360) && positions == sent);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        oldButtons = buttonEvents;
+        oldKeys = keyEvents;
+        failSend = false;
+        [input retryReleases];
+        assert(buttonEvents == oldButtons && keyEvents == oldKeys);
+        [input releaseControl];
+        assert(buttonEvents == oldButtons + 1 && keyEvents == oldKeys + 1);
+        // Even if a slot opens just before the re-press, don't consume
+        // it on an up while the new down might still be rejected.
+        for (int relative = 0; relative <= 1; relative++) {
+            assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+            if (relative) [input toggleRelative];
+            assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+            assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+            failSend = true;
+            assert(mouse(NSEventTypeRightMouseUp, 480, 360));
+            assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0));
+            oldButtons = buttonEvents;
+            oldKeys = keyEvents;
+            sent = positions;
+            failSend = false;
+            assert(mouse(NSEventTypeRightMouseDown, 540, 360));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+            assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+            [input retryReleases];
+            assert(buttonEvents == oldButtons && keyEvents == oldKeys && positions == sent);
+            [input releaseControl];
+            assert(buttonEvents == oldButtons + 1 && keyEvents == oldKeys + 2);
+        }
+        // When the left release is still blocked, neither another click
+        // nor a right release can move the host pointer. Keep both ups.
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        failSend = true;
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360));
+        sent = positions;
+        assert(mouse(NSEventTypeRightMouseDown, 525, 360));
+        assert(positions == sent && button == BUTTON_LEFT && action == BUTTON_ACTION_RELEASE);
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360)); // Same hold.
+        failSend = false;
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        failSend = true;
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360));
+        assert(mouse(NSEventTypeRightMouseUp, 530, 360));
+        assert(positions == sent);
+        failSend = false;
+        oldButtons = buttonEvents;
+        [input retryReleases];
+        assert(buttonEvents == oldButtons + 2 && action == BUTTON_ACTION_RELEASE);
+
+        // A click must follow the pending modifier release, including when
+        // the first attempt occurs before space is available.
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+        failSend = true;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0));
+        oldButtons = buttonEvents;
+        assert(mouse(NSEventTypeRightMouseDown, 545, 360));
+        assert(buttonEvents == oldButtons && positions == sent);
+        oldKeys = keyEvents;
+        failSend = false;
+        assert(mouse(NSEventTypeRightMouseDown, 545, 360));
+        assert(keyEvents == oldKeys + 1 && lastKey == 0xa1 && action == BUTTON_ACTION_PRESS);
+        assert(mouse(NSEventTypeRightMouseUp, 545, 360));
+
+        // Mouse-up may arrive before the next refresh. Suppress its
+        // position only while a real release is still outstanding.
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        failSend = true;
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+        failSend = false;
+        sent = positions;
+        oldKeys = keyEvents;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        assert(mouse(NSEventTypeRightMouseUp, 520, 360) && positions == sent);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        assert(mouse(NSEventTypeLeftMouseUp, 565, 360) && positions == sent + 1 && x > 1920);
+        [input retryReleases];
+        assert(keyEvents == oldKeys);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+
+        // A fresh Shift press and re-press of a still-held Option can
+        // appear together. Only Shift should need a free queue slot.
+        assert(key(NSEventTypeFlagsChanged, kVK_RightOption, alt));
+        failSend = true;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightOption, 0));
+        oldKeys = keyEvents;
+        failSend = false;
+        assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift | alt));
+        [input retryReleases];
+        assert(keyEvents == oldKeys + 1 && lastKey == 0xa1 && action == KEY_ACTION_DOWN);
+        assert(mods == (MODIFIER_SHIFT | MODIFIER_ALT));
+        [input releaseControl];
+        assert(keyEvents == oldKeys + 3 && action == KEY_ACTION_UP);
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }

@@ -197,6 +197,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)displayFrame:(CADisplayLink *)link {
     _lastRefresh = link.timestamp;
+    if (!_stopping) [_input retryReleases];
     bm_video_present(link.targetTimestamp);
     [self startIfReady];
 }
@@ -340,6 +341,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 
 - (void)tick:(NSTimer *)timer {
     (void)timer;
+    if (!_stopping) [_input retryReleases];
     double now = CACurrentMediaTime();
     if (now - _traffic.last >= 1.0) {
         BMNetwork previous = _network;
