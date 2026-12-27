@@ -8,14 +8,18 @@
 #import "upscale.h"
 #include <assert.h>
 #include <fcntl.h>
+#include <objc/runtime.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 // Capture AppKit's termination reply and control when player teardown completes.
 @interface TestApplication : NSApplication
-@property NSUInteger replies;
+@property NSUInteger replies, terminations;
+@property BOOL background;
 @end
 @implementation TestApplication
+- (BOOL)isActive { return !self.background; }
+- (void)terminate:(id)sender { (void)sender; self.terminations++; }
 - (void)replyToApplicationShouldTerminate:(BOOL)ready {
     assert(ready && NSThread.isMainThread);
     self.replies++;
@@ -61,6 +65,73 @@
 - (void)sessionEnded:(int)result;
 - (void)displayApps:(NSArray<BMApp *> *)apps running:(int)running;
 @end
+
+// Report full screen without taking over a real display.
+@interface TestWindow : NSWindow
+@property BOOL fullScreen;
+@end
+@implementation TestWindow
+- (NSWindowStyleMask)styleMask {
+    return super.styleMask | (self.fullScreen ? NSWindowStyleMaskFullScreen : 0);
+}
+@end
+
+// A synthesized key event finds its window only while a display is attached.
+@interface EscapeKey : NSEvent
+@property NSWindow *target;
+@end
+@implementation EscapeKey
+- (NSEventType)type { return NSEventTypeKeyDown; }
+- (unsigned short)keyCode { return 53; }
+- (BOOL)isARepeat { return NO; }
+- (NSWindow *)window { return self.target; }
+@end
+
+@interface BMPlayer (TestClosing)
+- (NSEvent *)routeEvent:(NSEvent *)event;
+- (void)finish:(int)result;
+@end
+
+static NSUInteger shown;
+
+static void replace(Class class, SEL selector, id block) {
+    Method method = class_getInstanceMethod(class, selector);
+    assert(method);
+    method_setImplementation(method, imp_implementationWithBlock(block));
+}
+
+// Keep the real player and library, but stop short of the network and screen.
+// The suspended session queue stands in for a host that never acknowledges.
+static void holdTeardown(void) {
+    // Count requests to take focus without putting a window on the real desktop.
+    replace(NSWindow.class, @selector(makeKeyAndOrderFront:), ^(NSWindow *window, id sender) {
+        (void)window; (void)sender;
+        shown++;
+    });
+    replace(BMPlayer.class, @selector(configureVideo:screen:), ^NSString *(BMPlayer *player, BMVideoProfile video, NSScreen *screen) {
+        (void)player; (void)video; (void)screen;
+        return nil;
+    });
+    replace(BMPlayer.class, @selector(prepare:endpoint:selection:appID:resumeOnly:),
+            ^BOOL(BMPlayer *player, BMHost *request, BMEndpoint *host, NSString *name, int app, BOOL resume) {
+        (void)player; (void)request; (void)host; (void)name; (void)app; (void)resume;
+        return YES;
+    });
+    replace(BMPlayer.class, NSSelectorFromString(@"openWindow"), ^(BMPlayer *player) {
+        TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(-4000, -4000, 480, 270)
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        window.releasedWhenClosed = NO;
+        window.delegate = player;
+        [player setValue:window forKey:@"window"];
+        [window orderBack:nil];
+    });
+    replace(BMPlayer.class, NSSelectorFromString(@"start:config:"), ^(BMPlayer *player, void *server, void *config) {
+        (void)server; (void)config;
+        dispatch_queue_t worker = dispatch_queue_create("test.session", DISPATCH_QUEUE_SERIAL);
+        dispatch_suspend(worker);
+        [player setValue:worker forKey:@"worker"];
+    });
+}
 
 static NSView *root;
 
@@ -233,6 +304,56 @@ static void testSidebar(BMLibrary *library) {
     drain();
 }
 
+static void settle(void) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+static BMPlayer *startStream(BMLibrary *library) {
+    NSTableView *apps = waitFor(@"apps");
+    [(NSButton *)find([apps viewAtColumn:0 row:0 makeIfNecessary:YES], @"Resume") performClick:nil];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+    while (![library valueForKey:@"player"] && end.timeIntervalSinceNow > 0) settle();
+    BMPlayer *player = [library valueForKey:@"player"];
+    assert(player && [[player valueForKey:@"window"] isVisible]);
+    return player;
+}
+
+static void escape(BMPlayer *player) {
+    EscapeKey *event = [EscapeKey new];
+    event.target = [player valueForKey:@"window"];
+    assert(![player routeEvent:event]);
+}
+
+// The library is back, but nothing in it can reach the host or quit by accident.
+static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableView *apps) {
+    TestApplication *application = (TestApplication *)NSApp;
+    assert(find(root, @"Disconnecting…") && [library valueForKey:@"player"] == player);
+    assert(![[player valueForKey:@"window"] isVisible]);
+    assert(!find(root, @"Cancel") && !find(root, @"apps"));
+    for (NSString *name in @[@"Add Computer", @"quality", @"View only", @"Relative mouse", @"Audio on host",
+                             [[library valueForKey:@"selected"] address]]) {
+        NSButton *control = nil;
+        for (NSView *view in [[library valueForKey:@"hosts"] arrangedSubviews]) {
+            if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqual:name]) control = (NSButton *)view;
+        }
+        if (!control) control = find(root, name);
+        assert(control && !control.enabled);
+    }
+    NSDictionary *settings = [library valueForKey:@"settings"];
+    for (NSString *action in @[@"addComputer:", @"refresh:", @"retry:", @"connect:", @"cancel:", @"forget:", @"editAddress:"])
+        [NSApp sendAction:NSSelectorFromString(action) to:library from:nil];
+    [NSApp sendAction:NSSelectorFromString(@"playSelected:") to:library from:apps];
+    NSMenuItem *forget = [[NSMenuItem alloc] initWithTitle:@"" action:NSSelectorFromString(@"forget:") keyEquivalent:@""];
+    assert(![(id)library validateMenuItem:forget]);
+    NSUInteger terminations = application.terminations;
+    [library.window performClose:nil];
+    assert(![library windowShouldClose:library.window] && application.terminations == terminations);
+    assert(![library.window standardWindowButton:NSWindowCloseButton].enabled);
+    settle();
+    assert(find(root, @"Disconnecting…") && ![library valueForKey:@"request"] && !library.window.attachedSheet);
+    assert([settings isEqual:[library valueForKey:@"settings"]]);
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
@@ -386,6 +507,87 @@ int main(int argc, const char **argv) {
                 [library sessionEnded:0];
             }
             assert(application.replies == 1);
+            return 0;
+        }
+        if ([mode hasPrefix:@"closing"]) {
+            holdTeardown();
+            NSMenu *menu = NSApp.mainMenu = [NSMenu new];
+            if ([mode isEqual:@"closing-quit"]) {
+                // Quit while the library waits, then again before teardown ends.
+                BMPlayer *player = startStream(library);
+                [[player valueForKey:@"window"] performClose:nil];
+                assert(shown == 1);
+                assertDisconnecting(library, player, apps);
+                assert([library applicationShouldTerminate:application] == NSTerminateLater);
+                assert([library applicationShouldTerminate:application] == NSTerminateLater);
+                settle();
+                assert(!application.replies);
+                dispatch_resume([player valueForKey:@"worker"]);
+                NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+                while (!application.replies && end.timeIntervalSinceNow > 0) settle();
+                settle();
+                assert(application.replies == 1 && shown == 1 && ![library valueForKey:@"player"]);
+                return 0;
+            }
+            NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+            for (NSString *way in @[@"close", @"escape", @"twice", @"sleep", @"ended", @"asleep", @"ended-close",
+                                    @"background", @"full-screen"]) {
+                apps = waitFor(@"apps");
+                shown = 0;
+                BMPlayer *player = startStream(library);
+                TestWindow *stream = [player valueForKey:@"window"];
+                BOOL prompt = YES;
+                if ([way isEqual:@"escape"]) escape(player);
+                else if ([way isEqual:@"ended"] || [way isEqual:@"asleep"]) {
+                    // The host or the Mac ended this one. Leave the desktop alone.
+                    if ([way isEqual:@"asleep"]) [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+                    else [player finish:0];
+                    prompt = NO;
+                } else {
+                    if ([way isEqual:@"ended-close"]) {
+                        [player finish:1];
+                        assert(!shown && stream.visible);
+                    }
+                    application.background = [way isEqual:@"background"];
+                    stream.fullScreen = [way isEqual:@"full-screen"];
+                    prompt = !application.background && !stream.fullScreen;
+                    [stream performClose:nil];
+                    if ([way isEqual:@"twice"]) {
+                        [stream close];
+                        [player disconnect];
+                    }
+                }
+                assert(player.stopping && shown == prompt);
+                if (prompt) assertDisconnecting(library, player, apps);
+                else assert(!find(root, @"Disconnecting…"));
+                if ([way isEqual:@"sleep"]) {
+                    [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+                    [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+                    assertDisconnecting(library, player, apps);
+                }
+                settle();
+                assert([library valueForKey:@"player"] == player && NSApp.mainMenu != menu);
+                dispatch_resume([player valueForKey:@"worker"]);
+                if ([way isEqual:@"asleep"]) {
+                    waitFor(@"Waiting for wake…");
+                    [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+                    waitFor(@"Reconnecting in 1 s…");
+                    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
+                    while (![library valueForKey:@"player"] && end.timeIntervalSinceNow > 0) settle();
+                    player = [library valueForKey:@"player"];
+                    assert(player && shown == 1);
+                    escape(player);
+                    dispatch_resume([player valueForKey:@"worker"]);
+                    shown--;
+                }
+                waitFor(@"apps");
+                // Completion shows the library only if it was not already back.
+                assert(shown == 1 && ![library valueForKey:@"player"] && !stream.visible);
+                assert(NSApp.mainMenu == menu && !find(root, @"Disconnecting…"));
+                assert([library.window standardWindowButton:NSWindowCloseButton].enabled);
+                application.background = NO;
+            }
+            assert(![library windowShouldClose:library.window] && application.terminations == 1);
             return 0;
         }
         if ([mode isEqual:@"busy"]) {

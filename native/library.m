@@ -141,7 +141,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSTimer *_retryTimer;
     int _attempt, _sessionKbps, _reductions;
     BOOL _asleep, _resumeOnWake;
-    BOOL _quitting;
+    BOOL _quitting, _disconnecting;
 }
 
 - (instancetype)init {
@@ -1016,6 +1016,7 @@ static int setting(NSDictionary *settings, NSString *name) {
         library->_relative.state = relative;
         [library saveSettings];
     };
+    player.closing = ^{ [weakSelf sessionClosing]; };
     NSString *title = request.recovering ? [NSString stringWithFormat:@"Reconnecting · Attempt %d", _attempt] :
         resumeOnly ? @"Resuming session…" : @"Starting stream…";
     [self progress:title pin:nil];
@@ -1040,6 +1041,20 @@ static int setting(NSDictionary *settings, NSString *name) {
     });
 }
 
+// The user closed the stream but Moonlight is still stopping. Keep _player so
+// the library stays busy, and offer no action until sessionEnded: runs.
+- (void)sessionClosing {
+    if (_quitting) return;
+    [self showDisconnecting:YES];
+    [self message:@"Disconnecting…" text:_selected.address controls:@[]];
+    [self.window makeKeyAndOrderFront:nil];
+}
+
+- (void)showDisconnecting:(BOOL)disconnecting {
+    _disconnecting = disconnecting;
+    [_window standardWindowButton:NSWindowCloseButton].enabled = !disconnecting;
+}
+
 - (void)sessionEnded:(int)result {
     BMPlayer *player = _player;
     _player = nil;
@@ -1047,7 +1062,9 @@ static int setting(NSDictionary *settings, NSString *name) {
         [self finishQuitIfReady];
         return;
     }
-    [self.window makeKeyAndOrderFront:nil];
+    // Do not take focus again if the library is already back.
+    if (_disconnecting) [self showDisconnecting:NO];
+    else [self.window makeKeyAndOrderFront:nil];
     int nextKbps = player.resumeKbps;
     if (player.closedByUser) {
         // A close during asynchronous sleep/transport teardown wins.
@@ -1074,7 +1091,8 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     (void)sender;
-    [NSApp terminate:nil];
+    // A second Command-W was meant for the stream. Command-Q still quits.
+    if (!_disconnecting) [NSApp terminate:nil];
     return NO;
 }
 
