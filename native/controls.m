@@ -4,6 +4,7 @@
 #include <Limelight.h>
 
 #include "bloodmoon.h"
+#include "batch.h"
 
 @implementation BMInput {
     __weak NSWindow *_window;
@@ -96,7 +97,7 @@
 
 - (BOOL)position:(bloodmoon_HostPoint)point at:(NSTimeInterval)time {
     if (bm_repeat_point(&_lastPoint, &point, time - _pointTime)) return YES;
-    if (LiSendMousePositionEvent(point.x, point.y, _width, _height)) {
+    if (bm_position_mouse(point.x, point.y, _width, _height)) {
         _lastPoint.x = -1;
         return NO;
     }
@@ -106,7 +107,7 @@
 }
 
 - (void)button:(bloodmoon_ButtonChange)change down:(BOOL)down {
-    if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
+    if (bm_mouse_button(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
         if (down) return;
         _buttonUps |= 1u << change.button;
     }
@@ -118,7 +119,7 @@
 - (void)retryReleases {
     for (int i = BUTTON_LEFT; _buttonUps && i <= BUTTON_X2; i++) {
         if (!(_buttonUps & (1u << i))) continue;
-        if (LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i)) return;
+        if (bm_mouse_button(BUTTON_ACTION_RELEASE, i)) return;
         _buttonUps &= ~(1u << i);
     }
     for (unsigned i = 0; _pendingKeyUps && i < sizeof(_keyboard.down); i++) {
@@ -192,7 +193,7 @@
         dy = event.deltaY;
     }
     bloodmoon_HostPoint delta = bm_motion(&_movement, dx, dy, NO, NO);
-    if (delta.x || delta.y) LiSendMouseMoveEvent(delta.x, delta.y);
+    if (delta.x || delta.y) bm_move_mouse(delta.x, delta.y);
 }
 
 - (void)releaseControl {

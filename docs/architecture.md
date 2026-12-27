@@ -251,6 +251,15 @@ to a thread-local guard. Only a manual interactive start permits them.
 The normal user input path stays separate. The build checks that the pinned
 core references the guard, and the input test exercises both policies.
 
+Moonlight combines mouse movements for up to one millisecond. An accepted
+button closes both motion batches in the pinned core. The macOS bridge
+wakes the sender in that case so a queued click needn't wait for motion
+that can no longer join its packet. New motion restores batching before
+enqueue. A button counter catches a drag that starts while the sender is
+waking. Queue order, rejected sends and text input delays stay with
+Moonlight. Recheck the one-millisecond waits in `InputStream.c` on upgrade,
+especially if adding pen input, which Bloodmoon doesn't send.
+
 ## Phase 5D review of moonlight-common-c
 
 The review covered the entry points used at

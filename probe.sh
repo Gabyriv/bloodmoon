@@ -51,7 +51,7 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     echo "Missing video packet measurements from Moonlight." >&2
     exit 1
 fi
-for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll _bm_name_thread; do
+for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll _bm_name_thread _bm_input_wait; do
     if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx "$hook" >/dev/null; then
         echo "Missing Moonlight hook: $hook" >&2
         exit 1
@@ -68,7 +68,7 @@ ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
 flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
 objects=(.build/rtsp.o)
 xcrun clang "${flags[@]}" -I"$core/enet/include" -c native/rtsp.c -o .build/rtsp.o
-for unit in callback audio output network; do
+for unit in callback audio output network batch; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -97,10 +97,13 @@ if ! .build/audio-test 2>.build/audio-test.log; then
     cat .build/audio-test.log >&2
     exit 1
 fi
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,controllers,callback}.o \
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,controllers,callback,batch}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
 .build/input-test
+xcrun clang "${flags[@]}" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_signal=test_signal \
+    -Dpthread_cond_timedwait_relative_np=test_wait tests/batch.c native/batch.c -o .build/batch-test
+.build/batch-test
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/discovery.m .build/{discovery,endpoint}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework Foundation -o .build/discovery-test
 .build/discovery-test
