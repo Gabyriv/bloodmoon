@@ -6,4 +6,6 @@
 @interface BMControllers : NSObject
 - (void)start;
 - (void)stop;
+// Keep retrying a rejected removal after focus is lost.
+- (void)retryPending;
 @end

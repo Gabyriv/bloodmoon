@@ -128,6 +128,7 @@
         _keyUps[i].key = 0;
         _pendingKeyUps--;
     }
+    [_controllers retryPending];
 }
 
 - (void)releaseButtons {
@@ -196,13 +197,12 @@
 
 - (void)releaseControl {
     if (!_controlling) return;
+    [_controllers stop];
     [self retryReleases];
     if (_relative) [self toggleRelative];
     else [self releaseButtons];
     [self releaseKeys];
     _keyboard = (bloodmoon_Keyboard){0};
-    [_controllers stop];
-    _controllers = nil;
     _window.acceptsMouseMovedEvents = NO;
     _controlling = NO;
 }
@@ -238,7 +238,7 @@
         _controlling = YES;
         [self syncModifiers:event.modifierFlags changedKey:-1];
         _window.acceptsMouseMovedEvents = YES;
-        _controllers = [BMControllers new];
+        if (!_controllers) _controllers = [BMControllers new];
         [_controllers start];
         return YES; // The first click only takes control.
     }

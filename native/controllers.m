@@ -39,16 +39,41 @@ enum { Slots = 16 };
 
 @implementation BMControllers {
     GCController *_devices[Slots];
-    uint16_t _mask;
+    uint16_t _mask, _joining, _pending;
     id _connected, _disconnected;
 }
 
-- (void)send:(GCExtendedGamepad *)pad at:(int)slot {
-    if (_devices[slot].extendedGamepad != pad) return;
-    LiSendMultiControllerEvent(slot, _mask, buttons(pad, false),
+// A rejected update may be the last event from this device. Remember
+// which slots need work and sample the current controls on each retry.
+- (BOOL)sendSlot:(int)slot {
+    uint16_t bit = 1u << slot;
+    if ((_pending & bit) && !(_mask & bit)) {
+        // Finish removing the old controller before reusing its slot.
+        if (LiSendMultiControllerEvent(slot, _mask, 0, 0, 0, 0, 0, 0, 0)) return NO;
+        _pending &= ~bit;
+    }
+    GCExtendedGamepad *pad = _devices[slot].extendedGamepad;
+    if (!pad) return YES;
+    if (_joining & bit) {
+        if (LiSendControllerArrivalEvent(slot, _mask | bit, controllerType(pad), buttons(pad, true),
+                                         LI_CCAP_ANALOG_TRIGGERS)) return NO;
+        _joining &= ~bit;
+        _mask |= bit;
+    }
+    int error = LiSendMultiControllerEvent(slot, _mask, buttons(pad, false),
         bm_trigger(pad.leftTrigger.value), bm_trigger(pad.rightTrigger.value),
         bm_stick(pad.leftThumbstick.xAxis.value), bm_stick(pad.leftThumbstick.yAxis.value),
         bm_stick(pad.rightThumbstick.xAxis.value), bm_stick(pad.rightThumbstick.yAxis.value));
+    if (error) _pending |= bit;
+    else _pending &= ~bit;
+    return !error;
+}
+
+- (void)retryPending {
+    uint16_t work = _joining | _pending;
+    for (int i = 0; work && i < Slots; i++) {
+        if ((work & (1u << i)) && ![self sendSlot:i]) return;
+    }
 }
 
 - (void)connect:(GCController *)device {
@@ -57,26 +82,28 @@ enum { Slots = 16 };
     for (int i = 0; i < Slots; i++) {
         if (_devices[i] == device) return;
     }
-    bloodmoon_GamepadSlot arrival = bm_join_gamepad(_mask);
+    bloodmoon_GamepadSlot arrival = bm_join_gamepad(_mask | _joining);
     int slot = arrival.index;
     if (slot < 0) return;
-    if (LiSendControllerArrivalEvent(slot, arrival.mask, controllerType(pad), buttons(pad, true),
-                                     LI_CCAP_ANALOG_TRIGGERS)) return;
-    _mask = arrival.mask;
+    _joining |= 1u << slot;
     _devices[slot] = device;
     __weak BMControllers *owner = self;
     pad.valueChangedHandler = ^(GCExtendedGamepad *current, GCControllerElement *element) {
         (void)element;
-        [owner send:current at:slot];
+        BMControllers *strong = owner;
+        if (strong && strong->_devices[slot].extendedGamepad == current) [strong sendSlot:slot];
     };
-    [self send:pad at:slot];
+    [self sendSlot:slot];
 }
 
 - (void)removeSlot:(int)slot {
     _devices[slot].extendedGamepad.valueChangedHandler = nil;
     _devices[slot] = nil;
-    _mask &= ~(1u << slot);
-    LiSendMultiControllerEvent(slot, _mask, 0, 0, 0, 0, 0, 0, 0);
+    uint16_t bit = 1u << slot;
+    _mask &= ~bit;
+    _joining &= ~bit;
+    _pending |= bit;
+    [self sendSlot:slot];
 }
 
 - (void)disconnect:(GCController *)device {
