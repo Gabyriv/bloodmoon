@@ -1161,8 +1161,8 @@ int main(int argc, const char **argv) {
             }
             assert([[library valueForKey:@"sessionKbps"] intValue] == player.resumeKbps);
             assert([[library valueForKey:@"reductions"] intValue] == player.reductions + 1);
-            if ([mode hasSuffix:@"-auto"]) waitFor(@"Resuming at 720p · 5.25 Mbps in 1 s…");
-            else waitFor(wokeEarly ? @"Resuming at 3.938 Mbps in 1 s…" : @"Resuming at 5.25 Mbps in 1 s…");
+            NSString *rate = [mode hasSuffix:@"-auto"] ? @"720p · 5.25" : wokeEarly ? @"3.938" : @"5.25";
+            waitFor([NSString stringWithFormat:@"Resuming at %@ Mbps in %@ s…", rate, sleep ? @"1" : @"0.5"]);
             if ([mode isEqual:@"adapt-cancel"]) {
                 click(@"Cancel");
                 waitFor(@"address");

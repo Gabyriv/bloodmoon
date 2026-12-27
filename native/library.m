@@ -996,11 +996,11 @@ static int setting(NSDictionary *settings, NSString *name) {
     _attempt = plan.attempt;
     if (_attempt == 1) _lostAt = NSProcessInfo.processInfo.systemUptime;
     NSString *title = _sessionKbps ?
-        [NSString stringWithFormat:@"Resuming at %g Mbps in %d s…", _sessionKbps / 1000.0, plan.delay] :
-        [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
+        [NSString stringWithFormat:@"Resuming at %g Mbps in %g s…", _sessionKbps / 1000.0, plan.delay] :
+        [NSString stringWithFormat:@"Reconnecting in %g s…", plan.delay];
     if (_sessionKbps && !_resolution.selectedTag) {
         BMVideoProfile video = self.sessionVideo;
-        title = [NSString stringWithFormat:@"Resuming at %dp · %g Mbps in %d s…", video.height, video.kbps / 1000.0, plan.delay];
+        title = [NSString stringWithFormat:@"Resuming at %dp · %g Mbps in %g s…", video.height, video.kbps / 1000.0, plan.delay];
     }
     [self progress:title pin:nil];
     __weak BMLibrary *weakSelf = self;
@@ -1113,7 +1113,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     if (_resumeOnWake) {
         [self recoverAfterSleep];
     } else if (nextKbps) {
-        [self recover:bm_reconnect(0, player.playedSeconds, 0, YES, NO) reason:nil];
+        [self recover:bm_after_reduction(player.playedSeconds) reason:nil];
     } else if (result) {
         [self recover:bm_reconnect(_attempt, player.playedSeconds, self.waited, player.retryable, NO)
                reason:player.failureMessage];

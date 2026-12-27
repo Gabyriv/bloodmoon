@@ -35,17 +35,18 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
         if isinstance(mode, str) and mode.startswith("read-"):
             # Both authenticated reads must arrive before either can finish.
             self.server.readers.wait(timeout=4)
-            if mode == "read-disconnect" and url.path == "/applist":
-                self.close_connection = True
-                return
-            if mode in ("read-apps-http", "read-info-http"):
+            if mode in ("read-disconnect", "read-apps-http", "read-info-http"):
                 fail = "/serverinfo" if mode == "read-info-http" else "/applist"
-                if url.path == fail:
-                    self.send_error(503)
-                else:
+                if url.path != fail:
+                    # Check that the client cancels the other read. Replying
+                    # here races with that cancellation and can break the pipe.
                     self.connection.settimeout(4)
                     if not self.rfile.read(1):
                         self.server.aborted.set()
+                elif mode == "read-disconnect":
+                    self.close_connection = True
+                else:
+                    self.send_error(503)
                 return
         if url.path == "/pair" and getattr(self.server, "wait_for_pin", False):
             self.connection.settimeout(5)
@@ -217,7 +218,9 @@ def run(state, server, plain):
         assert result.returncode == 0, f"{mode}: {result.stderr}"
         assert "pairing PIN:" not in result.stderr
         if mode in ("read-apps-http", "read-info-http"):
-            assert "HTTP 503" in result.stderr and server.aborted.wait(timeout=2)
+            assert "HTTP 503" in result.stderr
+        if mode in ("read-disconnect", "read-apps-http", "read-info-http"):
+            assert server.aborted.wait(timeout=2)
         plain.wait_for_pin = server.library = False
         paths = [path for path, _ in server.seen]
         # Accept either completion order for each initial library load.
