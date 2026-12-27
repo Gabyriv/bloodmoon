@@ -51,9 +51,9 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     echo "Missing video packet measurements from Moonlight." >&2
     exit 1
 fi
-for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll; do
+for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll _bm_name_thread; do
     if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx "$hook" >/dev/null; then
-        echo "Missing Moonlight network hook: $hook" >&2
+        echo "Missing Moonlight hook: $hook" >&2
         exit 1
     fi
 done

@@ -44,6 +44,12 @@ The [Opus callback](../native/audio.c) never waits for the device. It
 either publishes a complete packet into the 16,384-frame stereo ring or
 drops it if the ring is full. The receiver exits before decoder cleanup.
 
+Moonlight names each of its threads on that thread. A
+[build hook](../native/moonlight.cmake) on that call moves `VideoRecv`,
+`VideoDec` and `AudioRecv` to the user-interactive QoS class, so they no
+longer run below another app's user-initiated work. Its other threads stay at
+the default class. Recheck these names before updating moonlight-common-c.
+
 The [playout callback](../src/audio.blood) starts with a device pull plus
 10 ms of audio. After one underrun it restarts with 20 ms in reserve and
 after a second with 30 ms. A backlog above twice the recovery reserve

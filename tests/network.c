@@ -50,6 +50,24 @@ static void checkHandshake(void) {
     close(pairFds[1]);
 }
 
+extern int bm_name_thread(const char *);
+static void *nameThread(void *name) {
+    char actual[64];
+    assert(!bm_name_thread(name));
+    assert(!pthread_getname_np(pthread_self(), actual, sizeof(actual)) && !strcmp(actual, name));
+    return (void *)(uintptr_t)qos_class_self();
+}
+
+static void checkThread(char *name, qos_class_t expected) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    void *class;
+    assert(!pthread_attr_init(&attr) && !pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0));
+    assert(!pthread_create(&thread, &attr, nameThread, name) && !pthread_join(thread, &class));
+    assert((uintptr_t)class == expected);
+    pthread_attr_destroy(&attr);
+}
+
 extern int bm_queue_video_packet(PRTP_VIDEO_QUEUE, PRTP_PACKET, int, PRTPV_QUEUE_ENTRY);
 extern int bm_init_video_queue(PLINKED_BLOCKING_QUEUE, int);
 extern int bm_offer_video_unit(PLINKED_BLOCKING_QUEUE, void *, PLINKED_BLOCKING_QUEUE_ENTRY);
@@ -104,6 +122,10 @@ static void checkQueue(int fps, int spacing, int size, int fragments, int expect
 
 int main(void) {
     checkHandshake();
+    checkThread("VideoRecv", QOS_CLASS_USER_INTERACTIVE);
+    checkThread("VideoDec", QOS_CLASS_USER_INTERACTIVE);
+    checkThread("AudioRecv", QOS_CLASS_USER_INTERACTIVE);
+    checkThread("InputSend", QOS_CLASS_UTILITY);
     checkQueue(120, 300, 5200, 7, 30);
     checkQueue(120, 8333, 5200, 7, 15);
     checkQueue(120, 300, 131073, 200, 15);
@@ -125,6 +147,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
-    puts("PASS: RTSP cancellation, video queue forwarding, packet gaps, timing and session reset");
+    puts("PASS: RTSP cancellation, thread QoS, video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }

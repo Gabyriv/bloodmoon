@@ -1,6 +1,7 @@
 #include "network.h"
 #include <RtpVideoQueue.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <string.h>
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
@@ -92,4 +93,15 @@ int bm_queue_video_packet(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length
         os_unfair_lock_unlock(&lock);
     }
     return result;
+}
+
+// Platform.c names each Moonlight thread on that thread, before its loop.
+// At the default QoS class, another app's user-initiated work can keep the
+// media threads off every core. They block between packets. A failure to
+// set the class is harmless: the thread keeps the one it had.
+int bm_name_thread(const char *name) {
+    if (!strcmp(name, "VideoRecv") || !strcmp(name, "VideoDec") || !strcmp(name, "AudioRecv")) {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    return pthread_setname_np(name);
 }
