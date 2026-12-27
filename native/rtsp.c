@@ -55,16 +55,27 @@ int bm_rtsp_handshake(PSERVER_INFORMATION server) {
 
 // Cancellation sets the core's atomic flag. The worker remains the sole
 // owner of the socket and preserves the original timeout if left alone.
-int bm_socket_poll(struct pollfd *fds, nfds_t count, int timeoutMs) {
-    if (!handshaking || timeoutMs <= 0) return poll(fds, count, timeoutMs);
+static int handshakeWait(struct pollfd *fds, nfds_t count, uint32_t timeoutMs) {
     const uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + (uint64_t)timeoutMs * 1000000;
     while (!ConnectionInterrupted) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         if (now >= deadline) return 0;
-        int remaining = (int)((deadline - now + 999999) / 1000000);
-        int result = poll(fds, count, remaining < 25 ? remaining : 25);
+        uint32_t remaining = (uint32_t)((deadline - now + 999999) / 1000000);
+        int result = poll(fds, count, remaining < 25 ? (int)remaining : 25);
+        if (!count && result < 0 && errno == EINTR) continue;
         if (result != 0) return result;
     }
     errno = EINTR;
     return -1;
+}
+
+int bm_socket_poll(struct pollfd *fds, nfds_t count, int timeoutMs) {
+    if (!handshaking || timeoutMs <= 0) return poll(fds, count, timeoutMs);
+    return handshakeWait(fds, count, (uint32_t)timeoutMs);
+}
+
+// Polling without descriptors is a timed wait. Only cancellation can shorten
+// the pause before the next RTSP connect, even if a signal wakes this thread.
+void bm_rtsp_retry_wait(uint32_t ms) {
+    handshakeWait(NULL, 0, ms);
 }

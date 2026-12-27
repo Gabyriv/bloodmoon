@@ -288,7 +288,7 @@ exceed it falls back to the 1,024-byte budget used by remote IPv4 streams.
 The core accounts for video encryption inside that budget. Recheck the order
 of address selection, remote caps and SDP generation when updating Moonlight.
 
-When connecting to RTSP or waiting for a reply, the [handshake
+While connecting to RTSP, waiting to retry a refusal or reading a reply, the [handshake
 worker](../native/rtsp.c) checks Moonlight’s interruption flag between
 waits of at most 25 ms. Each wait keeps its original overall deadline.
 The worker owns its socket until cleanup. A thread-local flag confines

@@ -6,6 +6,7 @@
 #include <net/if_var.h>
 #include <pthread.h>
 #include <RtpVideoQueue.h>
+#include <time.h>
 #include <unistd.h>
 #undef NDEBUG // Moonlight's private platform headers disable assertions.
 #include <assert.h>
@@ -13,6 +14,7 @@
 
 extern int bm_rtsp_handshake(PSERVER_INFORMATION);
 extern int bm_socket_poll(struct pollfd *, nfds_t, int);
+extern void bm_rtsp_retry_wait(uint32_t);
 extern uint32_t bm_local_mtu(const struct ifaddrs *, const struct sockaddr_storage *);
 STREAM_CONFIGURATION StreamConfig;
 struct sockaddr_storage LocalAddr;
@@ -80,6 +82,18 @@ int performRtspHandshake(PSERVER_INFORMATION server) {
     assert(!pthread_join(worker, NULL));
     fd.events = POLLOUT;
     assert(bm_socket_poll(&fd, 1, 1000) == -1 && errno == EINTR);
+
+    // A refusal has no socket left to poll. Keep its delay on a live
+    // connection, but observe cancellation in the middle of a retry wait.
+    ConnectionInterrupted = false;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    bm_rtsp_retry_wait(40);
+    assert(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start >= 40000000);
+    assert(!pthread_create(&worker, NULL, interrupt, NULL));
+    start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    bm_rtsp_retry_wait(1500);
+    assert(ConnectionInterrupted && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - start < 1000000000);
+    assert(!pthread_join(worker, NULL));
     return 27;
 }
 
