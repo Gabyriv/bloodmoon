@@ -84,7 +84,10 @@ swing, underrun or burst hold, it can speed up while the queue is within
 2 ms of a trim. After three quiet minutes, it can start within 10 ms and
 gradually return to the reserve. A trim alone does not reset these timers.
 Otherwise a fast host clock could keep disabling its own correction.
-The separate burst recovery policy above still applies.
+Rebuilding a low queue can prevent a dropout that would have warned the
+burst recovery policy. For the next 30 seconds, one real underrun followed
+by at least 40 ms without a write is enough to retain a late burst. The
+correction itself never counts as lost audio or increases the restart reserve.
 
 The [renderer](../native/audio.c) adjusts by one input frame per 1,024
 output frames while correcting. It carries the fractional position across
