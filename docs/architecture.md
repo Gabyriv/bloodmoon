@@ -198,6 +198,13 @@ a version 2 reference. A failed write attempts to remove the new item.
 Settings updates check the UUID under the same lock, so a delayed write
 cannot recreate a forgotten pairing or overwrite a replacement’s settings.
 
+For a library refresh, the worker reads `/serverinfo` and `/applist`
+together. Both HTTPS requests use the same client certificate and server
+pin, with separate response buffers and request IDs. The library waits for
+both valid responses and a recognized pairing. Cancelling wakes the worker
+for both requests. Launch and resume still validate the selected app first
+and then read the current host state before making a change.
+
 ## Interrupted streams
 
 The library retains the original app ID, title and pairing reference for

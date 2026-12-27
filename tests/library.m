@@ -683,6 +683,16 @@ int main(int argc, const char **argv) {
         NSString *mode = @(argv[1]), *address = @(argv[2]);
         BMEndpoint *endpoint = [BMEndpoint parse:address];
         assert([endpoint.name isEqual:@"127.0.0.1"] || [endpoint.name isEqual:@"localhost"]);
+        if ([mode hasPrefix:@"read-"]) {
+            BMHost *request = [BMHost new];
+            NSArray<BMApp *> *apps = [request library:endpoint];
+            if ([mode isEqual:@"read-both"]) {
+                assert(apps.count == 2 && !request.errorMessage && !request.runningID);
+            } else {
+                assert(!apps && request.errorMessage);
+            }
+            return 0;
+        }
         if ([mode isEqual:@"peer"]) {
             assert([endpoint.name isEqual:@"localhost"]);
             STREAM_CONFIGURATION config;

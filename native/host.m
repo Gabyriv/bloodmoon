@@ -114,7 +114,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 
 // A silent host can leave libcurl's progress callback asleep for a second.
 // Keep I/O and cleanup on the worker. Only the wakeup crosses threads.
-- (CURLcode)perform:(CURL *)curl {
+- (CURLcode)perform:(CURL *)curl alongside:(CURL *)list response:(long *)response {
     CURLM *multi = curl_multi_init();
     if (!multi) return CURLE_FAILED_INIT;
     CURLMcode status = curl_multi_add_handle(multi, curl);
@@ -122,22 +122,43 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         curl_multi_cleanup(multi);
         return CURLE_FAILED_INIT;
     }
+    if (list && curl_multi_add_handle(multi, list) != CURLM_OK) {
+        curl_multi_remove_handle(multi, curl);
+        curl_multi_cleanup(multi);
+        return CURLE_FAILED_INIT;
+    }
     @synchronized (self) { _transfer = multi; }
     CURLcode result = CURLE_ABORTED_BY_CALLBACK;
+    int remaining = list ? 2 : 1;
     while (!self.cancelled) {
         int running = 0;
         status = curl_multi_perform(multi, &running);
         if (status != CURLM_OK) break;
+        int pending;
+        CURLMsg *message;
+        while ((message = curl_multi_info_read(multi, &pending))) {
+            if (message->msg != CURLMSG_DONE) continue;
+            // Either failure ends a library read, even if the other
+            // request is still waiting for its first byte.
+            CURLcode code = message->data.result;
+            *response = 0;
+            if (code == CURLE_OK) code = curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, response);
+            if (code != CURLE_OK || *response != 200) {
+                result = code;
+                goto done;
+            }
+            remaining--;
+        }
         if (!running) {
-            int pending;
-            CURLMsg *message = curl_multi_info_read(multi, &pending);
-            result = message && message->msg == CURLMSG_DONE ? message->data.result : CURLE_FAILED_INIT;
+            result = remaining ? CURLE_FAILED_INIT : CURLE_OK;
             break;
         }
         status = curl_multi_poll(multi, NULL, 0, 1000, NULL);
         if (status != CURLM_OK) break;
     }
+done:
     @synchronized (self) { _transfer = NULL; }
+    if (list) curl_multi_remove_handle(multi, list);
     curl_multi_remove_handle(multi, curl);
     curl_multi_cleanup(multi);
     return status == CURLM_OK ? result : CURLE_FAILED_INIT;
@@ -214,7 +235,8 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     return YES;
 }
 
-- (NSData *)request:(NSString *)path query:(NSString *)query tls:(BOOL)tls timeout:(long)timeout {
+- (NSData *)request:(NSString *)path query:(NSString *)query tls:(BOOL)tls timeout:(long)timeout
+            appList:(NSMutableData *)apps {
     static dispatch_once_t once;
     static CURLcode initialized;
     dispatch_once(&once, ^{ initialized = curl_global_init(CURL_GLOBAL_DEFAULT); });
@@ -226,6 +248,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     NSString *url = [NSString stringWithFormat:@"%@://%@:%d%@?%@", tls ? @"https" : @"http",
                      _name, tls ? _httpsPort : _httpPort, path, query];
     NSMutableData *data = [NSMutableData data];
+    CURL *list = NULL;
     long status = 0;
     CURLcode result = CURLE_OK;
 #define SET(option, value) do { result = curl_easy_setopt(curl, CURLOPT_##option, value); \
@@ -238,6 +261,9 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     SET(TIMEOUT_MS, timeout ?: 300000L);
     SET(WRITEFUNCTION, receiveBody);
     SET(WRITEDATA, (__bridge void *)data);
+    // Some Sunshine versions wait for the first TLS connection to close
+    // before sending the second reply. Close each as soon as it finishes.
+    if (apps) SET(FORBID_REUSE, 1L);
     // Let Moonlight clean up its own pending pairing on cancellation.
     BOOL cleanup = [path isEqual:@"/unpair"];
     if (!cleanup) {
@@ -264,12 +290,30 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         SET(SSL_VERIFYHOST, 0L);
     }
 #undef SET
-    result = cleanup ? curl_easy_perform(curl) : [self perform:curl];
-    if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (apps) {
+        // Only library reads can overlap. Copy the complete TLS configuration,
+        // including the pin and client identity, before either connection starts.
+        if (!tls || ![path isEqual:@"/serverinfo"] || !(list = curl_easy_duphandle(curl))) {
+            result = CURLE_FAILED_INIT;
+            goto done;
+        }
+        NSString *listURL = [NSString stringWithFormat:@"https://%@:%d/applist?uniqueid=%@&uuid=%@",
+                             _name, _httpsPort, _clientID, token()];
+        result = curl_easy_setopt(list, CURLOPT_URL, listURL.UTF8String);
+        if (result == CURLE_OK) result = curl_easy_setopt(list, CURLOPT_WRITEDATA, (__bridge void *)apps);
+        if (result != CURLE_OK) goto done;
+    }
+    if (cleanup) {
+        result = curl_easy_perform(curl);
+        if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    } else {
+        result = [self perform:curl alongside:list response:&status];
+    }
     if (result == CURLE_OK && status == 200 && tls && ([path isEqual:@"/launch"] || [path isEqual:@"/resume"])) {
         _streamAddress = streamAddress(curl);
     }
 done:
+    if (list) curl_easy_cleanup(list);
     curl_easy_cleanup(curl);
     if (result == CURLE_SSL_PINNEDPUBKEYNOTMATCH) {
         [self fail:@"Server identity changed. Verify the host before pairing again."];
@@ -278,7 +322,7 @@ done:
         _retryable = result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT ||
             result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
             result == CURLE_GOT_NOTHING || result == CURLE_PARTIAL_FILE;
-        fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", path.UTF8String, status,
+        fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", apps ? "library" : path.UTF8String, status,
                 curl_easy_strerror(result));
         if (!_errorMessage) _errorMessage = result == CURLE_OPERATION_TIMEDOUT ?
             @"The request timed out. Check Sunshine and try again." :
@@ -319,7 +363,7 @@ done:
             if (step == bloodmoon_PairStep_Verify) _pin = serverPin(request->unverifiedCertPem);
             if (step == bloodmoon_PairStep_ShowPIN) show(@(pin));
             body = [self request:@(path) query:@(request->query ?: "")
-                             tls:request->useHttps timeout:request->timeoutMs];
+                             tls:request->useHttps timeout:request->timeoutMs appList:nil];
             if (step == bloodmoon_PairStep_Info) {
                 _httpsPort = number(field([self responseRoot:body], @"HttpsPort"));
                 if (_httpsPort < 1 || _httpsPort > 65535) body = nil;
@@ -341,11 +385,10 @@ done:
 - (NSXMLElement *)get:(NSString *)path arguments:(NSString *)args {
     NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@%@", _clientID, token(), args];
     long timeout = args.length ? (_recovering ? 10000 : 120000) : 5000;
-    return [self responseRoot:[self request:path query:query tls:YES timeout:timeout]];
+    return [self responseRoot:[self request:path query:query tls:YES timeout:timeout appList:nil]];
 }
 
-- (NSArray<BMApp *> *)apps {
-    NSXMLElement *root = [self get:@"/applist" arguments:@""];
+- (NSArray<BMApp *> *)appsFromRoot:(NSXMLElement *)root {
     if (!root) return nil;
     NSMutableArray *result = [NSMutableArray array];
     NSMutableSet *identifiers = [NSMutableSet set];
@@ -365,8 +408,7 @@ done:
     return result;
 }
 
-- (NSXMLElement *)serverInfo {
-    NSXMLElement *info = [self get:@"/serverinfo" arguments:@""];
+- (NSXMLElement *)validatedInfo:(NSXMLElement *)info {
     if (!info) return nil;
     if (number(field(info, @"PairStatus")) != 1) {
         [self fail:@"Sunshine does not recognize this client."];
@@ -388,8 +430,12 @@ done:
 }
 
 - (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint {
-    if (![self prepare:endpoint pairing:NO] || ![self serverInfo]) return nil;
-    return [self apps];
+    if (![self prepare:endpoint pairing:NO]) return nil;
+    NSMutableData *list = [NSMutableData data];
+    NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@", _clientID, token()];
+    NSData *response = [self request:@"/serverinfo" query:query tls:YES timeout:5000 appList:list];
+    if (![self validatedInfo:[self responseRoot:response]]) return nil;
+    return [self appsFromRoot:[self responseRoot:list]];
 }
 
 - (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
@@ -400,7 +446,7 @@ done:
     }
     if (!config || !server || active.address) return [self fail:@"Invalid or already active stream."];
     if (![self prepare:endpoint pairing:NO]) return -1;
-    NSArray *apps = [self apps];
+    NSArray *apps = [self appsFromRoot:[self get:@"/applist" arguments:@""]];
     if (!apps) return -1;
     int numeric = number(selection);
     int chosen = 0;
@@ -409,7 +455,7 @@ done:
         if (chosen < 0) return [self fail:@"Ambiguous app name or ID."];
     }
     if (!chosen) return [self fail:@"No matching Sunshine app. Check the app list."];
-    NSXMLElement *info = [self serverInfo];
+    NSXMLElement *info = [self validatedInfo:[self get:@"/serverinfo" arguments:@""]];
     if (!info) return -1;
     BMSessionAction action = bm_session_action(_runningID, chosen, resumeOnly);
     if (action == BMHostBusy) return [self fail:@"Another app is active. Resume it or quit it in Sunshine before switching apps."];
@@ -491,7 +537,7 @@ int bm_list(const char *host, int port) {
     @autoreleasepool {
         BMHost *client = [BMHost new];
         if (![client prepare:BMCLIEndpoint(host, port) pairing:NO]) return -1;
-        NSArray *apps = [client apps];
+        NSArray *apps = [client appsFromRoot:[client get:@"/applist" arguments:@""]];
         if (!apps) return -1;
         for (BMApp *app in apps) printf("%d\t%s\n", app.identifier, app.name.UTF8String);
         return 0;
