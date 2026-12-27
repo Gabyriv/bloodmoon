@@ -57,8 +57,6 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             if getattr(self.server, "library", False):
                 # A numeric title must not collide with the GUI's selection by ID.
                 xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
-                if self.server.library in ("stale", "wake-idle"):
-                    self.server.running = 0
                 if self.server.library in ("replaced", "adapt-replaced") and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
         elif url.path in ("/launch", "/resume") and getattr(self.server, "library", None) == "peer":
@@ -66,6 +64,11 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             xml = f"<{tag}>1</{tag}><sessionUrl0>rtsp://unused.invalid:48010</sessionUrl0>"
         elif url.path == "/serverinfo":
             game = self.server.running
+            # The two library reads can arrive in either order. Only the
+            # status check during resume should see the session end.
+            if (mode in ("stale", "wake-idle")
+                    and sum(path == "/serverinfo" for path, _ in self.server.seen) > 1):
+                game = 0
             state = getattr(self.server, "state", "BUSY" if game else "FREE")
             xml = (f"<state>SUNSHINE_SERVER_{state}</state><currentgame>{game}</currentgame>"
                    f"<PairStatus>1</PairStatus><HttpsPort>{self.server.https_port}</HttpsPort>"
