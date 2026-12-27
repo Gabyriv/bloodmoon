@@ -342,6 +342,18 @@ def run(state, server, plain):
     server.codecs = 1
     library = ["/serverinfo", "/applist"]
     validated = library + ["/applist", "/serverinfo"]
+    # Cancel during DNS on first use, then with both library reads in flight.
+    # Only the fresh retry following the second cancel may reach the host.
+    dns_profile = gui_state / f"studio.test-{http_port}.plist"
+    assert not gui("cancel-lookup", name="studio.test") and not plain.seen and not dns_profile.exists()
+    for mode in ("cancel-lookup", "late-cleanup"):
+        dns_profile.write_bytes(plistlib.dumps(record))
+        dns_profile.chmod(0o600)
+        try:
+            assert gui(mode, name="studio.test") == library and not plain.seen
+        finally:
+            if dns_profile.exists():
+                gui("forget", name="studio.test")
     gui_profile.write_bytes(plistlib.dumps(record))
     gui_profile.chmod(0o600)
     assert gui("busy", 11) == library

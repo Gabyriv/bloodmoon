@@ -2,19 +2,35 @@
 // hangs. tests/library.m sets the mode. The reserved name studio.test is this
 // computer and never leaves it. Also count this process's IPv4 connections,
 // since a port that refuses them keeps no record.
+#include <curl/curl.h>
 #include <netdb.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-_Atomic int bm_test_lookup, bm_test_connects;
+_Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting;
 
 static int lookup(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
     if (!name || strcmp(name, "studio.test")) return getaddrinfo(name, service, hints, result);
     int mode = bm_test_lookup;
-    if (mode == 2) sleep(8);
-    return mode ? EAI_NONAME : getaddrinfo("127.0.0.1", service, hints, result);
+    if (mode == 2) {
+        bm_test_waiting++;
+        sleep(8);
+        bm_test_waiting--;
+    }
+    return mode == 1 || mode == 2 ? EAI_NONAME : getaddrinfo("127.0.0.1", service, hints, result);
+}
+
+// A response can already be complete while cleanup waits for the other
+// address family. Hold it independently of this curl build's DNS timing.
+static CURLMcode cleanup(CURLM *multi) {
+    if (bm_test_lookup == 3) {
+        bm_test_waiting++;
+        for (int i = 0; i < 800 && bm_test_lookup == 3; i++) usleep(10000);
+        bm_test_waiting--;
+    }
+    return curl_multi_cleanup(multi);
 }
 
 static int counted(int file, const struct sockaddr *address, socklen_t length) {
@@ -23,5 +39,6 @@ static int counted(int file, const struct sockaddr *address, socklen_t length) {
 }
 
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *to, *from; } hooks[] = {
-    {(const void *)lookup, (const void *)getaddrinfo}, {(const void *)counted, (const void *)connect}
+    {(const void *)lookup, (const void *)getaddrinfo}, {(const void *)counted, (const void *)connect},
+    {(const void *)cleanup, (const void *)curl_multi_cleanup}
 };

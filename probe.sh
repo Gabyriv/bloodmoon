@@ -127,7 +127,8 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .buil
     .build/input-test.dylib .build/libbm-crypto.dylib -Wl,-rpath,@loader_path \
     -framework Foundation -framework Security -o .build/state-test
 # tests/host.py drives this off-screen window against its loopback fixture.
-xcrun clang "${flags[@]}" -dynamiclib tests/lookup.c -install_name @rpath/lookup.dylib -o .build/lookup.dylib
+xcrun clang "${flags[@]}" -dynamiclib tests/lookup.c .build/libbm-curl.dylib \
+    -install_name @rpath/lookup.dylib -o .build/lookup.dylib
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib .build/libbridge.a \
     .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
     .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \

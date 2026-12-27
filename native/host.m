@@ -122,7 +122,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 }
 
 // A silent host can leave libcurl's progress callback asleep for a second.
-// Keep I/O and cleanup on the worker. Only the wakeup crosses threads.
+// Keep I/O on the worker. Only the wakeup comes from the main thread.
 - (CURLcode)perform:(CURL *)curl alongside:(CURL *)list response:(long *)response {
     CURLM *multi = curl_multi_init();
     if (!multi) return CURLE_FAILED_INIT;
@@ -169,12 +169,16 @@ done:
     @synchronized (self) { _transfer = NULL; }
     if (list) curl_multi_remove_handle(multi, list);
     curl_multi_remove_handle(multi, curl);
-    // libcurl waits here for an unfinished name lookup, which can take many
-    // seconds after a wake. No request uses these handles anymore.
-    curl_off_t resolved = 0;
-    if (_recovering && curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &resolved) == CURLE_OK && !resolved) {
+    // Both transfers use the same host and are now detached. A completed
+    // transfer doesn't guarantee every resolver thread has finished. Only
+    // an IPv4 literal is known to have skipped DNS altogether.
+    struct in_addr address;
+    const char *name = _name.UTF8String;
+    if (name && inet_pton(AF_INET, name, &address) == 1) {
+        curl_multi_cleanup(multi);
+    } else {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ curl_multi_cleanup(multi); });
-    } else curl_multi_cleanup(multi);
+    }
     return status == CURLM_OK ? result : CURLE_FAILED_INIT;
 }
 
