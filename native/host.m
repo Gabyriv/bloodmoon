@@ -98,7 +98,15 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 @implementation BMHost {
     BOOL _cancelled;
     CURLM *_transfer;
+    dispatch_semaphore_t _stop;
     NSString *_streamAddress;
+    BOOL _unreached, _looking;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _stop = dispatch_semaphore_create(0);
+    return self;
 }
 
 - (BOOL)cancelled {
@@ -109,6 +117,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     @synchronized (self) {
         _cancelled = cancelled;
         if (cancelled && _transfer) curl_multi_wakeup(_transfer);
+        if (cancelled) dispatch_semaphore_signal(_stop);
     }
 }
 
@@ -160,7 +169,12 @@ done:
     @synchronized (self) { _transfer = NULL; }
     if (list) curl_multi_remove_handle(multi, list);
     curl_multi_remove_handle(multi, curl);
-    curl_multi_cleanup(multi);
+    // libcurl waits here for an unfinished name lookup, which can take many
+    // seconds after a wake. No request uses these handles anymore.
+    curl_off_t resolved = 0;
+    if (_recovering && curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &resolved) == CURLE_OK && !resolved) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ curl_multi_cleanup(multi); });
+    } else curl_multi_cleanup(multi);
     return status == CURLM_OK ? result : CURLE_FAILED_INIT;
 }
 
@@ -313,6 +327,14 @@ done:
         _streamAddress = streamAddress(curl);
     }
 done:
+    // Only a read that never got a TCP connection may be tried again at once.
+    // Anything else could have reached a server, and /resume is never a read.
+    _unreached = NO;
+    if ((result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_OPERATION_TIMEDOUT) &&
+        ([path isEqual:@"/applist"] || [path isEqual:@"/serverinfo"])) {
+        curl_off_t connected = 0;
+        _unreached = curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected;
+    }
     if (list) curl_easy_cleanup(list);
     curl_easy_cleanup(curl);
     if (result == CURLE_SSL_PINNEDPUBKEYNOTMATCH) {
@@ -322,8 +344,10 @@ done:
         _retryable = result == CURLE_OPERATION_TIMEDOUT || result == CURLE_COULDNT_CONNECT ||
             result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
             result == CURLE_GOT_NOTHING || result == CURLE_PARTIAL_FILE;
-        fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", apps ? "library" : path.UTF8String, status,
-                curl_easy_strerror(result));
+        if (!_looking || !_unreached) {
+            fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", apps ? "library" : path.UTF8String, status,
+                    curl_easy_strerror(result));
+        }
         if (!_errorMessage) _errorMessage = result == CURLE_OPERATION_TIMEDOUT ?
             @"The request timed out. Check Sunshine and try again." :
             @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
@@ -438,7 +462,31 @@ done:
     return [self appsFromRoot:[self responseRoot:list]];
 }
 
+// While recovering, look for the host again soon if a read never reached it.
+// Start over each time, so /resume always follows a fresh pairing, app list and
+// status check. Every other failure ends this attempt.
 - (int)launch:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
+    resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
+    config:(PSTREAM_CONFIGURATION)config server:(PSERVER_INFORMATION)server {
+    const int formats = config ? config->supportedVideoFormats : 0;
+    for (;;) {
+        const double start = NSProcessInfo.processInfo.systemUptime;
+        int status = [self attempt:endpoint selection:selection appID:appID resumeOnly:resumeOnly
+                         hostAudio:hostAudio config:config server:server];
+        if (!status || !_recovering || !_unreached) return status;
+        const double now = NSProcessInfo.processInfo.systemUptime;
+        const double pause = bm_look_again(now - _lostAt, now - start);
+        if (pause < 0) return status;
+        dispatch_semaphore_wait(_stop, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(pause * NSEC_PER_SEC)));
+        if (self.cancelled) return status;
+        config->supportedVideoFormats = formats;
+        _errorMessage = nil;
+        _retryable = _unreached = NO;
+        _looking = YES;
+    }
+}
+
+- (int)attempt:(BMEndpoint *)endpoint selection:(NSString *)selection appID:(int)appID
     resumeOnly:(BOOL)resumeOnly hostAudio:(BOOL)hostAudio
     config:(PSTREAM_CONFIGURATION)config server:(PSERVER_INFORMATION)server {
     if (_recovering && (!resumeOnly || appID <= 0 || !_expectedCredential)) {

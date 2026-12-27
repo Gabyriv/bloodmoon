@@ -9,7 +9,7 @@ The pinned Moonlight core owns the wire protocol.
 | --- | --- | --- |
 | Stream setup | Presets, which formats the Mac and Sunshine share, app selection, launch versus resume and validation of the negotiated mode | VideoToolbox capability queries, the display and the Moonlight configuration |
 | Computers | Address validation, saved record names, Bonjour targets and limits, selection and pairing steps | DNS-SD handles, localized sorting, Keychain access, file permissions, key pairs and certificates, HTTP and XML |
-| Recovery | Which attempts qualify for a retry, backoff delays and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
+| Recovery | Which attempts qualify for a retry, backoff delays, the pause between looks for a host, the limit on a recovery and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
 | Delivery | Link budget, media rate, sender-relative jitter, sequence and repair gaps, congestion backoff | Moonlight queue observations, RTP byte counters, connection state, RTT and the statistics overlay |
 | Video | H.264, HEVC and AV1 framing, refresh range, burst timing, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, Metal, MetalFX, frame handoff, display link and renderer |
 | Audio | Whole-packet admission, ring offsets, startup, recovery, trimming and underrun accounting | Opus, interleaved PCM storage, acquire/release cursor publication, device copies and silence |
@@ -216,6 +216,29 @@ authenticated launch or resume. This avoids probing a different address
 for a multi-address name. If libcurl cannot supply a usable address, or
 IPv6 needs an interface scope, Moonlight resolves the original name.
 The peer address is never saved for the next attempt.
+
+After a wake or an outage the network often needs a few seconds. If
+`/applist` or `/serverinfo` never gets a TCP connection, nothing can have
+reached Sunshine, so the same attempt starts over after half a second. It reads
+the pairing again before each look, so a host that returns still goes through
+every check. A refusing host sees at most 120 connections a minute. For a
+silent host each look keeps its 5-second timeout, so a slow handshake is never
+cut short and the kernel repeats the SYN meanwhile. That makes at most 12
+connections a minute.
+
+Every other failure uses the schedule of 1, 2, 4 and 8 seconds. That includes
+a read that connected, and every failure of `/resume`, even a refused
+connection. One attempt therefore never sends `/resume` twice.
+
+All attempts share one limit of 100 seconds without a stream. A look or an
+attempt starts only if its slowest course of 20 seconds still fits, so a host
+that stays away ends the recovery after 80 to 85 seconds. The limit leaves room
+for four attempts that each take their longest, 95 seconds with the delays.
+Time spent starting or playing a stream doesn’t count. A wake starts over.
+
+libcurl waits for an unfinished name lookup when it cleans up. During recovery
+that cleanup moves to a background queue, so **Cancel**, quitting and sleep
+don’t wait for DNS.
 
 When connecting to RTSP or waiting for a reply, the [handshake
 worker](../native/rtsp.c) checks Moonlight’s interruption flag between

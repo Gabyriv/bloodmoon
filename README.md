@@ -74,9 +74,11 @@ Bloodmoon remembers video quality, **View only**, **Relative mouse** and
 before changing these options. Relative mouse takes effect when you click
 to take control. You can also change it with **⌘G** while playing.
 
-After a network interruption, the Mac app tries to resume the same app
-after 1, 2, 4 and 8 seconds. Stable playback for 15 seconds resets the retry
-count. Sleep releases input and pauses recovery until the Mac wakes. Use
+After a network interruption, the Mac app tries to resume the same app after
+a second. If it can’t reach the computer, it looks again twice a second for up
+to 80 seconds. If the computer answers but the stream doesn’t start, it tries
+again after 2, 4 and 8 seconds. Stable playback for 15 seconds starts the count
+over. Sleep releases input and pauses recovery until the Mac wakes. Use
 **Cancel** to stop retrying. A different active app, changed pairing or
 closed session stops recovery. Click the video again to take control.
 
@@ -319,6 +321,7 @@ private. Run `python3 tests/host.py` after building to exercise the CLI and
 AppKit against local HTTP and mutual TLS endpoints. It creates temporary
 Keychain items, verifies migration and rollback, and tests settings,
 cancellation, recovery, stale sessions and certificate pin mismatches.
+`python3 tests/host.py back-` runs only the tests that lose and find a host.
 It needs Python 3 and the `openssl` CLI. No Sunshine host is needed.
 
 ## Playback path

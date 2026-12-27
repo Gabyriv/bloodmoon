@@ -677,12 +677,129 @@ static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableVie
     assert([settings isEqual:[library valueForKey:@"settings"]]);
 }
 
+extern _Atomic int bm_test_lookup;
+static int launches;
+
+static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
+
+static void run(double seconds) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static void waitUntil(NSString *key, double seconds) {
+    double end = uptime() + seconds;
+    while (!find(root, key) && uptime() < end) run(0.02);
+    waitFor(key);
+}
+
+// Have tests/host.py change its host, and wait until it has.
+static void tell(const char *request) {
+    char reply[8];
+    puts(request);
+    assert(!fflush(stdout) && fgets(reply, sizeof(reply), stdin));
+}
+
+// Lose the host during sleep, then find it again. tests/host.py decides how it
+// fails in each mode and checks its own record of what arrived.
+static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint) {
+    TestApplication *application = (TestApplication *)NSApp;
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    NSArray<NSString *> *words = [mode componentsSeparatedByString:@"-"];
+    NSString *act = words[1], *phase = words.lastObject;
+    Method method = class_getInstanceMethod(BMHost.class,
+        @selector(launch:selection:appID:resumeOnly:hostAudio:config:server:));
+    int (*launch)(id, SEL, id, id, int, BOOL, BOOL, void *, void *) = (void *)method_getImplementation(method);
+    SEL name = method_getName(method);
+    method_setImplementation(method, imp_implementationWithBlock(
+        ^int(BMHost *host, id a, id b, int c, BOOL d, BOOL e, void *f, void *g) {
+            launches++;
+            return launch(host, name, a, b, c, d, e, f, g);
+        }));
+
+    NSTableView *apps = waitFor(@"apps");
+    NSButton *start = find([apps viewAtColumn:0 row:0 makeIfNecessary:YES], @"Resume");
+    [start sendAction:start.action to:start.target];
+    [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+    waitFor(@"Waiting for wake…");
+    launches = 0;
+    tell("down");
+    if ([phase isEqual:@"name"]) bm_test_lookup = 1;
+    if ([phase isEqual:@"lookup"]) bm_test_lookup = 2;
+    [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+    waitFor(@"Reconnecting in 1 s…");
+    // Leave the last second in which a try may start.
+    if ([act isEqual:@"never"]) [library setValue:@(uptime() - 77.8) forKey:@"lostAt"];
+    // The first attempt can end between two looks at the screen in these.
+    BOOL brief = [act isEqual:@"lose"] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"]);
+    if (!brief) waitFor(@"Reconnecting…");
+    NSButton *cancel = find(root, @"Cancel");
+    assert(cancel.enabled);
+
+    NSString *end = @"Sunshine request failed (XML status 503).";
+    if ([@[@"cancel", @"quit", @"sleep"] containsObject:act]) {
+        tell("reached");
+        run(0.55); // Just after a refused try, so most of the pause is left.
+        assert(find(root, @"Reconnecting…") && find(root, @"Cancel") == cancel);
+        double begin = uptime();
+        if ([act isEqual:@"cancel"]) {
+            click(@"Cancel");
+            waitFor(@"address");
+        } else if ([act isEqual:@"quit"]) {
+            assert([library applicationShouldTerminate:application] == NSTerminateLater);
+            while (!application.replies && uptime() < begin + 4) run(0.02);
+            assert(application.replies == 1);
+        } else {
+            [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
+            waitFor(@"Waiting for wake…");
+        }
+        assert(uptime() - begin < 0.25);
+        bm_test_lookup = 0;
+        tell("answer");
+        run(1.2);
+        tell("quiet"); // Nothing may arrive after any of the three.
+        if (![act isEqual:@"sleep"]) return;
+        [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
+    } else if ([act isEqual:@"stall"] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"])) {
+        // Sunshine had the connection, or it wasn't a read. The schedule decides.
+        waitFor(@"Reconnecting in 2 s…");
+        assert(launches == 1);
+        tell("answer");
+    } else if (![act isEqual:@"never"] && ![act isEqual:@"slow"] && ![act isEqual:@"lose"]) {
+        run(1.3);
+        // One steady message, with the same button, however many tries fail.
+        assert(find(root, @"Reconnecting…") && find(root, @"Cancel") == cancel && launches == 1);
+        if ([phase isEqual:@"pairing"]) {
+            // Forget the host and pair again while the library is looking for it.
+            NSDictionary *identity = BMLoadPairing(endpoint, NULL, NULL);
+            assert(identity && BMForgetHost(endpoint, NULL) && BMSavePairing(endpoint, identity, NULL));
+            waitFor(@"This pairing changed. Refresh the app list before reconnecting.");
+            tell("answer");
+            return;
+        }
+        bm_test_lookup = 0;
+        tell("answer");
+        if ([phase isEqual:@"key"]) end = @"Server identity changed. Verify the host before pairing again.";
+        if ([phase isEqual:@"idle"]) end = @"No app is running. Refresh the app list to launch it.";
+        if ([phase isEqual:@"other"]) end = @"Another app is active. Resume it or quit it in Sunshine before switching apps.";
+    }
+    if ([act isEqual:@"never"]) end = [phase isEqual:@"refuse"] ?
+        @"Couldn’t reach Sunshine. Check the address, local network access and host status." :
+        @"The request timed out. Check Sunshine and try again.";
+    waitUntil(@"Connection failed", 30);
+    waitFor(end);
+    if ([act isEqual:@"never"]) {
+        // The limit is over for every attempt. No backoff follows.
+        double waited = uptime() - [[library valueForKey:@"lostAt"] doubleValue];
+        assert(launches == 1 && waited > 79.2 && waited < ([phase isEqual:@"refuse"] ? 81 : 86));
+    }
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
         NSString *mode = @(argv[1]), *address = @(argv[2]);
         BMEndpoint *endpoint = [BMEndpoint parse:address];
-        assert([endpoint.name isEqual:@"127.0.0.1"] || [endpoint.name isEqual:@"localhost"]);
+        assert(([@[@"127.0.0.1", @"localhost", @"studio.test"] containsObject:endpoint.name]));
         if ([mode hasPrefix:@"read-"]) {
             BMHost *request = [BMHost new];
             NSArray<BMApp *> *apps = [request library:endpoint];
@@ -822,6 +939,12 @@ int main(int argc, const char **argv) {
         }
         NSTableView *apps = waitFor(@"apps");
         assert(apps.numberOfRows == 2);
+        if ([mode hasPrefix:@"back-"]) {
+            testReturn(library, mode, endpoint);
+            assert(!library.window.visible && BMForgetHost(endpoint, NULL));
+            printf("launches %d\n", launches);
+            return 0;
+        }
         NSView *row = [apps viewAtColumn:0 row:0 makeIfNecessary:YES];
         if ([mode hasPrefix:@"quit-"]) {
             // Hold writes on the real host queue so the ordering is deterministic.

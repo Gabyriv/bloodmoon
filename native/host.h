@@ -28,6 +28,7 @@ BOOL BMPrivateDirectory(NSString *path);
 @property (atomic) BOOL cancelled;
 @property (copy) NSString *expectedCredential;
 @property BOOL recovering;
+@property double lostAt; // System uptime when this recovery began.
 @property (readonly) BOOL retryable;
 @property (readonly) NSString *errorMessage;
 @property (readonly) int runningID;

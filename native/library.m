@@ -149,6 +149,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMApp *_sessionApp;
     NSTimer *_retryTimer;
     int _attempt, _sessionKbps, _reductions;
+    double _lostAt, _answeredAt; // System uptime.
     BOOL _asleep, _resumeOnWake;
     BOOL _quitting, _disconnecting;
 }
@@ -970,7 +971,11 @@ static int setting(NSDictionary *settings, NSString *name) {
         return;
     }
     _resumeOnWake = NO;
-    [self recover:bm_reconnect(_attempt, 0, NO, YES) reason:nil];
+    [self recover:bm_reconnect(_attempt, 0, 0, NO, YES) reason:nil];
+}
+
+- (double)waited {
+    return NSProcessInfo.processInfo.systemUptime - _lostAt;
 }
 
 - (BMVideoProfile)sessionVideo {
@@ -989,6 +994,7 @@ static int setting(NSDictionary *settings, NSString *name) {
         return;
     }
     _attempt = plan.attempt;
+    if (_attempt == 1) _lostAt = NSProcessInfo.processInfo.systemUptime;
     NSString *title = _sessionKbps ?
         [NSString stringWithFormat:@"Resuming at %g Mbps in %d s…", _sessionKbps / 1000.0, plan.delay] :
         [NSString stringWithFormat:@"Reconnecting in %d s…", plan.delay];
@@ -1029,6 +1035,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     BMHost *request = _request = [BMHost new];
     request.expectedCredential = _credential;
     request.recovering = _attempt > 0;
+    request.lostAt = _lostAt;
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
     player.relativeMouse = _relative.state == NSControlStateValueOn;
@@ -1040,7 +1047,8 @@ static int setting(NSDictionary *settings, NSString *name) {
         [library saveSettings];
     };
     player.closing = ^{ [weakSelf sessionClosing]; };
-    NSString *title = request.recovering ? [NSString stringWithFormat:@"Reconnecting · Attempt %d", _attempt] :
+    // One attempt can look for the host many times. Keep a single message up.
+    NSString *title = request.recovering ? @"Reconnecting…" :
         resumeOnly ? @"Resuming session…" : @"Starting stream…";
     [self progress:title pin:nil];
     dispatch_async(_worker, ^{
@@ -1054,10 +1062,11 @@ static int setting(NSDictionary *settings, NSString *name) {
             }
             if (![self finished:request]) return;
             if (!ready) {
-                [self recover:bm_reconnect(self->_attempt, 0, request.retryable, NO) reason:request.errorMessage];
+                [self recover:bm_reconnect(self->_attempt, 0, self.waited, request.retryable, NO) reason:request.errorMessage];
                 return;
             }
             self->_player = player;
+            self->_answeredAt = NSProcessInfo.processInfo.systemUptime;
             [self.window orderOut:nil];
             [player play:^(int result) { [self sessionEnded:result]; }];
         });
@@ -1081,6 +1090,8 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (void)sessionEnded:(int)result {
     BMPlayer *player = _player;
     _player = nil;
+    // The host had answered, so this time doesn't count as waiting for it.
+    _lostAt += NSProcessInfo.processInfo.systemUptime - _answeredAt;
     if (_quitting) {
         [self finishQuitIfReady];
         return;
@@ -1102,9 +1113,9 @@ static int setting(NSDictionary *settings, NSString *name) {
     if (_resumeOnWake) {
         [self recoverAfterSleep];
     } else if (nextKbps) {
-        [self recover:bm_reconnect(0, player.playedSeconds, YES, NO) reason:nil];
+        [self recover:bm_reconnect(0, player.playedSeconds, 0, YES, NO) reason:nil];
     } else if (result) {
-        [self recover:bm_reconnect(_attempt, player.playedSeconds, player.retryable, NO)
+        [self recover:bm_reconnect(_attempt, player.playedSeconds, self.waited, player.retryable, NO)
                reason:player.failureMessage];
     } else {
         [self clearSession];
