@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import "audio.h"
+#import "batch.h"
 #import "callback.h"
 #import "controls.h"
 #import "stream.h"
@@ -100,6 +101,7 @@ static int receive_frame(PDECODE_UNIT unit) {
 
 static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *config, BOOL mute, BOOL wake) {
     bm_network_reset(config->fps);
+    bm_input_reset();
     CONNECTION_LISTENER_CALLBACKS events;
     LiInitializeConnectionCallbacks(&events);
     events.stageFailed = stage_failed;

@@ -97,7 +97,7 @@
 
 - (BOOL)position:(bloodmoon_HostPoint)point at:(NSTimeInterval)time {
     if (bm_repeat_point(&_lastPoint, &point, time - _pointTime)) return YES;
-    if (bm_position_mouse(point.x, point.y, _width, _height)) {
+    if (LiSendMousePositionEvent(point.x, point.y, _width, _height)) {
         _lastPoint.x = -1;
         return NO;
     }
@@ -193,7 +193,7 @@
         dy = event.deltaY;
     }
     bloodmoon_HostPoint delta = bm_motion(&_movement, dx, dy, NO, NO);
-    if (delta.x || delta.y) bm_move_mouse(delta.x, delta.y);
+    if (delta.x || delta.y) LiSendMouseMoveEvent(delta.x, delta.y);
 }
 
 - (void)releaseControl {

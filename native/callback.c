@@ -1,5 +1,4 @@
 #include "callback.h"
-#include "batch.h"
 #include "video.h"
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +11,7 @@ static _Thread_local bool allowWake;
 void bm_allow_wake(bool allowed) { allowWake = allowed; }
 
 int bm_wake_mouse(short x, short y) {
-    return allowWake ? bm_move_mouse(x, y) : 0;
+    return allowWake ? LiSendMouseMoveEvent(x, y) : 0;
 }
 
 int bm_submit_decode_unit(PDECODE_UNIT unit) {

@@ -1,5 +1,6 @@
 #include "batch.h"
-#include <Limelight.h>
+#include <Limelight-internal.h>
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -13,6 +14,18 @@ static unsigned waits, signals;
 static int result;
 static uint32_t delay;
 static void (*duringWait)(void);
+static bool immediate;
+static NV_MOUSE_BUTTON_PACKET packet;
+
+int sendInputPacketOnControlStream(unsigned char *data, unsigned int length, uint8_t channel, uint32_t flags, bool more) {
+    assert(data == (unsigned char *)&packet && length == sizeof(packet));
+    assert(channel == CTRL_CHANNEL_MOUSE && flags == 1 && more);
+    return -11;
+}
+static void dispatch(uint32_t magic) {
+    packet.header.magic = LE32(magic);
+    assert(bm_send_input((unsigned char *)&packet, sizeof(packet), CTRL_CHANNEL_MOUSE, 1, true) == -11);
+}
 
 int LiSendMouseMoveEvent(short dx, short dy) {
     assert(dx == 10 && dy == -2);
@@ -24,6 +37,7 @@ int LiSendMousePositionEvent(short x, short y, short width, short height) {
 }
 int LiSendMouseButtonEvent(char action, int button) {
     assert((action == BUTTON_ACTION_PRESS || action == BUTTON_ACTION_RELEASE) && button == BUTTON_LEFT);
+    if (immediate) dispatch(MOUSE_BUTTON_DOWN_EVENT_MAGIC);
     return result;
 }
 void PltSleepMs(uint32_t ms) { delay = ms; }
@@ -51,7 +65,7 @@ int test_wait(pthread_cond_t *cond, pthread_mutex_t *lock, const struct timespec
 
 static void drag(void) {
     assert(!bm_mouse_button(BUTTON_ACTION_PRESS, BUTTON_LEFT));
-    assert(!bm_move_mouse(10, -2));
+    assert(!LiSendMouseMoveEvent(10, -2));
 }
 static void rejected(void) {
     result = -1;
@@ -66,17 +80,35 @@ static void checkWait(void (*event)(void), unsigned expected) {
 }
 
 int main(void) {
-    assert(!bm_move_mouse(10, -2));
+    assert(!LiSendMouseMoveEvent(10, -2));
     checkWait(NULL, 1);
     checkWait(rejected, 2); // A spurious wake can't restart the full timer.
     assert(!signals);
     checkWait(drag, 1); // The button ended the old batch despite new motion.
     assert(signals == 1);
+    dispatch(MOUSE_BUTTON_DOWN_EVENT_MAGIC);
     checkWait(NULL, 1);
     assert(!bm_mouse_button(BUTTON_ACTION_RELEASE, BUTTON_LEFT));
     assert(signals == 2);
-    checkWait(NULL, 0); // The button was queued before the sender could wait.
-    assert(!bm_position_mouse(8, 2, 1920, 1080));
+    result = -1;
+    assert(LiSendMousePositionEvent(8, 2, 1920, 1080) == -1);
+    result = 0;
+    checkWait(NULL, 0); // A rejected move can't reopen the closed batch.
+    drag(); // Two buttons queued, both followed by motion before the wait.
+    assert(!LiSendMousePositionEvent(8, 2, 1920, 1080));
+    checkWait(NULL, 0);
+    dispatch(MOUSE_BUTTON_UP_EVENT_MAGIC);
+    dispatch(KEY_DOWN_EVENT_MAGIC); // Only button packets retire a click.
+    checkWait(NULL, 0);
+    dispatch(MOUSE_BUTTON_DOWN_EVENT_MAGIC);
+    checkWait(NULL, 1);
+    immediate = true; // Dispatch before the submission call returns.
+    drag();
+    immediate = false;
+    checkWait(NULL, 1);
+    drag();
+    checkWait(NULL, 0);
+    bm_input_reset(); // The session closed before the sender drained.
     checkWait(NULL, 1);
     bm_input_wait(10);
     assert(delay == 10);

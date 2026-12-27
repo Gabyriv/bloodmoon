@@ -1,7 +1,8 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
-int bm_move_mouse(short dx, short dy);
-int bm_position_mouse(short x, short y, short width, short height);
+void bm_input_reset(void);
 int bm_mouse_button(char action, int button);
+int bm_send_input(unsigned char *data, unsigned int length, uint8_t channel, uint32_t flags, bool more);
 void bm_input_wait(uint32_t ms);

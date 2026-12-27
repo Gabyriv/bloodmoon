@@ -28,4 +28,5 @@ set_property(SOURCE src/Platform.c APPEND PROPERTY COMPILE_DEFINITIONS
 
 # Let an accepted mouse button end the sender's pending motion wait.
 set_property(SOURCE src/InputStream.c APPEND PROPERTY COMPILE_DEFINITIONS
-    PltSleepMs=bm_input_wait)
+    PltSleepMs=bm_input_wait
+    sendInputPacketOnControlStream=bm_send_input)

@@ -1,6 +1,7 @@
 #include "batch.h"
-#include <PlatformThreads.h>
+#include <Limelight-internal.h>
 #include <pthread.h>
+#include <string.h>
 #include <time.h>
 
 // Moonlight has one input sender. It stops adding movement to a packet
@@ -8,35 +9,41 @@
 // click without saving a packet. Never hold this lock inside Moonlight.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
-static bool closed;
-static uint64_t buttons;
+static int pending;
 
-static void beginMotion(void) {
+// Called before LiStartConnection, after the previous sender has stopped.
+void bm_input_reset(void) {
     pthread_mutex_lock(&lock);
-    closed = false;
+    pending = 0;
     pthread_mutex_unlock(&lock);
-}
-
-int bm_move_mouse(short dx, short dy) {
-    beginMotion();
-    return LiSendMouseMoveEvent(dx, dy);
-}
-
-int bm_position_mouse(short x, short y, short width, short height) {
-    beginMotion();
-    return LiSendMousePositionEvent(x, y, width, height);
 }
 
 int bm_mouse_button(char action, int button) {
     int result = LiSendMouseButtonEvent(action, button);
     if (!result) {
         pthread_mutex_lock(&lock);
-        closed = true;
-        buttons++;
+        pending++;
         pthread_cond_signal(&changed);
         pthread_mutex_unlock(&lock);
     }
     return result;
+}
+
+// A subsequent drag (even a rejected one) tells us nothing about whether
+// the sender has reached the button. Retire it only at the control stream.
+int bm_send_input(unsigned char *data, unsigned int length, uint8_t channel, uint32_t flags, bool more) {
+    if (channel == CTRL_CHANNEL_MOUSE && length == sizeof(NV_MOUSE_BUTTON_PACKET)) {
+        NV_INPUT_HEADER header;
+        memcpy(&header, data, sizeof(header));
+        if (header.magic == LE32(MOUSE_BUTTON_DOWN_EVENT_MAGIC) || header.magic == LE32(MOUSE_BUTTON_UP_EVENT_MAGIC)) {
+            pthread_mutex_lock(&lock);
+            // If dispatch beats the producer back from LiSendMouseButtonEvent,
+            // the balance can briefly be negative. The click is already out.
+            pending--;
+            pthread_mutex_unlock(&lock);
+        }
+    }
+    return sendInputPacketOnControlStream(data, length, channel, flags, more);
 }
 
 void bm_input_wait(uint32_t ms) {
@@ -47,12 +54,9 @@ void bm_input_wait(uint32_t ms) {
     }
 
     pthread_mutex_lock(&lock);
-    // A button can arrive just before the wait. If more motion follows
-    // it while asleep, the counter still marks the original batch closed.
-    uint64_t before = buttons;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     uint64_t deadline = now + 1000000;
-    while (!closed && buttons == before && now < deadline) {
+    while (pending <= 0 && now < deadline) {
         struct timespec left = {.tv_nsec = (long)(deadline - now)};
         if (pthread_cond_timedwait_relative_np(&changed, &lock, &left)) break;
         now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
