@@ -82,7 +82,53 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 @property int httpPort, httpsPort;
 @end
 
-@implementation BMHost
+@implementation BMHost {
+    BOOL _cancelled;
+    CURLM *_transfer;
+}
+
+- (BOOL)cancelled {
+    @synchronized (self) { return _cancelled; }
+}
+
+- (void)setCancelled:(BOOL)cancelled {
+    @synchronized (self) {
+        _cancelled = cancelled;
+        if (cancelled && _transfer) curl_multi_wakeup(_transfer);
+    }
+}
+
+// A silent host can leave libcurl's progress callback asleep for a second.
+// Keep I/O and cleanup on the worker. Only the wakeup crosses threads.
+- (CURLcode)perform:(CURL *)curl {
+    CURLM *multi = curl_multi_init();
+    if (!multi) return CURLE_FAILED_INIT;
+    CURLMcode status = curl_multi_add_handle(multi, curl);
+    if (status != CURLM_OK) {
+        curl_multi_cleanup(multi);
+        return CURLE_FAILED_INIT;
+    }
+    @synchronized (self) { _transfer = multi; }
+    CURLcode result = CURLE_ABORTED_BY_CALLBACK;
+    while (!self.cancelled) {
+        int running = 0;
+        status = curl_multi_perform(multi, &running);
+        if (status != CURLM_OK) break;
+        if (!running) {
+            int pending;
+            CURLMsg *message = curl_multi_info_read(multi, &pending);
+            result = message && message->msg == CURLMSG_DONE ? message->data.result : CURLE_FAILED_INIT;
+            break;
+        }
+        status = curl_multi_poll(multi, NULL, 0, 1000, NULL);
+        if (status != CURLM_OK) break;
+    }
+    @synchronized (self) { _transfer = NULL; }
+    curl_multi_remove_handle(multi, curl);
+    curl_multi_cleanup(multi);
+    return status == CURLM_OK ? result : CURLE_FAILED_INIT;
+}
+
 - (int)fail:(NSString *)message {
     if (!_errorMessage) _errorMessage = message;
     fprintf(stderr, "Bloodmoon: %s\n", message.UTF8String);
@@ -179,7 +225,8 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     SET(WRITEFUNCTION, receiveBody);
     SET(WRITEDATA, (__bridge void *)data);
     // Let Moonlight clean up its own pending pairing on cancellation.
-    if (![path isEqual:@"/unpair"]) {
+    BOOL cleanup = [path isEqual:@"/unpair"];
+    if (!cleanup) {
         if (self.cancelled) { result = CURLE_ABORTED_BY_CALLBACK; goto done; }
         SET(NOPROGRESS, 0L);
         SET(XFERINFOFUNCTION, cancelled);
@@ -203,7 +250,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         SET(SSL_VERIFYHOST, 0L);
     }
 #undef SET
-    result = curl_easy_perform(curl);
+    result = cleanup ? curl_easy_perform(curl) : [self perform:curl];
     if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 done:
     curl_easy_cleanup(curl);
