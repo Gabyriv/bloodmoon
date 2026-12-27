@@ -677,7 +677,7 @@ static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableVie
     assert([settings isEqual:[library valueForKey:@"settings"]]);
 }
 
-extern _Atomic int bm_test_lookup, bm_test_connects;
+extern _Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting;
 static int launches;
 
 static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
@@ -874,6 +874,31 @@ int main(int argc, const char **argv) {
         }
         if ([mode isEqual:@"rows"]) {
             testRows(library);
+            return 0;
+        }
+        if ([mode isEqual:@"cancel-lookup"]) {
+            BOOL paired = endpoint.paired;
+            bm_test_lookup = 2;
+            if (paired) click(address);
+            else {
+                field.stringValue = address;
+                click(@"Connect");
+            }
+            double deadline = uptime() + 5;
+            while (!bm_test_waiting && uptime() < deadline) run(0.01);
+            assert(bm_test_waiting);
+            double begin = uptime();
+            click(@"Cancel");
+            waitFor(@"address");
+            assert(uptime() - begin < 0.75 && bm_test_waiting);
+            bm_test_lookup = 0;
+            if (paired) {
+                // Load over a fresh connection while the old resolver sleeps.
+                click(address);
+                NSTableView *apps = waitFor(@"apps");
+                assert(apps.numberOfRows == 2 && bm_test_waiting);
+                assert(BMForgetHost(endpoint, NULL));
+            }
             return 0;
         }
         if ([mode isEqual:@"cancel"]) {

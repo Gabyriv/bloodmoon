@@ -267,9 +267,10 @@ that stays away ends the recovery sooner: after about 46 seconds if it refuses
 connections and 65 if it is silent. Time spent starting or playing a stream
 doesn’t count. A wake or a stable stream starts both times over.
 
-libcurl waits for an unfinished name lookup when it cleans up. During recovery
-that cleanup moves to a background queue, so **Cancel**, quitting and sleep
-don’t wait for DNS.
+libcurl can wait for DNS even after a transfer ends. Once the worker detaches
+the requests, it sends cleanup to a background queue if either name lookup
+is still pending. This keeps **Cancel**, quitting and a subsequent connection
+responsive during pairing, library refresh, stream setup and recovery.
 
 Before announcing a video packet size, the [RTSP worker](../native/rtsp.c)
 matches Moonlight’s selected local address to an active macOS interface,

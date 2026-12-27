@@ -90,6 +90,11 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     return ((__bridge BMHost *)context).cancelled;
 }
 
+static BOOL lookupPending(CURL *request) {
+    curl_off_t resolved = 0;
+    return request && curl_easy_getinfo(request, CURLINFO_NAMELOOKUP_TIME_T, &resolved) == CURLE_OK && !resolved;
+}
+
 @interface BMHost ()
 @property NSString *name, *clientID, *cert, *key, *pin;
 @property int httpPort, httpsPort;
@@ -122,7 +127,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 }
 
 // A silent host can leave libcurl's progress callback asleep for a second.
-// Keep I/O and cleanup on the worker. Only the wakeup crosses threads.
+// Keep I/O on the worker. Only the wakeup comes from the main thread.
 - (CURLcode)perform:(CURL *)curl alongside:(CURL *)list response:(long *)response {
     CURLM *multi = curl_multi_init();
     if (!multi) return CURLE_FAILED_INIT;
@@ -169,10 +174,9 @@ done:
     @synchronized (self) { _transfer = NULL; }
     if (list) curl_multi_remove_handle(multi, list);
     curl_multi_remove_handle(multi, curl);
-    // libcurl waits here for an unfinished name lookup, which can take many
-    // seconds after a wake. No request uses these handles anymore.
-    curl_off_t resolved = 0;
-    if (_recovering && curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &resolved) == CURLE_OK && !resolved) {
+    // Both transfers are detached. Either lookup can still keep libcurl
+    // in cleanup for seconds after a cancel or timeout.
+    if (lookupPending(curl) || lookupPending(list)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ curl_multi_cleanup(multi); });
     } else curl_multi_cleanup(multi);
     return status == CURLM_OK ? result : CURLE_FAILED_INIT;

@@ -8,12 +8,16 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-_Atomic int bm_test_lookup, bm_test_connects;
+_Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting;
 
 static int lookup(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
     if (!name || strcmp(name, "studio.test")) return getaddrinfo(name, service, hints, result);
     int mode = bm_test_lookup;
-    if (mode == 2) sleep(8);
+    if (mode == 2) {
+        bm_test_waiting++;
+        sleep(8);
+        bm_test_waiting--;
+    }
     return mode ? EAI_NONAME : getaddrinfo("127.0.0.1", service, hints, result);
 }
 
