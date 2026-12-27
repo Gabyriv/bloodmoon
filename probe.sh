@@ -42,17 +42,12 @@ done
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DOPENSSL_ROOT_DIR="$openssl"
 "$cmake" --build .build/moonlight-build --parallel
-if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_wake_mouse >/dev/null; then
-    echo "Missing view-only guard for Moonlight’s initial mouse motion." >&2
-    exit 1
-fi
-
-if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_queue_video_packet >/dev/null; then
-    echo "Missing video packet measurements from Moonlight." >&2
-    exit 1
-fi
-for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll _bm_name_thread _bm_input_wait _bm_send_input; do
-    if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx "$hook" >/dev/null; then
+symbols=$(xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a)
+for hook in _bm_wake_mouse _bm_input_wait _bm_send_input _bm_name_thread \
+            _bm_queue_video_packet _bm_init_video_queue _bm_offer_video_unit \
+            _bm_rtsp_handshake _bm_socket_poll \
+            _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait; do
+    if ! grep -Fx "$hook" <<<"$symbols" >/dev/null; then
         echo "Missing Moonlight hook: $hook" >&2
         exit 1
     fi
@@ -66,9 +61,8 @@ ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
 flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
-objects=(.build/rtsp.o)
-xcrun clang "${flags[@]}" -I"$core/enet/include" -c native/rtsp.c -o .build/rtsp.o
-for unit in callback audio output network batch; do
+objects=()
+for unit in rtsp rtp callback audio output network batch; do
     xcrun clang "${flags[@]}" -I"$core/enet/include" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
 done
@@ -91,6 +85,9 @@ fi
 xcrun clang "${flags[@]}" tests/network.c .build/{network,rtsp}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
 .build/network-test
+xcrun clang "${flags[@]}" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \
+    -Dpthread_cond_timedwait_relative_np=test_wait tests/rtp.c native/rtp.c -o .build/rtp-test
+.build/rtp-test
 xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-test
 if ! .build/audio-test 2>.build/audio-test.log; then

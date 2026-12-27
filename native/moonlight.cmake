@@ -16,6 +16,15 @@ set_property(SOURCE src/PlatformSockets.c APPEND PROPERTY COMPILE_DEFINITIONS
 set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
     RtpvAddPacket=bm_queue_video_packet)
 
+# Only the two RTP streams wait for media and send periodic UDP pings.
+# Keep the control stream's final delivery and disconnect logic intact.
+set_property(SOURCE src/AudioStream.c APPEND PROPERTY COMPILE_DEFINITIONS
+    setNonFatalRecvTimeoutMs=bm_audio_timeout PltJoinThread=bm_audio_join
+    PltSleepMsInterruptible=bm_ping_wait)
+set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
+    setNonFatalRecvTimeoutMs=bm_video_timeout PltJoinThread=bm_video_join
+    PltSleepMsInterruptible=bm_ping_wait)
+
 # Only the completed video units can use short burst headroom. Keep the
 # packet, audio, input and control queues on their original limits.
 set_property(SOURCE src/VideoDepacketizer.c APPEND PROPERTY COMPILE_DEFINITIONS
