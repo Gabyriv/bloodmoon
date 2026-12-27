@@ -118,6 +118,8 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMNightSky *_sky;
     NSView *_detail;
     NSStackView *_hosts;
+    NSArray *_listed; // What the rows in _hosts show.
+    BOOL _reloadQueued;
     NSButton *_add, *_find, *_viewOnly, *_mute, *_relative;
     NSTextField *_optionsLabel;
     NSString *_credential;
@@ -151,7 +153,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     [workspace addObserver:self selector:@selector(didWake:) name:NSWorkspaceDidWakeNotification object:nil];
     _discovery = [BMDiscovery new];
     __weak BMLibrary *weakSelf = self;
-    _discovery.changed = ^{ [weakSelf reloadSidebar]; };
+    _discovery.changed = ^{ [weakSelf queueReload]; };
 
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 600)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
@@ -458,18 +460,10 @@ static int setting(NSDictionary *settings, NSString *name) {
             target:self action:@selector(selectHost:)];
         row.endpoint = endpoint;
         row.toolTip = endpoint.address;
-        if (endpoint.paired) {
-            row.menu = [NSMenu new];
-            NSMenuItem *forget = [row.menu addItemWithTitle:@"Forget Host…" action:@selector(forget:) keyEquivalent:@""];
-            forget.target = self;
-            forget.representedObject = endpoint;
-        }
         row.alignment = NSTextAlignmentLeft;
         row.imageHugsTitle = YES;
         row.lineBreakMode = NSLineBreakByTruncatingMiddle;
         row.bordered = NO;
-        row.enabled = !self.busy;
-        if ([endpoint.address isEqual:_selected.address]) row.contentTintColor = NSColor.systemOrangeColor;
         [row.heightAnchor constraintEqualToConstant:30].active = YES;
         [self appendHostView:row];
     }
@@ -481,24 +475,67 @@ static int setting(NSDictionary *settings, NSString *name) {
     _relative.enabled = !self.busy && !_viewOnly.state;
     _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
     _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
-    for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
-    [self appendHosts:BMEndpoint.saved title:@"My computers" empty:@"Paired computers appear here."];
+    NSArray<BMEndpoint *> *saved = BMEndpoint.saved;
+    NSMutableArray<BMEndpoint *> *nearby;
     if (_discovery.browsing || _discovery.errorMessage) {
-        [_hosts setCustomSpacing:22 afterView:_hosts.arrangedSubviews.lastObject];
-        NSMutableArray *nearby = [NSMutableArray array];
+        nearby = [NSMutableArray array];
         for (BMEndpoint *endpoint in _discovery.endpoints) {
             if (!endpoint.paired) [nearby addObject:endpoint];
         }
-        [self appendHosts:nearby title:@"Nearby" empty:_discovery.errorMessage ?: @"Searching the local network…"];
     }
+    // Every screen change reloads the sidebar, usually with the same computers.
+    NSArray *listed = @[[saved valueForKey:@"address"], [nearby valueForKey:@"address"] ?: NSNull.null,
+                        _discovery.errorMessage ?: @""];
+    if (![listed isEqual:_listed]) {
+        _listed = listed;
+        for (NSView *view in _hosts.arrangedSubviews.copy) [view removeFromSuperview];
+        [self appendHosts:saved title:@"My computers" empty:@"Paired computers appear here."];
+        if (nearby) {
+            [_hosts setCustomSpacing:22 afterView:_hosts.arrangedSubviews.lastObject];
+            [self appendHosts:nearby title:@"Nearby" empty:_discovery.errorMessage ?: @"Searching the local network…"];
+        }
+    }
+    for (BMHostButton *row in _hosts.arrangedSubviews) {
+        if ([row isKindOfClass:BMHostButton.class]) [self updateHost:row];
+    }
+}
+
+- (void)updateHost:(BMHostButton *)row {
+    BMEndpoint *endpoint = row.endpoint;
+    row.enabled = !self.busy;
+    row.contentTintColor = [endpoint.address isEqual:_selected.address] ? NSColor.systemOrangeColor : nil;
+    if (!endpoint.paired) {
+        row.menu = nil;
+    } else if (!row.menu) {
+        row.menu = [NSMenu new];
+        NSMenuItem *forget = [row.menu addItemWithTitle:@"Forget Host…" action:@selector(forget:) keyEquivalent:@""];
+        forget.target = self;
+        forget.representedObject = endpoint;
+    }
+}
+
+// Bonjour reports each service separately. Show a burst of them with one
+// reload, which reads the current search when it runs.
+- (void)queueReload {
+    if (_reloadQueued) return;
+    _reloadQueued = YES;
+    __weak BMLibrary *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BMLibrary *library = weakSelf;
+        if (!library) return;
+        library->_reloadQueued = NO;
+        [library reloadSidebar];
+    });
 }
 
 - (void)resetDetail:(BOOL)compact {
     [_detail removeFromSuperview];
     _address = _hint = nil;
     _apps = nil;
-    _sky.compact = compact;
-    _sky.needsDisplay = YES;
+    if (_sky.compact != compact) {
+        _sky.compact = compact;
+        _sky.needsDisplay = YES;
+    }
     _detail = [NSView new];
     _detail.translatesAutoresizingMaskIntoConstraints = NO;
     [_sky addSubview:_detail];
@@ -574,12 +611,9 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 - (void)find:(id)sender {
     (void)sender;
-    if (_discovery.browsing) {
-        [_discovery stop];
-        [self reloadSidebar];
-    } else {
-        [_discovery startOnInterface:0];
-    }
+    if (_discovery.browsing) [_discovery stop];
+    else [_discovery startOnInterface:0];
+    [self reloadSidebar];
 }
 
 - (void)handleHost:(BMEndpoint *)host event:(bloodmoon_HostEvent)event {

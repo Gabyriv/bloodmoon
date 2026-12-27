@@ -122,6 +122,7 @@ def run(state, server, plain):
     certificate = bytes.fromhex(plain.seen[1][1]["clientcert"][0])
     assert b"4096 bit" in openssl("x509", "-text", "-noout", data=certificate)
     assert not profile.exists()  # The fixture declined pairing.
+    assert not gui("sidebar") and not plain.seen and not any(gui_state.iterdir())
     assert not gui("cancel") and plain.cancelled and not gui_profile.exists()
     assert [path for path, _ in plain.seen] == ["/serverinfo", "/pair", "/unpair"]
     for invalid in ({"id": "1234567890ABCDEG"}, {"pin": "AA=="}, {"httpsPort": "65536"}):
