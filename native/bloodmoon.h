@@ -24,6 +24,18 @@ extern "C" {
 
 typedef void (*blood_cfn_t)(void);
 
+typedef struct bloodmoon_Reconnect {
+    int32_t attempt;
+    double delay;
+} bloodmoon_Reconnect;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_Reconnect) == 16, "bloodmoon_Reconnect size mismatch");
+static_assert(alignof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_Reconnect) == 16, "bloodmoon_Reconnect size mismatch");
+_Static_assert(_Alignof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect alignment mismatch");
+#endif
+
 typedef struct bloodmoon_Delivery {
     uint64_t frames;
     uint64_t gaps;
@@ -302,18 +314,6 @@ _Static_assert(sizeof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep size mismatc
 _Static_assert(_Alignof(bloodmoon_PairStep) == 4, "bloodmoon_PairStep alignment mismatch");
 #endif
 
-typedef struct bloodmoon_Reconnect {
-    int32_t attempt;
-    int32_t delay;
-} bloodmoon_Reconnect;
-#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect size mismatch");
-static_assert(alignof(bloodmoon_Reconnect) == 4, "bloodmoon_Reconnect alignment mismatch");
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(bloodmoon_Reconnect) == 8, "bloodmoon_Reconnect size mismatch");
-_Static_assert(_Alignof(bloodmoon_Reconnect) == 4, "bloodmoon_Reconnect alignment mismatch");
-#endif
-
 typedef struct bloodmoon_RefreshRange {
     int32_t minimum;
     int32_t preferred;
@@ -409,6 +409,7 @@ _Static_assert(_Alignof(bloodmoon_Traffic) == 8, "bloodmoon_Traffic alignment mi
 #endif
 
 extern int32_t bm_accept_video(int32_t formats, int32_t width, int32_t height, int32_t fps, int32_t chosen, int32_t w, int32_t h, int32_t rate);
+extern bloodmoon_Reconnect bm_after_reduction(double played);
 extern int32_t bm_allow_burst(uint64_t previous_us, uint64_t now_us, int32_t bytes);
 extern void bm_arrival(bloodmoon_Delivery *d, uint32_t sequence, uint32_t timestamp, uint64_t now_us, uint32_t host_tenths);
 extern blood_cfn_t bm_audio_callback(bloodmoon_Playout *state, uint32_t capacity, uint32_t max_packet);

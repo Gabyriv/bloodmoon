@@ -91,8 +91,9 @@ stall in the sampling timer breaks the streak. Low incoming FPS and local
 renderer drops or delivery pauses alone never trigger adaptation.
 
 Each reduction uses the [normal guarded resume](architecture.md#interrupted-streams).
-The library checks the pairing, title, ID and active app, releases control and
-lets you cancel. Click to take control again. Reductions stop at 1.5 Mbps or
+Bloodmoon releases control and stops the stream. Half a second after teardown,
+it checks the pairing, title, ID and active app before resuming. **Cancel**
+stops recovery. Click to take control again. Reductions stop at 1.5 Mbps or
 two steps, whichever comes first. The next manual connection uses your saved
 preferences. The CLI makes a single attempt. With a budget and `--stats`,
 sustained congestion produces one suggested `--bitrate` for the next run.

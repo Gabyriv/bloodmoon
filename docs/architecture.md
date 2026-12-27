@@ -236,6 +236,10 @@ The library retains the original app ID, title and pairing reference for
 the session. [Blood](../src/recovery.blood) sets a bounded retry schedule.
 The library waits for connection teardown, then rechecks the pairing,
 app list and running app on each attempt. Every retry uses `/resume`.
+After an intentional bitrate reduction the first check starts half a second
+after teardown. A network loss or wake still waits a full second, including
+a wake during a reduction. Further retries use the same schedule in both cases.
+
 Moonlight gets the numeric address of the HTTPS peer that answered the
 authenticated launch or resume. This avoids probing a different address
 for a multi-address name. If libcurl cannot supply a usable address, or
@@ -247,17 +251,18 @@ After a wake or an outage the network often needs a few seconds. If
 reached Sunshine, so the same attempt starts over after half a second. This
 search lasts for the first 32 seconds of a recovery. It reads the pairing again
 before each look, so a host that returns still goes through every check. A
-refusing host sees at most 63 connections in that time. For a silent host each
-look keeps its 5-second timeout, so a slow handshake is never cut short and the
-kernel repeats the SYN meanwhile. That makes at most 7.
+refusing host sees at most 63 connections in that time, or 64 after a
+bitrate reduction. When a host stays silent, each look keeps its 5-second
+timeout so a slow handshake can finish. The kernel repeats the SYN
+meanwhile. That makes at most 7 tries.
 
 The window covers hosts that return within 30 seconds. A refusing host then
 meets a try within half a second, and a silent one meets the try that starts at
-31 seconds. A read that finds no host later ends its attempt, and the remaining
-attempts make one try each.
+31 seconds (30.5 after a reduction). A read that finds no host later ends
+its attempt, and the remaining attempts make one try each.
 
-Every other failure uses the schedule of 1, 2, 4 and 8 seconds. That includes
-a read that connected, and every failure of `/resume`, even a refused
+After the first wait, other failures use delays of 2, 4 and 8 seconds.
+That includes a read that connected and every failure of `/resume`, even a refused
 connection. One attempt therefore never sends `/resume` twice.
 
 All attempts share one limit of 100 seconds without a stream. An attempt starts

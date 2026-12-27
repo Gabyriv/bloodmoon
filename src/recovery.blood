@@ -6,7 +6,7 @@ namespace bloodmoon
 @repr(C) @derive(Copy)
 pub struct Reconnect {
     attempt: i32 = 0
-    delay: i32 = 0
+    delay: f64 = 0.0
 }
 
 // The one limit on a recovery, in seconds spent trying to reach the host.
@@ -18,25 +18,34 @@ const recovery_limit: f64 = 100.0
 const slowest_try: f64 = 20.0
 // The part of it, from the same start, in which to search twice a second. A
 // host that returns within 30 s must meet one more try. A refusing host's next
-// one is at most half a second later. A silent host's tries start at 1, 6 and
-// so on to 31 s. The rest is room for a slow Mac to fall behind.
+// one is at most half a second later. A silent host gets a seventh try at
+// 31 s, or 30.5 s after lowering the bitrate, with time for a slow Mac.
 const search_window: f64 = 32.0
+const search_interval: f64 = 0.5
 
 fn fits(start: f64) -> bool { start + slowest_try <= recovery_limit }
 
 @export("bm_reconnect")
 pub fn reconnect(attempt: i32, played: f64, waited: f64, retryable: i32, woke: i32) -> Reconnect {
-    if woke != 0 { return Reconnect { attempt: 1, delay: 1 } }
+    if woke != 0 { return Reconnect { attempt: 1, delay: 1.0 } }
     if retryable == 0 || (attempt == 0 && played <= 0.0) { return Reconnect {} }
     // A few frames followed by another failure must not create an
     // unbounded loop. Restore the retry budget after stable playback.
     let prior = if played >= 15.0 { 0 } else { attempt }
-    let delay: i32 = match prior {
-        0 => 1, 1 => 2, 2 => 4, 3 => 8,
+    let delay: f64 = match prior {
+        0 => 1.0, 1 => 2.0, 2 => 4.0, 3 => 8.0,
         _ => return Reconnect {},
     }
-    if prior != 0 && !fits(waited + delay.to_f64()) { return Reconnect {} }
+    if prior != 0 && !fits(waited + delay) { return Reconnect {} }
     Reconnect { attempt: prior + 1, delay }
+}
+
+// We stopped a working stream on purpose. Give the host one search interval
+// to finish teardown. A later failure or wake uses the usual retry schedule.
+@export("bm_after_reduction")
+pub fn after_reduction(played: f64) -> Reconnect {
+    if played <= 0.0 { return Reconnect {} }
+    Reconnect { attempt: 1, delay: search_interval }
 }
 
 // A read never reached the host, so the network or the computer is still
@@ -45,7 +54,7 @@ pub fn reconnect(attempt: i32, played: f64, waited: f64, retryable: i32, woke: i
 // window is over, which leaves the host to the delays above.
 @export("bm_look_again")
 pub fn look_again(waited: f64, tried: f64) -> f64 {
-    let pause = if tried < 0.5 { 0.5 - tried } else { 0.0 }
+    let pause = if tried < search_interval { search_interval - tried } else { 0.0 }
     if waited + pause <= search_window { pause } else { -1.0 }
 }
 
@@ -53,14 +62,23 @@ test "only interrupted playback or a wake can start a resume sequence" {
     assert reconnect(0, 0.0, 0.0, 1, 0).attempt == 0
     assert reconnect(0, 21.0, 0.0, 0, 0).attempt == 0
     assert reconnect(3, 1.0, 0.0, 0, 0).attempt == 0
-    assert reconnect(0, 0.0, 0.0, 0, 1).delay == 1
+    assert reconnect(0, 0.0, 0.0, 0, 1).delay == 1.0
     assert reconnect(0, 1.0, 0.0, 1, 0).attempt == 1
 }
 
+test "only a deliberate rate change shortens the first wait" {
+    assert after_reduction(0.0).attempt == 0
+    let first = after_reduction(21.0)
+    assert first.attempt == 1 && first.delay == 0.5
+    assert reconnect(first.attempt, 0.0, first.delay, 1, 0).delay == 2.0
+    assert reconnect(first.attempt, 0.0, first.delay, 0, 1).delay == 1.0
+    assert reconnect(0, 21.0, 0.0, 1, 0).delay == 1.0
+}
+
 test "short reconnects exhaust the budget and stable streams restore it" {
-    assert reconnect(1, 0.0, 1.0, 1, 0).delay == 2
-    assert reconnect(2, 0.0, 3.0, 1, 0).delay == 4
-    assert reconnect(3, 2.0, 7.0, 1, 0).delay == 8
+    assert reconnect(1, 0.0, 1.0, 1, 0).delay == 2.0
+    assert reconnect(2, 0.0, 3.0, 1, 0).delay == 4.0
+    assert reconnect(3, 2.0, 7.0, 1, 0).delay == 8.0
     assert reconnect(4, 14.9, 15.0, 1, 0).attempt == 0
     assert reconnect(4, 15.0, 15.0, 1, 0).attempt == 1
     assert reconnect(4, 0.0, 15.0, 1, 1).attempt == 1
@@ -81,7 +99,7 @@ test "the limit leaves room for four attempts that each take their longest" {
         let next = reconnect(attempt, 0.0, waited, 1, 0)
         assert next.attempt == attempt + 1
         attempt = next.attempt
-        waited += next.delay.to_f64() + 20.5
+        waited += next.delay + 20.5
     }
     assert reconnect(4, 0.0, waited, 1, 0).attempt == 0
 }
@@ -112,7 +130,7 @@ test "after the search window a missing host gets the last three delays" {
             let next = reconnect(attempt, 0.0, waited, 1, 0)
             assert next.attempt == attempt + 1
             attempt = next.attempt
-            waited += next.delay.to_f64() + took
+            waited += next.delay + took
             assert look_again(waited, took) == -1.0
         }
         assert waited == 46.0 + 4.0 * took
