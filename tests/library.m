@@ -128,7 +128,11 @@ int main(int argc, const char **argv) {
             NSTextField *pin = waitFor(@"pairingPIN");
             assert(pin.stringValue.length == 4);
             click(@"Cancel");
+            // The loopback server sends no PIN response. Cancellation must
+            // wake the transfer without waiting for the next progress tick.
+            double cancelled = NSProcessInfo.processInfo.systemUptime;
             assert([[(NSTextField *)waitFor(@"address") stringValue] isEqual:address]);
+            assert(NSProcessInfo.processInfo.systemUptime - cancelled < 0.75);
             assert(!find(root, @"pairingPIN") && !BMEndpoint.saved.count);
             return 0;
         }
