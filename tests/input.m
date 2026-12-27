@@ -506,6 +506,27 @@ int main(void) {
         // point. Motion and clicks wholly within a bar stay local.
         sent = positions;
         oldButtons = buttonEvents;
+        // During the capture click or after a rejected press, AppKit
+        // reports a drag and up even though the host holds no button.
+        assert(!mouse(NSEventTypeLeftMouseDragged, 400, 45) && x == 1600 && y == 2159);
+        assert(!mouse(NSEventTypeLeftMouseUp, 430, 40));
+        assert(positions == sent + 1 && buttonEvents == oldButtons);
+        failSend = true;
+        assert(mouse(NSEventTypeRightMouseDown, 475, 350));
+        failSend = false;
+        oldButtons = buttonEvents;
+        assert(!mouse(NSEventTypeRightMouseUp, 440, 660) && x == 1760 && y == 0);
+        assert(buttonEvents == oldButtons);
+
+        // A missed in-picture move invalidates deduplication, not the
+        // cursor's location. The next exit can still reach the edge.
+        failPosition = true;
+        assert(mouse(NSEventTypeMouseMoved, 450, 350));
+        failPosition = false;
+        sent = positions;
+        assert(!mouse(NSEventTypeMouseMoved, 450, 45) && x == 1800 && y == 2159);
+        assert(positions == sent + 1);
+        sent = positions;
         assert(!mouse(NSEventTypeMouseMoved, 400, 45) && positions == sent);
         assert(mouse(NSEventTypeMouseMoved, 480, 110) && y == 2080);
         assert(!mouse(NSEventTypeMouseMoved, 495, 60) && x == 1980 && y == 2159);

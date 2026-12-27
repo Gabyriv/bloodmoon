@@ -15,6 +15,7 @@
     bloodmoon_KeyEvent _keyUps[sizeof((bloodmoon_Keyboard){0}.down)];
     unsigned _pendingKeyUps;
     unsigned _buttonUps;
+    BOOL _insidePicture;
     bloodmoon_HostPoint _lastPoint;
     NSTimeInterval _pointTime;
     bloodmoon_Motion _movement, _scroll;
@@ -138,6 +139,7 @@
         if (change.button > 0) [self button:change down:NO];
     }
     _buttons = 0;
+    _insidePicture = NO;
     _lastPoint.x = -1;
     _movement = _scroll = (bloodmoon_Motion){0};
 }
@@ -221,19 +223,25 @@
     }
 
     bloodmoon_HostPoint pos = {0};
-    BOOL draggingOutside = NO;
     if (!_relative) {
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
+        BOOL wasInside = _insidePicture;
         if (!_buttons && !NSPointInRect(p, view.bounds)) {
+            _insidePicture = NO;
             _lastPoint.x = -1;
             return NO;
         }
         pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, NO);
-        if (pos.x < 0) {
-            // A fast move can skip the last pixel. Send it once on exit,
-            // then leave the rest of the black bar to the Mac.
-            BOOL leaving = _controlling && event.type == NSEventTypeMouseMoved && _lastPoint.x >= 0;
+        // Physical location is independent of the last successful send.
+        _insidePicture = pos.x >= 0;
+        if (!_insidePicture) {
+            // The capture click and a rejected press can produce a local
+            // drag or up without a corresponding button held on the PC.
+            const NSEventMask exits = NSEventMaskMouseMoved |
+                NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged |
+                NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp;
+            BOOL leaving = _controlling && wasInside && (exits & NSEventMaskFromType(event.type));
             if (_buttons || leaving) {
                 pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, YES);
             }
@@ -242,7 +250,6 @@
                 _lastPoint.x = -1;
                 return NO;
             }
-            draggingOutside = YES;
         }
     }
     if (!_controlling) {
@@ -303,7 +310,7 @@
                 if (![self position:pos at:event.timestamp] && down) return YES;
             }
             [self button:change down:down];
-            if (draggingOutside && !_buttons) _lastPoint.x = -1;
+            if (!_insidePicture && !_buttons) _lastPoint.x = -1;
             return YES;
         }
         default: return NO;
