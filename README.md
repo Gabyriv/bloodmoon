@@ -268,6 +268,7 @@ automatic reconnects suppress both.
 | Right Command | Sends the Windows key. Control, Option and Shift map to Ctrl, Alt and Shift. |
 | Mouse or trackpad | Points within the video, with five mouse buttons and two-axis scrolling. |
 | **⌘G** | Toggles relative mouse motion for games while controlling. The Mac pointer hides until you toggle back or release control. |
+| **⇧⌘G** | In relative mode, toggles **Raw Mouse Motion** for this stream. Use it for consistent aiming across slow and fast swipes. Bloodmoon uses the unaccelerated deltas when macOS supplies them and falls back to ordinary motion otherwise. |
 | Extended gamepads | Connect or disconnect while playing. Buttons, D-pad, sticks and analog triggers are forwarded through Apple's GameController framework. |
 
 Left Command takes priority when both Command keys are down. If macOS can't

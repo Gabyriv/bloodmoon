@@ -29,11 +29,13 @@
 @interface Motion : NSEvent
 @property NSWindow *target;
 @property NSEventType kind;
+@property CGEventRef source;
 @end
 @implementation Motion
 - (NSWindow *)window { return self.target; }
 - (NSEventType)type { return self.kind; }
 - (NSPoint)locationInWindow { return NSMakePoint(480, 360); }
+- (CGEventRef)CGEvent { return self.source; }
 - (CGFloat)deltaX { return 0.5; }
 - (CGFloat)deltaY { return -1.5; }
 - (BOOL)hasPreciseScrollingDeltas { return NO; }
@@ -158,6 +160,26 @@ int main(void) {
         motion.kind = NSEventTypeMouseMoved;
         assert([input handleEvent:motion] && x == 0 && y == -1);
         assert([input handleEvent:motion] && x == 1 && y == -2);
+        // Synthetic Core Graphics data stays in this process. No system
+        // event posting, device permissions or cursor movement.
+        CGEventRef source = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointZero, kCGMouseButtonLeft);
+        CGEventSetIntegerValueField(source, kCGEventUnacceleratedPointerMovementX, -7);
+        motion.source = source;
+        assert(!input.rawMotion && [input handleEvent:motion] && x == 0 && y == -1);
+        input.rawMotion = YES;
+        assert([input handleEvent:motion] && x == -7 && !y);
+        CGEventSetIntegerValueField(source, kCGEventUnacceleratedPointerMovementY, 3);
+        motion.kind = NSEventTypeLeftMouseDragged;
+        assert([input handleEvent:motion] && x == -7 && y == 3);
+        CGEventSetIntegerValueField(source, kCGEventUnacceleratedPointerMovementX, 0);
+        CGEventSetIntegerValueField(source, kCGEventUnacceleratedPointerMovementY, 0);
+        assert([input handleEvent:motion] && x == 0 && y == -1);
+        motion.source = NULL;
+        CFRelease(source);
+        assert([input handleEvent:motion] && x == 1 && y == -2);
+        assert([input handleEvent:motion] && x == 0 && y == -1);
+        input.rawMotion = NO;
+        assert([input handleEvent:motion] && x == 0 && y == -1);
         assert(!key(NSEventTypeKeyDown, kVK_ANSI_W, NSEventModifierFlagCommand) && !keyEvents);
         NSUInteger cmd = NSEventModifierFlagCommand | NX_DEVICELCMDKEYMASK;
         assert(!key(NSEventTypeFlagsChanged, kVK_Shift, cmd | NSEventModifierFlagShift) && !keyEvents);

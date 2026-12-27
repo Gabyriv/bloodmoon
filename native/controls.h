@@ -6,6 +6,7 @@
 // control before stopping Moonlight or whenever the window loses focus.
 @interface BMInput : NSObject
 @property (readonly) BOOL controlling, relative;
+@property (nonatomic) BOOL rawMotion;
 - (instancetype)initWithWindow:(NSWindow *)window width:(short)width height:(short)height;
 - (BOOL)handleEvent:(NSEvent *)event;
 - (void)releaseControl;
