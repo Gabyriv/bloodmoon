@@ -876,6 +876,18 @@ int main(int argc, const char **argv) {
             testRows(library);
             return 0;
         }
+        if ([mode isEqual:@"late-cleanup"]) {
+            bm_test_lookup = 3;
+            click(address);
+            double deadline = uptime() + 5;
+            while (!bm_test_waiting && uptime() < deadline) run(0.01);
+            assert(bm_test_waiting);
+            NSTableView *apps = waitFor(@"apps");
+            assert(apps.numberOfRows == 2 && bm_test_waiting);
+            bm_test_lookup = 0;
+            assert(BMForgetHost(endpoint, NULL));
+            return 0;
+        }
         if ([mode isEqual:@"cancel-lookup"]) {
             BOOL paired = endpoint.paired;
             bm_test_lookup = 2;

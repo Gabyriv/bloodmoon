@@ -90,11 +90,6 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     return ((__bridge BMHost *)context).cancelled;
 }
 
-static BOOL lookupPending(CURL *request) {
-    curl_off_t resolved = 0;
-    return request && curl_easy_getinfo(request, CURLINFO_NAMELOOKUP_TIME_T, &resolved) == CURLE_OK && !resolved;
-}
-
 @interface BMHost ()
 @property NSString *name, *clientID, *cert, *key, *pin;
 @property int httpPort, httpsPort;
@@ -174,11 +169,16 @@ done:
     @synchronized (self) { _transfer = NULL; }
     if (list) curl_multi_remove_handle(multi, list);
     curl_multi_remove_handle(multi, curl);
-    // Both transfers are detached. Either lookup can still keep libcurl
-    // in cleanup for seconds after a cancel or timeout.
-    if (lookupPending(curl) || lookupPending(list)) {
+    // Both transfers use the same host and are now detached. A completed
+    // transfer doesn't guarantee every resolver thread has finished. Only
+    // an IPv4 literal is known to have skipped DNS altogether.
+    struct in_addr address;
+    const char *name = _name.UTF8String;
+    if (name && inet_pton(AF_INET, name, &address) == 1) {
+        curl_multi_cleanup(multi);
+    } else {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ curl_multi_cleanup(multi); });
-    } else curl_multi_cleanup(multi);
+    }
     return status == CURLM_OK ? result : CURLE_FAILED_INIT;
 }
 
