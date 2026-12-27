@@ -217,6 +217,15 @@ for a multi-address name. If libcurl cannot supply a usable address, or
 IPv6 needs an interface scope, Moonlight resolves the original name.
 The peer address is never saved for the next attempt.
 
+Before announcing a video packet size, the [RTSP worker](../native/rtsp.c)
+matches Moonlight’s selected local address to an active macOS interface,
+including the scope for IPv6. If the match is ambiguous or the MTU is
+unknown, the core’s choice stands. [Blood](../src/network.blood) counts the
+base IP, UDP and maximum RTP headers against the MTU. A packet that would
+exceed it falls back to the 1,024-byte budget used by remote IPv4 streams.
+The core accounts for video encryption inside that budget. Recheck the order
+of address selection, remote caps and SDP generation when updating Moonlight.
+
 When connecting to RTSP or waiting for a reply, the [handshake
 worker](../native/rtsp.c) checks Moonlight’s interruption flag between
 waits of at most 25 ms. Each wait keeps its original overall deadline.

@@ -54,7 +54,10 @@ other applications or a tunnel can still push total traffic above the budget.
 A budget also selects Moonlight's remote profile with a 1,024-byte video
 packet budget before the core accounts for encryption. Unrestricted mode
 starts at 1,392 bytes and lets the core select the remote size when needed.
-Smaller packets can help on links with a reduced MTU but cost extra headers.
+If that packet and its headers exceed the local interface's maximum
+transmission unit (MTU), Bloodmoon requests 1,024 bytes. This can prevent
+fragmentation on a tunnel, at the cost of more packets. It cannot detect
+a smaller MTU elsewhere on the route.
 Bloodmoon uses the route macOS provides. It neither changes the network nor
 requires a VPN. If using Tailscale, check [the connection type](https://tailscale.com/docs/reference/connection-types)
 separately. RTT alone cannot distinguish a direct connection from a relay.
