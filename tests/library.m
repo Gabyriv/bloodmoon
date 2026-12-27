@@ -63,6 +63,7 @@
 @end
 
 @interface BMLibrary (TestQuit)
+- (void)sessionClosing;
 - (void)sessionEnded:(int)result;
 - (void)displayApps:(NSArray<BMApp *> *)apps running:(int)running;
 @end
@@ -348,6 +349,31 @@ static void testSidebar(BMLibrary *library) {
     search.changed();
     [search stop];
     search.browsing = YES;
+    expect(@[@"My computers", none, @"Nearby", searching]);
+
+    // A change behind a stream waits for the library to come back.
+    [library setValue:[BMEndpoint parse:@"studio.local"] forKey:@"selected"];
+    BMPlayer *player = [BMPlayer new];
+    [player setValue:@"The stream ended." forKey:@"failureMessage"];
+    search.endpoints = @[[BMEndpoint parse:@"attic.local"]];
+    search.changed();
+    [library setValue:player forKey:@"player"];
+    search.reads = 0;
+    drain();
+    search.changed();
+    drain();
+    assert(!search.reads);
+    [library sessionEnded:1];
+    assert(find(root, player.failureMessage) && ![library valueForKey:@"player"]);
+    assert([sidebarText(hosts) isEqual:(@[@"My computers", none, @"Nearby", @"attic.local"])]);
+    // While Moonlight is still disconnecting, the library is already visible.
+    [library setValue:player forKey:@"player"];
+    [library sessionClosing];
+    search.endpoints = @[[BMEndpoint parse:@"den.local"]];
+    expect(@[@"My computers", none, @"Nearby", @"den.local"]);
+    [library sessionEnded:1];
+    [library setValue:nil forKey:@"selected"];
+    search.endpoints = @[];
     expect(@[@"My computers", none, @"Nearby", searching]);
 
     // A queued reload must not outlive or retain its library.
