@@ -356,16 +356,17 @@ int main(void) {
         [input toggleRelative];
         [input toggleRelative];
         assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 2);
-        assert(!mouse(NSEventTypeMouseMoved, 480, -1)); // Outside the window.
-        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 3);
+        assert(!mouse(NSEventTypeMouseMoved, 480, -1) && x == 1920 && y == 2159);
+        assert(!mouse(NSEventTypeMouseMoved, 525, -2) && positions == sent + 3);
+        assert(mouse(NSEventTypeMouseMoved, 480, 360) && positions == sent + 4);
         oldButtons = buttonEvents;
         failPosition = true;
         assert(mouse(NSEventTypeLeftMouseDown, 481, 360) && buttonEvents == oldButtons);
         failPosition = false;
         assert(mouse(NSEventTypeLeftMouseDown, 481, 360) && buttonEvents == oldButtons + 1);
-        assert(x == 1924 && positions == sent + 5);
+        assert(x == 1924 && positions == sent + 6);
         assert(mouse(NSEventTypeLeftMouseDragged, 981, 0) && x == 3839 && y == 2159);
-        assert(mouse(NSEventTypeLeftMouseDragged, 982, 0) && positions == sent + 6);
+        assert(mouse(NSEventTypeLeftMouseDragged, 982, 0) && positions == sent + 7);
         failPosition = true;
         assert(mouse(NSEventTypeLeftMouseUp, 470, 360) && buttonEvents == oldButtons + 2);
         assert(action == BUTTON_ACTION_RELEASE);
@@ -517,6 +518,23 @@ int main(void) {
         oldButtons = buttonEvents;
         assert(!mouse(NSEventTypeRightMouseUp, 440, 660) && x == 1760 && y == 0);
         assert(buttonEvents == oldButtons);
+
+        // AppKit can deliver the first drag or up beyond the entire window.
+        [input releaseControl];
+        sent = positions;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(!mouse(NSEventTypeLeftMouseDragged, 420, -10) && x == 1680 && y == 2159);
+        assert(!mouse(NSEventTypeLeftMouseUp, 485, -15));
+        assert(positions == sent + 1 && buttonEvents == oldButtons);
+        failSend = true;
+        assert(mouse(NSEventTypeRightMouseDown, 475, 350));
+        failSend = false;
+        sent = positions;
+        oldButtons = buttonEvents;
+        assert(!mouse(NSEventTypeRightMouseUp, 980, 370) && x == 3839 && y == 1040);
+        assert(!mouse(NSEventTypeRightMouseDown, 990, 380));
+        assert(!mouse(NSEventTypeRightMouseUp, 990, 380));
+        assert(positions == sent + 1 && buttonEvents == oldButtons);
 
         // A missed in-picture move invalidates deduplication, not the
         // cursor's location. The next exit can still reach the edge.

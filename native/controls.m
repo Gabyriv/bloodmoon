@@ -227,12 +227,10 @@
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
         BOOL wasInside = _insidePicture;
-        if (!_buttons && !NSPointInRect(p, view.bounds)) {
-            _insidePicture = NO;
-            _lastPoint.x = -1;
-            return NO;
-        }
-        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, NO);
+        // A drag or release can cross the bar and the window in one event.
+        pos = NSPointInRect(p, view.bounds)
+            ? bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, NO)
+            : (bloodmoon_HostPoint){.x = -1};
         // Physical location is independent of the last successful send.
         _insidePicture = pos.x >= 0;
         if (!_insidePicture) {
