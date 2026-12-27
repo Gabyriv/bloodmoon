@@ -246,6 +246,15 @@ libcurl waits for an unfinished name lookup when it cleans up. During recovery
 that cleanup moves to a background queue, so **Cancel**, quitting and sleep
 don’t wait for DNS.
 
+Before announcing a video packet size, the [RTSP worker](../native/rtsp.c)
+matches Moonlight’s selected local address to an active macOS interface,
+including the scope for IPv6. If the match is ambiguous or the MTU is
+unknown, the core’s choice stands. [Blood](../src/network.blood) counts the
+base IP, UDP and maximum RTP headers against the MTU. A packet that would
+exceed it falls back to the 1,024-byte budget used by remote IPv4 streams.
+The core accounts for video encryption inside that budget. Recheck the order
+of address selection, remote caps and SDP generation when updating Moonlight.
+
 When connecting to RTSP or waiting for a reply, the [handshake
 worker](../native/rtsp.c) checks Moonlight’s interruption flag between
 waits of at most 25 ms. Each wait keeps its original overall deadline.

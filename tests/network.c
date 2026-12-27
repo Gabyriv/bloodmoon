@@ -1,6 +1,9 @@
 #include "network.h"
 #include "video.h"
 #include <PlatformSockets.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_var.h>
 #include <pthread.h>
 #include <RtpVideoQueue.h>
 #include <unistd.h>
@@ -10,8 +13,48 @@
 
 extern int bm_rtsp_handshake(PSERVER_INFORMATION);
 extern int bm_socket_poll(struct pollfd *, nfds_t, int);
+extern uint32_t bm_local_mtu(const struct ifaddrs *, const struct sockaddr_storage *);
+STREAM_CONFIGURATION StreamConfig;
+struct sockaddr_storage LocalAddr;
 atomic_bool ConnectionInterrupted;
 static int pairFds[2];
+
+static void checkInterface(void) {
+    struct sockaddr link = {.sa_family = AF_LINK};
+    struct if_data wired = {.ifi_mtu = 1500}, tunnel = {.ifi_mtu = 1280};
+    struct sockaddr_in lan = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x0a000008)};
+    struct sockaddr_in vpn = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(0x0a000009)};
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_scope_id = 7};
+    assert(inet_pton(AF_INET6, "fe80::3", &v6.sin6_addr) == 1);
+    struct ifaddrs list[] = {
+        {.ifa_name = "net", .ifa_addr = &link, .ifa_data = &wired},
+        {.ifa_name = "tunnel", .ifa_addr = (struct sockaddr *)&vpn},
+        {.ifa_name = "tunnel", .ifa_addr = (struct sockaddr *)&v6},
+        {.ifa_name = "net", .ifa_addr = (struct sockaddr *)&lan},
+        {.ifa_name = "tunnel", .ifa_addr = &link, .ifa_data = &tunnel},
+        {0},
+    };
+    for (unsigned i = 0; i + 1 < sizeof(list) / sizeof(*list); i++) {
+        list[i].ifa_flags = IFF_UP;
+        list[i].ifa_next = &list[i + 1];
+    }
+    struct sockaddr_storage local = {0};
+    memcpy(&local, &lan, sizeof(lan));
+    assert(bm_local_mtu(list, &local) == 1500); // Unrelated tunnel.
+    memcpy(&local, &vpn, sizeof(vpn));
+    assert(bm_local_mtu(list, &local) == 1280);
+    list[3].ifa_addr = (struct sockaddr *)&vpn;
+    assert(!bm_local_mtu(list, &local)); // Ambiguous source.
+    list[3].ifa_flags = 0;
+    assert(bm_local_mtu(list, &local) == 1280);
+    memcpy(&local, &v6, sizeof(v6));
+    assert(bm_local_mtu(list, &local) == 1280);
+    v6.sin6_scope_id++;
+    assert(!bm_local_mtu(list, &local));
+    v6.sin6_scope_id--;
+    list[4].ifa_data = NULL;
+    assert(!bm_local_mtu(list, &local) && !bm_local_mtu(NULL, &local));
+}
 
 static void *interrupt(void *unused) {
     (void)unused;
@@ -134,6 +177,7 @@ static void checkQueue(int fps, int spacing, int size, int fragments, int expect
 }
 
 int main(void) {
+    checkInterface();
     checkHandshake();
     checkThread("VideoRecv", QOS_CLASS_USER_INTERACTIVE);
     checkThread("VideoDec", QOS_CLASS_USER_INTERACTIVE);
