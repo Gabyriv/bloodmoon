@@ -6,6 +6,6 @@
 // and at build time for the Finder icon.
 @interface BMNightSky : NSView
 @property CGFloat sidebarWidth;
-@property BOOL compact;
+@property (nonatomic) BOOL compact;
 @end
 NSImage *BMMoonMark(CGFloat size);

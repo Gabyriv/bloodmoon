@@ -541,10 +541,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     [_detail removeFromSuperview];
     _address = _hint = nil;
     _apps = nil;
-    if (_sky.compact != compact) {
-        _sky.compact = compact;
-        _sky.needsDisplay = YES;
-    }
+    _sky.compact = compact;
     _detail = [NSView new];
     _detail.translatesAutoresizingMaskIntoConstraints = NO;
     [_sky addSubview:_detail];

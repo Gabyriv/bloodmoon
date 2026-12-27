@@ -1,4 +1,5 @@
 #import "artwork.h"
+#import <QuartzCore/QuartzCore.h>
 
 static NSColor *color(unsigned rgb, CGFloat alpha) {
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
@@ -87,7 +88,66 @@ static void landscape(NSRect bounds, NSPoint focus, CGFloat radius, CGFloat dept
     }
 }
 
-@implementation BMNightSky
+@implementation BMNightSky {
+    NSView *_stretched; // Stands in for the drawing while the window is dragged larger or smaller.
+}
+
+// Drawing every step of a live resize costs more than a frame. AppKit redraws
+// a growing view whatever its redraw policy, so stretch one picture instead.
+- (void)setFrameSize:(NSSize)size {
+    if (self.inLiveResize && !_stretched && !NSEqualSizes(size, self.frame.size)) [self stretch];
+    [super setFrameSize:size];
+}
+
+- (void)stretch {
+    // Compact scenery hangs from the top at a fixed height. Below it is plain.
+    NSRect rect = self.bounds;
+    if (_compact) rect = NSMakeRect(0, NSHeight(rect) - 200, NSWidth(rect), 200);
+    NSBitmapImageRep *picture = NSIsEmptyRect(self.bounds) ? nil : [self bitmapImageRepForCachingDisplayInRect:rect];
+    NSGraphicsContext *context = picture ? [NSGraphicsContext graphicsContextWithBitmapImageRep:picture] : nil;
+    if (!context) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = context;
+    NSAffineTransform *transform = [NSAffineTransform transform];
+    [transform translateXBy:0 yBy:-NSMinY(rect)];
+    [transform concat];
+    [self drawRect:self.bounds];
+    [NSGraphicsContext restoreGraphicsState];
+    _stretched = [[NSView alloc] initWithFrame:rect];
+    _stretched.autoresizingMask = NSViewWidthSizable | (_compact ? NSViewMinYMargin : NSViewHeightSizable);
+    _stretched.layer = [CALayer layer];
+    _stretched.layer.contents = (__bridge id)picture.CGImage;
+    _stretched.wantsLayer = YES;
+    [self addSubview:_stretched positioned:NSWindowBelow relativeTo:nil];
+    self.needsDisplay = YES;
+}
+
+// A plain layer needs no backing store of its own behind the stretched picture.
+- (BOOL)wantsUpdateLayer { return _stretched != nil; }
+
+- (void)updateLayer {
+    self.layer.contents = nil;
+    self.layer.backgroundColor = color(0x101019, 1).CGColor;
+}
+
+- (void)redraw {
+    [_stretched removeFromSuperview];
+    _stretched = nil;
+    self.layer.backgroundColor = nil;
+    self.needsDisplay = YES;
+}
+
+- (void)viewDidEndLiveResize {
+    [super viewDidEndLiveResize];
+    if (_stretched) [self redraw];
+}
+
+- (void)setCompact:(BOOL)compact {
+    if (_compact == compact) return;
+    _compact = compact;
+    [self redraw];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     CGFloat w = NSWidth(self.bounds) - _sidebarWidth, h = NSHeight(self.bounds);

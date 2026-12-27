@@ -128,7 +128,7 @@ app=.build/Bloodmoon.app
 mkdir -p "$app/Contents/"{MacOS,Resources} .build/Bloodmoon.iconset
 cp native/Info.plist "$app/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$app/Contents/Info.plist"
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks -DBM_BUILD_ICON native/artwork.m -framework AppKit -o .build/draw-icon
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks -DBM_BUILD_ICON native/artwork.m -framework AppKit -framework QuartzCore -o .build/draw-icon
 .build/draw-icon .build/Bloodmoon.iconset
 iconutil -c icns .build/Bloodmoon.iconset -o "$app/Contents/Resources/Bloodmoon.icns"
 cp .build/bloodmoon "$app/Contents/MacOS/Bloodmoon"

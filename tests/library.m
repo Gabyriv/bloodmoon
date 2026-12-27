@@ -1,6 +1,7 @@
 // Drive the real AppKit controls against tests/host.py's temporary loopback
 // server. All successful API responses stop before opening a player window.
 #import "library.h"
+#import "artwork.h"
 #import "discovery.h"
 #import "state.h"
 #import "statistics.h"
@@ -419,6 +420,125 @@ static void testRows(BMLibrary *library) {
     }
 }
 
+static NSUInteger skyDraws;
+static BOOL dragging;
+
+static void showApps(BMLibrary *library) {
+    [library setValue:[BMEndpoint parse:@"studio.local"] forKey:@"selected"];
+    [library displayApps:@[] running:0];
+}
+
+static void show(NSView *sky) {
+    [sky.window.contentView.superview layoutSubtreeIfNeeded];
+    [sky.layer displayIfNeeded];
+}
+
+static NSBitmapImageRep *pixels(NSView *view) {
+    NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    assert(bitmap.bitsPerPixel == 32 && !bitmap.planar);
+    return bitmap;
+}
+
+// Largest channel difference in the top rows of two equally wide pictures.
+static int difference(NSBitmapImageRep *a, NSBitmapImageRep *b, NSInteger rows) {
+    int largest = 0;
+    assert(a.pixelsWide == b.pixelsWide && a.pixelsHigh >= rows && b.pixelsHigh >= rows);
+    for (NSInteger y = 0; y < rows; y++) {
+        const unsigned char *left = a.bitmapData + y * a.bytesPerRow, *right = b.bitmapData + y * b.bytesPerRow;
+        for (NSInteger x = 0; x < a.pixelsWide * 4; x++) largest = MAX(largest, abs(left[x] - right[x]));
+    }
+    return largest;
+}
+
+static BMNightSky *newSky(NSSize size, BOOL compact) {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:(NSRect){NSZeroPoint, size}
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    BMNightSky *sky = [BMNightSky new];
+    sky.sidebarWidth = 246;
+    sky.compact = compact;
+    sky.wantsLayer = YES;
+    window.contentView = sky;
+    show(sky);
+    return sky;
+}
+
+// Dragging a window edge draws the scenery once, then once more on release.
+static void testResize(BMLibrary *library) {
+    Method method = class_getInstanceMethod(BMNightSky.class, @selector(drawRect:));
+    void (*draw)(id, SEL, NSRect) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(BMNightSky *sky, NSRect rect) {
+        skyDraws++;
+        draw(sky, @selector(drawRect:), rect);
+    }));
+    replace(NSView.class, @selector(inLiveResize), ^BOOL(NSView *view) { (void)view; return dragging; });
+
+    NSView *sky = library.window.contentView;
+    for (int compact = 0; compact < 2; compact++) {
+        if (compact) showApps(library);
+        else click(@"Add Computer");
+        show(sky);
+        NSUInteger children = sky.subviews.count;
+        skyDraws = 0;
+        dragging = YES;
+        for (int i = 1; i <= 20; i++) {
+            [library.window setContentSize:NSMakeSize(960 + i * 8, 600 + (i < 10 ? i * 6 : 0))];
+            show(sky);
+        }
+        if (skyDraws != 1) fprintf(stderr, "%lu background drawings in 20 resize steps\n", (unsigned long)skyDraws);
+        assert(skyDraws == 1 && sky.subviews.count == children + 1);
+        NSRect covered = sky.subviews.firstObject.frame;
+        assert(NSWidth(covered) == NSWidth(sky.bounds) && NSMaxY(covered) == NSHeight(sky.bounds));
+        assert(NSHeight(covered) == (compact ? 200 : NSHeight(sky.bounds)));
+        dragging = NO;
+        [sky viewDidEndLiveResize];
+        show(sky);
+        assert(skyDraws == 2 && sky.subviews.count == children && !sky.layer.needsDisplay);
+
+        // A click on the edge, or a jump such as zoom, is not a drag.
+        [sky viewDidEndLiveResize];
+        assert(!sky.layer.needsDisplay);
+        [library.window setContentSize:NSMakeSize(960, 600)];
+        show(sky);
+        assert(skyDraws == 3 && sky.subviews.count == children);
+
+        // A different screen during a drag replaces the stretched picture.
+        dragging = YES;
+        [library.window setContentSize:NSMakeSize(1000, 620)];
+        show(sky);
+        if (compact) click(@"Add Computer");
+        else showApps(library);
+        show(sky);
+        assert(skyDraws == 5 && sky.subviews.count == children);
+        dragging = NO;
+        [library.window setContentSize:NSMakeSize(960, 600)];
+        show(sky);
+    }
+    click(@"Add Computer");
+    show(sky);
+
+    for (int compact = 0; compact < 2; compact++) @autoreleasepool {
+        BMNightSky *dragged = newSky(NSMakeSize(960, 600), compact), *still = newSky(NSMakeSize(960, 680), compact);
+        dragging = YES;
+        [dragged.window setContentSize:NSMakeSize(960, 680)];
+        show(dragged);
+        // The compact scenery stays exact while only the height changes, up to gradient dithering.
+        if (compact) assert(difference(pixels(dragged), pixels(still), 680) <= 2);
+        dragging = NO;
+        [dragged viewDidEndLiveResize];
+        show(dragged);
+        assert(!difference(pixels(dragged), pixels(still), 680));
+        dragging = YES;
+        [dragged setFrameSize:NSZeroSize];
+        [dragged setFrameSize:NSMakeSize(960, 680)];
+        dragging = NO;
+        [dragged viewDidEndLiveResize];
+        show(dragged);
+        assert(!difference(pixels(dragged), pixels(still), 680));
+    }
+}
+
 static void settle(void) {
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
 }
@@ -502,6 +622,7 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"sidebar"]) {
             testSidebar(library);
+            testResize(library);
             return 0;
         }
         if ([mode isEqual:@"rows"]) {
