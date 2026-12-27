@@ -7,6 +7,8 @@
 #import "stream.h"
 #import "upscale.h"
 #import "video.h"
+#import <AVFoundation/AVSampleBufferDisplayLayer.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <assert.h>
 #include <fcntl.h>
 #include <objc/runtime.h>
@@ -67,11 +69,14 @@
 - (void)displayApps:(NSArray<BMApp *> *)apps running:(int)running;
 @end
 
-// Report full screen without taking over a real display.
+// Report full screen or being uncovered without taking over a real display.
 @interface TestWindow : NSWindow
-@property BOOL fullScreen;
+@property BOOL fullScreen, uncovered;
 @end
 @implementation TestWindow
+- (NSWindowOcclusionState)occlusionState {
+    return self.uncovered ? NSWindowOcclusionStateVisible : super.occlusionState;
+}
 - (NSWindowStyleMask)styleMask {
     return super.styleMask | (self.fullScreen ? NSWindowStyleMaskFullScreen : 0);
 }
@@ -198,6 +203,8 @@ static NSArray<NSString *> *sidebarText(NSStackView *hosts) {
 @property id monitor;
 @property NSMenu *libraryMenu;
 @property (copy) void (^completion)(int result);
+- (void)tick:(NSTimer *)timer;
+- (void)start:(SERVER_INFORMATION *)server config:(STREAM_CONFIGURATION *)config;
 @end
 
 @interface CountingScaler : BMUpscaler
@@ -246,6 +253,124 @@ static void testStoppedPlayer(void) {
     bm_video_reset();
     bm_video_attach(nil, nil);
     CFRelease(image);
+}
+
+// Ask macOS what this process holds instead of trusting the player.
+static int displayAssertions(void) {
+    CFDictionaryRef copy = NULL;
+    assert(!IOPMCopyAssertionsByProcess(&copy));
+    NSDictionary<NSNumber *, NSArray<NSDictionary *> *> *all = CFBridgingRelease(copy);
+    int held = 0;
+    for (NSDictionary *assertion in all[@(getpid())])
+        held += [assertion[(__bridge id)kIOPMAssertionTypeKey] isEqual:(__bridge id)kIOPMAssertPreventUserIdleDisplaySleep];
+    return held;
+}
+
+static void uncover(BMPlayer *player, BOOL uncovered) {
+    TestWindow *window = [player valueForKey:@"window"];
+    window.uncovered = uncovered;
+    [player windowDidChangeOcclusionState:
+        [NSNotification notificationWithName:NSWindowDidChangeOcclusionStateNotification object:window]];
+}
+
+static int ended;
+
+static BMPlayer *awakePlayer(void) {
+    BMPlayer *player = [BMPlayer new];
+    TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(-4000, -4000, 480, 270)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO;
+    window.delegate = player;
+    AVSampleBufferDisplayLayer *layer = [AVSampleBufferDisplayLayer layer];
+    bm_video_attach(layer, nil);
+    [player setValue:window forKey:@"window"];
+    [player setValue:layer forKey:@"layer"];
+    player.viewOnly = YES;
+    player.worker = dispatch_queue_create("test.session", DISPATCH_QUEUE_SERIAL);
+    player.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                         handler:^NSEvent *(NSEvent *event) { return event; }];
+    player.libraryMenu = NSApp.mainMenu;
+    ended = -1;
+    player.completion = ^(int result) { ended = result; };
+    return player;
+}
+
+static void waitForEnd(int result) {
+    for (int i = 0; i < 200 && ended < 0; i++)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(ended == result);
+}
+
+// Show a real frame and let the timer notice it.
+static void showFirstFrame(BMPlayer *player) {
+    double now = CACurrentMediaTime();
+    player.playback = (bloodmoon_PlaybackClock){.progress = now, .report = now};
+    CVPixelBufferRef image = NULL;
+    NSDictionary *options = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+    assert(!CVPixelBufferCreate(NULL, 64, 64, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                (__bridge CFDictionaryRef)options, &image));
+    assert(!bm_video_queue_image(image, false));
+    CFRelease(image);
+    bm_video_present(0);
+    AVSampleBufferDisplayLayer *layer = [player valueForKey:@"layer"];
+    for (int i = 0; i < 200 && !layer.readyForDisplay; i++)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(!player.playback.first && !displayAssertions());
+    [player tick:nil];
+    assert(player.playback.first);
+}
+
+// macOS may turn off the display unless someone can be watching a stream.
+static void testDisplayAwake(void) {
+    assert(!displayAssertions());
+    BMPlayer *first = awakePlayer();
+    uncover(first, YES);
+    assert(!displayAssertions()); // Still connecting.
+    showFirstFrame(first); // No occlusion change follows.
+    assert(displayAssertions() == 1);
+    [first tick:nil];
+    uncover(first, YES);
+    assert(displayAssertions() == 1);
+    uncover(first, NO); // Covered and minimized look the same here.
+    [first tick:nil];
+    assert(!displayAssertions());
+    uncover(first, YES);
+    assert(displayAssertions() == 1);
+    [first finish:1]; // As after a lost connection. Teardown still has to run.
+    assert(!displayAssertions());
+    uncover(first, YES);
+    assert(!displayAssertions());
+    waitForEnd(1);
+
+    BMPlayer *second = awakePlayer();
+    uncover(second, NO);
+    showFirstFrame(second);
+    assert(!displayAssertions());
+    uncover(second, YES);
+    assert(displayAssertions() == 1);
+    uncover(first, NO);
+    [[first valueForKey:@"window"] close];
+    assert(displayAssertions() == 1);
+    uncover(second, NO);
+    uncover(first, YES);
+    assert(!displayAssertions());
+    uncover(second, YES);
+    assert(displayAssertions() == 1);
+    assert([second applicationShouldTerminate:NSApp] == NSTerminateCancel);
+    assert(!displayAssertions());
+    waitForEnd(0);
+
+    // Moonlight rejects an empty server description before any request.
+    BMPlayer *failed = awakePlayer();
+    uncover(failed, YES);
+    SERVER_INFORMATION server;
+    STREAM_CONFIGURATION config;
+    LiInitializeServerInformation(&server);
+    LiInitializeStreamConfiguration(&config);
+    [failed start:&server config:&config];
+    waitForEnd(1);
+    uncover(failed, YES);
+    assert(failed.retryable && !displayAssertions());
 }
 
 static void testSidebar(BMLibrary *library) {
@@ -560,6 +685,7 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"sidebar"]) {
             testSidebar(library);
             testStoppedPlayer();
+            testDisplayAwake();
             return 0;
         }
         if ([mode isEqual:@"rows"]) {

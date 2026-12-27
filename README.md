@@ -235,6 +235,9 @@ While the window is fully covered or minimized, Bloodmoon decodes every frame
 but sharpens or upscales only about ten a second. The rest are not counted as
 drops. The newest image is ready when you return to the window.
 
+The display stays awake while a playing stream is visible. When the window is
+covered or minimized, or the stream ends, your Mac's sleep settings apply again.
+
 **Audio underruns** counts times the device needed more audio than was
 available. **Audio queue** shows how much decoded sound remained after the
 latest device request. **Silence added** totals the time Bloodmoon filled

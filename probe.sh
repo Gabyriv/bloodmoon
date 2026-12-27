@@ -120,7 +120,7 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/libbridge.a
     .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
     -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
     -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
-    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -o .build/library-test
+    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -framework IOKit -o .build/library-test
 "$blood" build --release -o .build/bloodmoon
 
 # Finder and the command line share the same executable and host records.
