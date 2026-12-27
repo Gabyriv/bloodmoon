@@ -9,6 +9,8 @@
 @property (nonatomic) BOOL rawMotion;
 - (instancetype)initWithWindow:(NSWindow *)window width:(short)width height:(short)height;
 - (BOOL)handleEvent:(NSEvent *)event;
+// Retry only while this player's Moonlight connection is live.
+- (void)retryReleases;
 - (void)releaseControl;
 - (void)toggleRelative;
 @end

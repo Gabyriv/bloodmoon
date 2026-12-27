@@ -316,6 +316,41 @@ int main(void) {
         failPosition = false;
         [input releaseControl];
         assert(buttonEvents == oldButtons + 2);
+        // A release rejected during focus loss must make it to the host
+        // even if no more local input occurs.
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_KeypadEnter, 0));
+        failSend = true;
+        window.focused = NO;
+        [input releaseControl];
+        oldButtons = buttonEvents;
+        oldKeys = keyEvents;
+        failSend = false;
+        [input retryReleases];
+        [input retryReleases];
+        assert(buttonEvents == oldButtons + 1 && button == BUTTON_RIGHT);
+        assert(keyEvents == oldKeys + 1 && lastKey == 0x0d && mods == MODIFIER_EXTENDED);
+        // A re-press before the queue drains means the host should
+        // continue holding the button and key until the new release.
+        window.focused = YES;
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        failSend = true;
+        assert(mouse(NSEventTypeLeftMouseUp, 480, 360));
+        sent = positions;
+        assert(mouse(NSEventTypeMouseMoved, 590, 360) && positions == sent);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        oldButtons = buttonEvents;
+        oldKeys = keyEvents;
+        failSend = false;
+        [input retryReleases];
+        assert(buttonEvents == oldButtons && keyEvents == oldKeys);
+        [input releaseControl];
+        assert(buttonEvents == oldButtons + 1 && keyEvents == oldKeys + 1);
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }

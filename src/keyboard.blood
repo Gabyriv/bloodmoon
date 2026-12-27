@@ -40,8 +40,8 @@ fn modifiers(k: Keyboard, extended: bool) -> u8 {
     mask
 }
 
-// Update state before computing modifiers. A failed Moonlight send rolls
-// back the single changed byte. Local shortcuts never mutate the key map.
+// Update state before computing modifiers. The bridge rolls back a failed
+// press and retries a failed release. Local shortcuts never mutate the key map.
 @export("bm_key_event")
 pub fn key_event(mut k: Keyboard, code: u16, down: u8, flags: u64, repeated: i32) -> KeyEvent {
     if (flags & left_cmd_mask) != 0 { return KeyEvent {} }

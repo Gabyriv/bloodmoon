@@ -11,6 +11,9 @@
     BMControllers *_controllers;
     bloodmoon_Keyboard _keyboard;
     unsigned _buttons;
+    bloodmoon_KeyEvent _keyUps[sizeof((bloodmoon_Keyboard){0}.down)];
+    BOOL _retryKeys;
+    unsigned _buttonUps;
     bloodmoon_HostPoint _lastPoint;
     NSTimeInterval _pointTime;
     bloodmoon_Motion _movement, _scroll;
@@ -29,8 +32,17 @@
 
 - (BOOL)key:(unsigned short)code down:(BOOL)down flags:(NSEventModifierFlags)flags repeat:(BOOL)repeat {
     bloodmoon_KeyEvent event = bm_key_event(&_keyboard, code, down, flags, repeat);
-    if (event.key && LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
-        _keyboard.down[code] = !down;
+    if (!event.key) return event.handled;
+    if (down && _keyUps[code].key) {
+        // The previous up still couldn't be queued. The host has this
+        // key down already, so don't release it during the new hold.
+        _keyUps[code].key = 0;
+    } else if (LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
+        if (down) _keyboard.down[code] = 0;
+        else {
+            _keyUps[code] = event;
+            _retryKeys = YES;
+        }
     }
     return event.handled;
 }
@@ -76,10 +88,39 @@
     return YES;
 }
 
+- (void)button:(bloodmoon_ButtonChange)change down:(BOOL)down {
+    unsigned bit = 1u << change.button;
+    if (down && (_buttonUps & bit)) {
+        _buttonUps &= ~bit;
+    } else if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
+        if (down) return;
+        _buttonUps |= bit;
+    }
+    _buttons = change.mask;
+}
+
+// A full input queue can reject an up even after accepting the down.
+// Retain at most one release per control. Stop on the first rejection.
+- (void)retryReleases {
+    for (int i = BUTTON_LEFT; _buttonUps && i <= BUTTON_X2; i++) {
+        if (!(_buttonUps & (1u << i))) continue;
+        if (LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i)) return;
+        _buttonUps &= ~(1u << i);
+    }
+    if (!_retryKeys) return;
+    for (unsigned i = 0; i < sizeof(_keyboard.down); i++) {
+        bloodmoon_KeyEvent key = _keyUps[i];
+        if (!key.key) continue;
+        if (LiSendKeyboardEvent(key.key, KEY_ACTION_UP, key.modifiers)) return;
+        _keyUps[i].key = 0;
+    }
+    _retryKeys = NO;
+}
+
 - (void)releaseButtons {
     for (unsigned i = 0; i < 5; i++) {
         bloodmoon_ButtonChange change = bm_button(_buttons, i, NO);
-        if (change.button > 0) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, change.button);
+        if (change.button > 0) [self button:change down:NO];
     }
     _buttons = 0;
     _lastPoint.x = -1;
@@ -142,6 +183,7 @@
 
 - (void)releaseControl {
     if (!_controlling) return;
+    [self retryReleases];
     if (_relative) [self toggleRelative];
     else [self releaseButtons];
     [self releaseKeys];
@@ -154,6 +196,8 @@
 
 - (BOOL)handleEvent:(NSEvent *)event {
     if (event.window != _window || !_window.keyWindow || !NSApp.active) return NO;
+    if (_buttonUps || (_retryKeys &&
+        (event.type == NSEventTypeKeyDown || event.type == NSEventTypeFlagsChanged))) [self retryReleases];
     switch (event.type) {
         case NSEventTypeFlagsChanged:
             return _controlling && [self syncModifiers:event.modifierFlags changedKey:event.keyCode];
@@ -193,6 +237,7 @@
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged:
+            if (_buttonUps) return YES; // Avoid dragging after a failed release.
             if (_relative) {
                 [self moveRelative:event];
             } else {
@@ -220,8 +265,7 @@
             // Never press at a stale coordinate or strand a held button if
             // the position could not be queued.
             if (!_relative && ![self position:pos at:event.timestamp] && down) return YES;
-            if (!LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button))
-                _buttons = change.mask;
+            [self button:change down:down];
             return YES;
         }
         default: return NO;
