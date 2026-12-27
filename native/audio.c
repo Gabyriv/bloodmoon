@@ -20,6 +20,8 @@ static struct {
     uint64_t decoded, concealed, overflow;
     bloodmoon_Playout playout;
     AudioPull pull;
+    uint32_t phase;
+    float previous[2];
 } audio;
 
 // The playout state belongs to Core Audio. Publish only scalar snapshots.
@@ -102,6 +104,38 @@ static void catch_up(float *out, bloodmoon_AudioSpan span) {
     }
 }
 
+// Resolve the 1/1024 clock adjustment across callback boundaries. The
+// previous stereo pair must be saved before the producer can reuse it.
+static uint32_t render_clocked(float *out, bloodmoon_AudioSpan span, uint32_t available) {
+    uint32_t pos = audio.phase;
+    int step = span.speed;
+    for (uint32_t i = 0; i < span.count; i++) {
+        // Speeding up requires at least 960 spare frames. Even a full
+        // ring advances by at most 16 extra frames. Slowing down never
+        // advances past the current output index.
+        uint32_t frame = pos / 1024;
+        uint32_t a = (span.start + frame) % CAPACITY;
+        uint32_t b = frame + 1 < available ? (a + 1) % CAPACITY : a;
+        uint32_t c = frame + 2 < available ? (b + 1) % CAPACITY : b;
+        float f = (pos % 1024) / 1024.0f;
+        // Cubic Lagrange interpolation between the center samples. At the
+        // published edge use the last available sample for lookahead.
+        for (unsigned ch = 0; ch < 2; ch++) {
+            float w = frame ? audio.pcm[2 * ((a + CAPACITY - 1) % CAPACITY) + ch] : audio.previous[ch];
+            float x = audio.pcm[2 * a + ch], y = audio.pcm[2 * b + ch], z = audio.pcm[2 * c + ch];
+            float d = y - (2 * w + 3 * x + z) / 6;
+            float e = (w + y) / 2 - x;
+            float g = (z - 3 * y + 3 * x - w) / 6;
+            out[2 * i + ch] = x + f * (d + f * (e + f * g));
+        }
+        // Finish the fractional step before returning to direct copying.
+        pos += 1024 + step;
+        if (!step && f > 0) pos--;
+    }
+    audio.phase = pos % 1024;
+    return pos / 1024;
+}
+
 void bm_audio_render(float *samples, uint32_t frames) {
     if (!audio.pull) {
         memset(samples, 0, (size_t)frames * 2 * sizeof(float));
@@ -110,14 +144,22 @@ void bm_audio_render(float *samples, uint32_t frames) {
     uint64_t read = atomic_load_explicit(&audio.readAt, memory_order_relaxed);
     uint64_t write = atomic_load_explicit(&audio.writeAt, memory_order_acquire);
     bloodmoon_AudioSpan span = audio.pull(&audio.playout, read, write, frames);
+    if (span.skipped || span.compress || span.count < frames) audio.phase = 0;
     if (span.count) {
+        uint32_t used = span.count + span.compress;
         if (span.compress) {
             catch_up(samples, span);
+        } else if (span.speed || audio.phase) {
+            used = render_clocked(samples, span, (uint32_t)(write - read));
         } else {
             memcpy(samples, audio.pcm + 2 * span.start, 2 * span.first * sizeof(float));
             memcpy(samples + 2 * span.first, audio.pcm, 2 * (span.count - span.first) * sizeof(float));
         }
-        read += span.skipped + span.count + span.compress;
+        if (used) {
+            uint32_t end = (span.start + used - 1) % CAPACITY;
+            memcpy(audio.previous, audio.pcm + 2 * end, sizeof(audio.previous));
+        }
+        read += span.skipped + used;
         atomic_store_explicit(&audio.readAt, read, memory_order_release);
     }
     atomic_store_explicit(&queued, (uint32_t)(write - read), memory_order_relaxed);

@@ -94,6 +94,9 @@ if ! .build/audio-test 2>.build/audio-test.log; then
     cat .build/audio-test.log >&2
     exit 1
 fi
+xcrun clang "${flags[@]}" tests/audio-edges.c "$opus/lib/libopus.dylib" \
+    .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-edges-test
+.build/audio-edges-test
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/input.m .build/{controls,controllers,callback,batch}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -framework AppKit -framework CoreGraphics \
     -framework GameController -o .build/input-test
