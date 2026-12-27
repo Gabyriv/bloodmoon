@@ -1,4 +1,5 @@
 #include "network.h"
+#include "video.h"
 #include <PlatformSockets.h>
 #include <pthread.h>
 #include <RtpVideoQueue.h>
@@ -74,6 +75,18 @@ extern int bm_offer_video_unit(PLINKED_BLOCKING_QUEUE, void *, PLINKED_BLOCKING_
 static int calls;
 static RTP_PACKET original;
 static RTPV_QUEUE_ENTRY item;
+static uint32_t roundTrip, history;
+static int probes;
+
+bool LiGetEstimatedRttInfo(uint32_t *rtt, uint32_t *variance) {
+    assert(rtt && !variance);
+    probes++;
+    if (!roundTrip) return false;
+    *rtt = roundTrip;
+    return true;
+}
+
+uint32_t bm_video_decode_history(void) { return history; }
 
 // Simulate the core switching to the next block. A rejected packet must
 // never publish a sample, even with a single packet in the current block.
@@ -131,6 +144,23 @@ int main(void) {
     checkQueue(120, 300, 131073, 200, 15);
     checkQueue(120, 300, 5200, 513, 15);
     checkQueue(60, 300, 5200, 7, 15);
+    assert(probes == 2);
+    history = 0xffff;
+    checkQueue(120, 300, 5200, 7, 30);
+    roundTrip = 39;
+    checkQueue(60, 300, 5200, 7, 15);
+    roundTrip = 40;
+    history = 0x7ff;
+    checkQueue(120, 300, 5200, 7, 30);
+    history = 0xfff;
+    checkQueue(120, 300, 5200, 7, 40);
+    checkQueue(60, 300, 5200, 7, 20);
+    probes = 0;
+    checkQueue(60, 16667, 5200, 7, 15);
+    checkQueue(60, 300, 131073, 200, 15);
+    checkQueue(60, 300, 5200, 513, 15);
+    checkQueue(30, 300, 5200, 7, 15);
+    assert(!probes);
     bm_network_reset(120);
     assert(!bm_network_snapshot().overflows);
     RTP_VIDEO_QUEUE q = { .bufferHighestSequenceNumber = 99, .bufferDataPackets = 5, .receivedDataPackets = 1 };

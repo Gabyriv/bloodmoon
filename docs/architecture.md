@@ -77,11 +77,19 @@ The pinned core normally clears its queue and asks for a keyframe if 15
 compressed frames are already waiting. At 120 fps, 125 ms of delayed
 delivery can reach this limit. Two [build hooks](../native/moonlight.cmake)
 apply only to completed video units. The [producer](../native/network.c)
-stores the last 15 enqueue timestamps. A 120 fps stream can hold up to 30
-units when 15 new units arrived within 50 ms. Above the normal limit each
-additional unit must also fit in 128 KiB and 512 fragments. A steady stream
-backed up behind a slow decoder still triggers normal overflow recovery.
-The receiver never waits to fill this queue.
+stores the last 15 enqueue timestamps. When 15 new units arrive within
+50 ms, a 120 fps stream can hold up to 30 units. Each unit above 15 must
+fit in 128 KiB and 512 fragments. A steady stream backed up behind a slow
+decoder still triggers normal overflow recovery.
+
+Asking for a keyframe costs a round trip. On a link measuring at least
+40 ms, the receiver can keep up to 40 units at 120 fps or 20 at 60 fps
+if the Mac has recently decoded quickly. The [decoder](../native/video.m)
+times non-keyframes that started without a backlog, from input to image,
+before optional processing. [Blood](../src/pacing.blood) needs at least
+12 samples of 1.8 ms or less in the last 16. The same burst, size and
+fragment limits still apply. Missing measurements keep the usual limits
+of 30 and 15. The receiver never waits to fill the queue.
 
 The serial decoder takes the pending count before decoding each unit.
 Blood lets the first frame after a pause through. With two or more newer

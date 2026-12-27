@@ -41,6 +41,8 @@ int bm_video_format(void);
 uint64_t bm_video_decoded(void);
 uint64_t bm_video_dropped(void);
 double bm_video_decode_ms(void);
+// Recent unqueued decode times as a bit mask for the video receiver.
+uint32_t bm_video_decode_history(void);
 
 // Moonlight's serial worker owns decoder configuration, decode and reset.
 void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending);

@@ -1,4 +1,5 @@
 #include "network.h"
+#include "video.h"
 #include <RtpVideoQueue.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -9,11 +10,8 @@ static BMNetwork network;
 
 // One producer, reset before LiStartConnection. Only timestamps cross
 // calls. The core still owns every unit, the queue lock and all flushes.
-// For a short burst, allow the same quarter second at 120 fps that
-// Moonlight's 15 slots already cover at 60 fps.
-enum { normalLimit = 15, burstLimit = 2 * normalLimit };
-static int requestedFps;
-static bool burstEnabled;
+enum { normalLimit = 15 };
+static int requestedFps, burstLimit;
 static uint64_t enqueued[normalLimit];
 static unsigned cursor;
 
@@ -27,8 +25,10 @@ void bm_network_reset(int fps) {
 int bm_init_video_queue(PLINKED_BLOCKING_QUEUE queue, int limit) {
     cursor = 0;
     memset(enqueued, 0, sizeof(enqueued));
-    burstEnabled = requestedFps == 120 && limit == normalLimit;
-    return LbqInitializeLinkedBlockingQueue(queue, burstEnabled ? burstLimit : limit);
+    // During a burst the usual cap is a quarter second of video.
+    // The hard cap is a third of a second, even on a long round trip.
+    burstLimit = limit == normalLimit && (requestedFps == 60 || requestedFps == 120) ? requestedFps / 4 : 0;
+    return LbqInitializeLinkedBlockingQueue(queue, burstLimit ? requestedFps / 3 : limit);
 }
 
 // A full core queue discards the entire reference chain. Allow a small
@@ -36,17 +36,24 @@ int bm_init_video_queue(PLINKED_BLOCKING_QUEUE queue, int limit) {
 // Never wait for more frames or change a live queue's bound.
 int bm_offer_video_unit(PLINKED_BLOCKING_QUEUE queue, void *data, PLINKED_BLOCKING_QUEUE_ENTRY entry) {
     bool allow = true;
-    if (burstEnabled) {
+    if (burstLimit) {
         const DECODE_UNIT *unit = &((PQUEUED_DECODE_UNIT)data)->decodeUnit;
         uint64_t before = enqueued[cursor];
         enqueued[cursor] = unit->enqueueTimeUs;
         cursor = (cursor + 1) % normalLimit;
-        if (LbqGetItemCount(queue) >= normalLimit) {
+        int depth = LbqGetItemCount(queue);
+        if (depth >= normalLimit) {
             allow = bm_allow_burst(before, unit->enqueueTimeUs, unit->fullLength);
             // Also bound the allocation overhead of fragmented units.
             int fragments = 0;
             for (PLENTRY part = unit->bufferList; allow && part; part = part->next) {
                 if (++fragments > 512) allow = false;
+            }
+            if (allow && depth >= burstLimit) {
+                // The pinned core uses a try-lock and a cached estimate.
+                // No estimate means we keep the usual overflow behavior.
+                uint32_t rtt;
+                allow = LiGetEstimatedRttInfo(&rtt, NULL) && bm_extend_burst(bm_video_decode_history(), rtt);
             }
         }
     }
