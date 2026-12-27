@@ -525,6 +525,8 @@ static int setting(NSDictionary *settings, NSString *name) {
 
 // Bonjour reports each service separately. Show a burst of them with one
 // reload, which reads the current search when it runs.
+// The library is hidden during a stream, and every way back rebuilds the
+// sidebar, so a change that arrives behind the video waits for that.
 - (void)queueReload {
     if (_reloadQueued) return;
     _reloadQueued = YES;
@@ -533,6 +535,7 @@ static int setting(NSDictionary *settings, NSString *name) {
         BMLibrary *library = weakSelf;
         if (!library) return;
         library->_reloadQueued = NO;
+        if (library->_player && !library->_disconnecting) return;
         [library reloadSidebar];
     });
 }
