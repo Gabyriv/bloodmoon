@@ -110,11 +110,11 @@ media rate below show how much of that request is reaching the client.
 | FEC shortfalls | Observed blocks where missing data exceeded the received parity available for forward error correction. Entirely skipped blocks have no repair sample. |
 | Frame gaps | Missing frame numbers at the decoder, including frames skipped during recovery. This can increase even when the transport reports no packet gaps. |
 | Delivery pauses | First-packet intervals at least 50 ms longer than the change in sender timestamps. An idle host with matching timing and the burst that follows a pause do not add extra counts. |
-| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. A dash indicates unavailable data. |
+| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. Frames decoded while the window is hidden usually skip that processing and lower the mean. A dash indicates unavailable data. |
 | Display wait avg / max | Mean and longest wait from queuing a processed image to renderer submission. Physical scanout is outside this interval. |
 | Burst frames | Submissions of the earlier frame in a close pair. The second can still be replaced. |
 | Renderer busy | Times the renderer could not take a sample, even after a needed flush. The newest frame stays available for retry. |
-| Renderer drops | Replacements, catch-up skips, failed submissions and processing surface shortages. The terminal's skipped total also includes pending frames at shutdown. |
+| Renderer drops | Replacements, catch-up skips, failed submissions and processing surface shortages. Images a hidden window never needed are left out. The terminal's skipped total includes them and any pending frames at shutdown. |
 | Catch-up skips | Older frames decoded for reference but skipped before scaling and display to reach a newer complete frame. |
 | Rejected / pool | Failed submissions and skips when all six processing surfaces were in use. Subtract these two counts and catch-up skips from drops to find replacements. |
 | Audio underruns | Times the output device needed more audio than was buffered. `--mute` keeps sound on the host. |

@@ -6,6 +6,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <os/lock.h>
 #include <os/signpost.h>
+#include <pthread.h>
 #include <stdatomic.h>
 
 // Only the main thread touches the renderer.
@@ -36,15 +37,30 @@ static os_log_t timeline;
 static uint32_t inputNumber;
 static int inputPending;
 static bloodmoon_CatchUp catchUp;
-static _Atomic uint64_t decoded, dropped, surfaceDrops, catchUpDrops;
-static int consecutiveMisses; // Serial decoder only.
+static _Atomic uint64_t decoded, dropped, surfaceDrops, catchUpDrops, hiddenSkips;
 static _Atomic double meanDecodeMs;
 static uint64_t samples; // Serial decoder only, reset before starting it.
 static _Atomic int negotiated;
 static int width, height;
-static BMUpscaler *upscaler; // Installed before start, used only by the serial decoder until stop.
 static VTDecompressionSessionRef decoder;
-static CMVideoFormatDescriptionRef inputFormat, outputFormat;
+static CMVideoFormatDescriptionRef inputFormat;
+// The serial decoder does the output work, or a background queue for the
+// image a hidden window left behind. Held during a GPU pass, so the main
+// thread takes it only to attach and detach. Before detaching, the session
+// queue's reset has already waited for a pass in progress.
+static pthread_mutex_t outputLock = PTHREAD_MUTEX_INITIALIZER;
+static BMUpscaler *upscaler;
+static CMVideoFormatDescriptionRef outputFormat;
+static int consecutiveMisses;
+static CVPixelBufferRef deferred;
+static uint32_t deferredNumber;
+static uint64_t session; // Changed on the main thread with outputLock held.
+static _Atomic bool hidden, hasDeferred;
+// Set on the main thread. A cancelled request never starts output work. One
+// already in progress can finish but never presents.
+static _Atomic uint64_t outputRequest;
+static uint64_t requests;
+static double lastOutput;
 
 void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending) {
     inputNumber = number;
@@ -78,9 +94,26 @@ static void replacePending(Frame frame, bool compatible) {
     });
 }
 
+// Call with outputLock.
+static void setDeferred(CVPixelBufferRef image, uint32_t number, bool skipped) {
+    if (deferred && skipped) atomic_fetch_add(&hiddenSkips, 1);
+    if (image) CFRetain(image);
+    if (deferred) CFRelease(deferred);
+    deferred = image;
+    deferredNumber = number;
+    atomic_store(&hasDeferred, image != NULL);
+}
+
 void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
     bm_video_cancel_wait();
+    pthread_mutex_lock(&outputLock);
+    session++;
     upscaler = scaler;
+    consecutiveMisses = 0;
+    setDeferred(NULL, 0, false);
+    pthread_mutex_unlock(&outputLock);
+    atomic_store(&hidden, false);
+    lastOutput = 0;
     replacePending((Frame){0}, false);
     previousTarget = 0;
     backpressured = false;
@@ -88,7 +121,6 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
     inputNumber = 0;
     inputPending = 0;
     catchUp = (bloodmoon_CatchUp){0};
-    consecutiveMisses = 0;
     timeline = layer ? os_log_create("io.github.gabyriv.Bloodmoon", OS_LOG_CATEGORY_DYNAMIC_TRACING) : nil;
     renderer = layer.sampleBufferRenderer;
     if (layer) {
@@ -101,6 +133,7 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
         atomic_store(&dropped, 0);
         atomic_store(&surfaceDrops, 0);
         atomic_store(&catchUpDrops, 0);
+        atomic_store(&hiddenSkips, 0);
         atomic_store(&meanDecodeMs, 0);
         samples = 0;
         atomic_store(&negotiated, 0);
@@ -112,6 +145,7 @@ BMPacingStats bm_video_pacing(void) {
     BMPacingStats stats = pacing;
     stats.surfaceDrops = atomic_load(&surfaceDrops);
     stats.catchUpDrops = atomic_load(&catchUpDrops);
+    stats.hiddenSkips = atomic_load(&hiddenSkips);
     return stats;
 }
 uint64_t bm_video_decoded(void) { return atomic_load(&decoded); }
@@ -173,14 +207,51 @@ static bloodmoon_FrameAction frameAction(void) {
 
 void bm_video_cancel_wait(void) {
     currentDeadline = 0;
+    atomic_store(&outputRequest, 0);
     os_unfair_lock_lock(&handoff);
     waitingUntil = 0;
     os_unfair_lock_unlock(&handoff);
 }
 
+enum { OutputBusy = 1, OutputSkipped };
+static int processImage(CVPixelBufferRef image, bool hdr, bool allowPair, uint32_t number);
+
+static void outputDeferred(uint64_t owner, uint64_t request) {
+    pthread_mutex_lock(&outputLock);
+    // It may be the last image before a pause. Keep it if the pool is full.
+    if (owner == session && request == atomic_load(&outputRequest) && deferred &&
+        processImage(deferred, false, false, deferredNumber) != OutputBusy) setDeferred(NULL, 0, false);
+    pthread_mutex_unlock(&outputLock);
+}
+
+// Process the image a hidden window left behind and present it when ready,
+// without blocking the main thread. A newer decoded frame takes its place.
+static bool requestOutput(double now) {
+    if (!atomic_load(&hasDeferred) || atomic_load(&outputRequest) ||
+        !bm_output_due(atomic_load(&hidden), now, lastOutput)) return false;
+    lastOutput = now;
+    uint64_t owner = session, request = ++requests;
+    atomic_store(&outputRequest, request);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        @autoreleasepool { outputDeferred(owner, request); }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (request != atomic_load(&outputRequest)) return;
+            // Present before allowing another request, however slow the GPU is.
+            bm_video_present(0);
+            atomic_store(&outputRequest, 0);
+        });
+    });
+    return true;
+}
+
+void bm_video_set_hidden(bool value) {
+    if (atomic_exchange(&hidden, value) && !value) requestOutput(CACurrentMediaTime());
+}
+
 void bm_video_present(double deadline) {
     if (!renderer) return;
     double now = CACurrentMediaTime();
+    if (requestOutput(now)) return;
     if (deadline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Display refresh",
         "time to target %.3f ms", (deadline - now) * 1000);
     double refresh = previousTarget ? deadline - previousTarget : 0;
@@ -255,8 +326,11 @@ void bm_video_reset(void) {
         decoder = NULL;
     }
     if (inputFormat) CFRelease(inputFormat);
+    inputFormat = NULL;
+    pthread_mutex_lock(&outputLock);
     if (outputFormat) CFRelease(outputFormat);
-    inputFormat = outputFormat = NULL;
+    outputFormat = NULL;
+    pthread_mutex_unlock(&outputLock);
 }
 
 static int configure(CMVideoFormatDescriptionRef next) {
@@ -280,7 +354,7 @@ static int configure(CMVideoFormatDescriptionRef next) {
     return status;
 }
 
-static int queueImage(CVPixelBufferRef image, bool allowPair) {
+static int queueImage(CVPixelBufferRef image, bool allowPair, uint32_t number) {
     bool compatible = outputFormat && CMVideoFormatDescriptionMatchesImageBuffer(outputFormat, image);
     if (!compatible) {
         if (outputFormat) CFRelease(outputFormat);
@@ -297,28 +371,55 @@ static int queueImage(CVPixelBufferRef image, bool allowPair) {
     }
     CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0),
                          kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-    atomic_fetch_add(&decoded, 1);
-    if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Queued", "frame %u", inputNumber);
+    if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Queued", "frame %u", number);
     replacePending((Frame){.sample = frame, .queued = CMTimeGetSeconds(timing.presentationTimeStamp),
-                           .number = inputNumber}, compatible && allowPair);
+                           .number = number}, compatible && allowPair);
     return 0;
 }
 
-int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
+static int queueDecoded(CVPixelBufferRef image, bool hdr) {
     // Every encoded reference has reached VideoToolbox. Skip only output
     // work when the serial decoder already has newer complete units.
     bloodmoon_CatchUpAction action = bm_catch_up(&catchUp, inputPending, streamRate, CACurrentMediaTime());
     if (action == bloodmoon_CatchUpAction_Skip) {
-        atomic_fetch_add(&decoded, 1);
         atomic_fetch_add(&dropped, 1);
         atomic_fetch_add(&catchUpDrops, 1);
         if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Catch up",
                                              "frame %u pending %d", inputNumber, inputPending);
-        return 0;
+        return OutputSkipped;
     }
     bool allowPair = action == bloodmoon_CatchUpAction_Normal;
     SS_HDR_METADATA metadata;
     bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
+    int status = processImage(image, hdr, allowPair, inputNumber);
+    if (status != OutputBusy) return status;
+    atomic_fetch_add(&dropped, 1);
+    atomic_fetch_add(&surfaceDrops, 1);
+    if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Pool busy", "frame %u", inputNumber);
+    return OutputSkipped;
+}
+
+int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
+    pthread_mutex_lock(&outputLock);
+    int status = 0;
+    // HDR and unprocessed streams have no GPU work to save.
+    if (upscaler && !hdr && atomic_load(&hidden)) {
+        bm_tag_image(image, false, NULL);
+        setDeferred(image, inputNumber, true);
+        if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Hidden", "frame %u", inputNumber);
+    } else {
+        status = queueDecoded(image, hdr);
+        // Only a queued frame replaces the image kept for the window's
+        // return. The host may pause after one that was skipped.
+        if (!status) setDeferred(NULL, 0, true);
+        if (status == OutputSkipped) status = 0;
+    }
+    if (!status) atomic_fetch_add(&decoded, 1);
+    pthread_mutex_unlock(&outputLock);
+    return status;
+}
+
+static int processImage(CVPixelBufferRef image, bool hdr, bool allowPair, uint32_t number) {
     if (upscaler) {
         BOOL busy = NO;
         CVPixelBufferRef output = hdr ? NULL : [upscaler copyOutput:image busy:&busy];
@@ -327,16 +428,10 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
         // Never block the decoder waiting for the display. A short burst
         // can fill the pool. Persistent pressure still falls back to SDR
         // source surfaces so a display starved of buffers can make progress.
-        if (!output && busy && ++consecutiveMisses <= 3) {
-            atomic_fetch_add(&decoded, 1);
-            atomic_fetch_add(&dropped, 1);
-            atomic_fetch_add(&surfaceDrops, 1);
-            if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Pool busy", "frame %u", inputNumber);
-            return 0;
-        }
+        if (!output && busy && ++consecutiveMisses <= 3) return OutputBusy;
         consecutiveMisses = 0;
         if (output) {
-            int status = queueImage(output, allowPair);
+            int status = queueImage(output, allowPair, number);
             CFRelease(output);
             if (!status) return 0;
         }
@@ -344,7 +439,7 @@ int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
         fprintf(stderr, "Video processing unavailable. Displaying the original stream.\n");
         upscaler = nil;
     }
-    return queueImage(image, allowPair);
+    return queueImage(image, allowPair, number);
 }
 
 static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {

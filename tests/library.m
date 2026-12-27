@@ -6,6 +6,7 @@
 #import "statistics.h"
 #import "stream.h"
 #import "upscale.h"
+#import "video.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <objc/runtime.h>
@@ -189,6 +190,62 @@ static NSArray<NSString *> *sidebarText(NSStackView *hosts) {
         if (row) assert([view.toolTip isEqual:title]);
     }
     return text;
+}
+
+@interface BMPlayer (Test)
+@property bloodmoon_PlaybackClock playback;
+@property dispatch_queue_t worker;
+@property id monitor;
+@property NSMenu *libraryMenu;
+@property (copy) void (^completion)(int result);
+@end
+
+@interface CountingScaler : BMUpscaler
+@property int outputs;
+@end
+@implementation CountingScaler
+- (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source busy:(BOOL *)busy {
+    *busy = NO;
+    self.outputs++;
+    return (CVPixelBufferRef)CFRetain(source);
+}
+@end
+
+// AppKit can report the old window's occlusion after another stream starts.
+// These players have no window, which reads as not visible.
+static void testStoppedPlayer(void) {
+    CVPixelBufferRef image = NULL;
+    assert(!CVPixelBufferCreate(NULL, 64, 64, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL, &image));
+    NSNotification *note = [NSNotification notificationWithName:NSWindowDidChangeOcclusionStateNotification object:nil];
+    BMPlayer *player = [BMPlayer new];
+    player.playback = (bloodmoon_PlaybackClock){.first = 1};
+    player.worker = dispatch_queue_create("test.session", DISPATCH_QUEUE_SERIAL);
+    player.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                         handler:^NSEvent *(NSEvent *event) { return event; }];
+    player.libraryMenu = NSApp.mainMenu;
+    __block BOOL finished = NO;
+    player.completion = ^(int result) { assert(!result); finished = YES; };
+    CountingScaler *scaler = [CountingScaler new];
+    bm_video_attach(nil, scaler);
+    [player windowDidChangeOcclusionState:note];
+    assert(!bm_video_queue_image(image, false) && !scaler.outputs); // Hidden while it plays.
+    [player disconnect];
+    [player windowDidChangeOcclusionState:note];
+    for (int i = 0; i < 200 && !finished; i++)
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(finished);
+    scaler = [CountingScaler new];
+    bm_video_attach(nil, scaler);
+    [player windowDidChangeOcclusionState:note];
+    assert(!bm_video_queue_image(image, false) && scaler.outputs == 1);
+    // Nor can it reveal a hidden stream.
+    player.playback = (bloodmoon_PlaybackClock){0};
+    bm_video_set_hidden(true);
+    [player windowDidChangeOcclusionState:note];
+    assert(!bm_video_queue_image(image, false) && scaler.outputs == 1);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    CFRelease(image);
 }
 
 static void testSidebar(BMLibrary *library) {
@@ -502,6 +559,7 @@ int main(int argc, const char **argv) {
 
         if ([mode isEqual:@"sidebar"]) {
             testSidebar(library);
+            testStoppedPlayer();
             return 0;
         }
         if ([mode isEqual:@"rows"]) {

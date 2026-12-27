@@ -16,6 +16,22 @@ pub fn refresh_due(now: f64, last_refresh: f64) -> i32 {
     if now - last_refresh > 0.1 { 1 } else { 0 }
 }
 
+// A hidden window is only refreshed by the 100 ms timer. Do its GPU work at
+// that rate, with room for an early tick, even if a display link keeps
+// running behind other windows. A visible window never waits.
+@export("bm_output_due")
+pub fn output_due(hidden: i32, now: f64, last: f64) -> i32 {
+    if hidden == 0 || now < last || now - last >= 0.075 { 1 } else { 0 }
+}
+
+test "a hidden window gets one output per timer tick and none in between" {
+    assert output_due(1, 10.0, 0.0) == 1
+    assert output_due(1, 10.1, 10.0) == 1 && output_due(1, 10.08, 10.0) == 1
+    assert output_due(1, 10.0083, 10.0) == 0 && output_due(1, 10.07, 10.0) == 0
+    assert output_due(0, 10.0083, 10.0) == 1 && output_due(0, 10.0, 10.0) == 1
+    assert output_due(1, 9.0, 10.0) == 1
+}
+
 // Only take a pending frame if the renderer can consume it.
 // Recheck readiness after a flush, without entering a retry loop.
 @repr(C, i32) @derive(Copy, Eq)

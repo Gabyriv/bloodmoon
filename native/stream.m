@@ -195,6 +195,20 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [self tick:nil];
 }
 
+// Covering or minimizing the window, locking the screen and display sleep
+// all clear this state. Startup always takes the visible path. Closing the
+// window of a stopped player must not hide or reveal the next one.
+- (BOOL)updateVisibility {
+    BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (!_stopping) bm_video_set_hidden(!visible && _playback.first);
+    return visible;
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)note {
+    (void)note;
+    [self updateVisibility];
+}
+
 - (void)displayFrame:(CADisplayLink *)link {
     _lastRefresh = link.timestamp;
     if (!_stopping) [_input retryReleases];
@@ -365,8 +379,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
             }
         }
     }
+    BOOL visible = [self updateVisibility];
     if (bm_refresh_due(now, _lastRefresh)) bm_video_present(0);
-    BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     bloodmoon_PlaybackEvent event = bm_tick(&_playback, now, bm_video_frames(), bm_video_decoded(),
         _seconds, _layer.readyForDisplay, visible, _window.miniaturized);
     if (event == bloodmoon_PlaybackEvent_Start) {
