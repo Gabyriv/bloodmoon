@@ -221,7 +221,16 @@ When connecting to RTSP or waiting for a reply, the [handshake
 worker](../native/rtsp.c) checks Moonlight’s interruption flag between
 waits of at most 25 ms. Each wait keeps its original overall deadline.
 The worker owns its socket until cleanup. A thread-local flag confines
-this behavior to the handshake, leaving media and control waits unchanged.
+this behavior to the handshake.
+
+When the stream stops, the [RTP hooks](../native/rtp.c) wake the interrupted
+audio and video workers. On macOS, read shutdown needs a connected socket.
+Each interrupted receiver gets a loopback UDP peer for that shutdown. No
+datagram is needed. A failed wake falls back to the existing 100 ms timeout.
+The core still joins the workers and closes each socket. When updating
+Moonlight, check that both streams interrupt their receiver before the first
+join and keep its socket open through the last join. The control connection
+still drains final input and waits for the host to acknowledge disconnection.
 
 Sleep invalidates the timer and cancels outstanding work. Wake can arrive
 before teardown finishes, so both paths check for a pending resume. Closing
@@ -229,7 +238,7 @@ a stream or cancelling a retry clears the session.
 
 Moonlight can wait two seconds for a vanished host to acknowledge a
 disconnect. When the user closes a windowed stream in the active app, the
-library returns at once with **Disconnecting…** while the unchanged teardown
+library returns at once with **Disconnecting…** while teardown
 finishes in the background. The library stays busy and offers no action until
 the player’s completion runs. It ignores **⌘W** in that state, since a repeated
 press is meant for the stream. **⌘Q** still quits after teardown. Streams that
