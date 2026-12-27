@@ -109,6 +109,15 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/video.m .build/{video,format
     -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
     -framework CoreMedia -framework CoreVideo -framework Metal -framework MetalFX -framework CoreImage -o .build/format-test
 .build/format-test
+# Hold reference callbacks until the serial decoder waits, with a fixed
+# clock so a slow test machine cannot change which frames are due.
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/decoder.m native/video.m .build/{format,upscale}.o \
+    -DCACurrentMediaTime=testMediaTime -DVTDecompressionSessionDecodeFrameWithOutputHandler=testDecode \
+    -DVTDecompressionSessionWaitForAsynchronousFrames=testWait \
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/libbm-dav1d.dylib -framework AVFoundation \
+    -framework VideoToolbox -framework QuartzCore -framework Foundation -framework CoreGraphics \
+    -framework CoreMedia -framework CoreVideo -framework Metal -framework MetalFX -framework CoreImage -o .build/decoder-test
+.build/decoder-test
 # Exercise migration rollback with simulated Keychain failures.
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .build/endpoint.o \
     -DSecItemAdd=testItemAdd -DSecItemCopyMatching=testItemCopy -DSecItemDelete=testItemDelete \

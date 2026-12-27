@@ -219,7 +219,8 @@ See [how the counters work](docs/streaming.md#reading-the-counters).
 
 **Host avg** uses the host processing times reported by Sunshine. A dash
 means no estimate is available. **Decode avg** includes VideoToolbox output,
-sharpening and upscaling. **Display wait avg** and **Display wait max** measure
+sharpening and upscaling. During catch-up, frames decoded together share the
+batch's submit and wait time. **Display wait avg** and **Display wait max** measure
 time from a prepared frame to renderer submission, excluding physical scanout.
 
 **Burst frames** counts times Bloodmoon submitted the earlier of two fresh

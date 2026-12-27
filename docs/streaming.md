@@ -110,7 +110,7 @@ media rate below show how much of that request is reaching the client.
 | FEC shortfalls | Observed blocks where missing data exceeded the received parity available for forward error correction. Entirely skipped blocks have no repair sample. |
 | Frame gaps | Missing frame numbers at the decoder, including frames skipped during recovery. This can increase even when the transport reports no packet gaps. |
 | Delivery pauses | First-packet intervals at least 50 ms longer than the change in sender timestamps. An idle host with matching timing and the burst that follows a pause do not add extra counts. |
-| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. Frames decoded while the window is hidden usually skip that processing and lower the mean. A dash indicates unavailable data. |
+| Host avg / decode avg | Mean nonzero host processing time reported by Sunshine and local decode time including optional sharpening and MetalFX. Overlapping reference decodes share the time spent submitting and waiting for their batch. Hidden frames usually skip processing and lower the mean. A dash indicates unavailable data. |
 | Display wait avg / max | Mean and longest wait from queuing a processed image to renderer submission. Physical scanout is outside this interval. |
 | Burst frames | Submissions of the earlier frame in a close pair. The second can still be replaced. |
 | Renderer busy | Times the renderer could not take a sample, even after a needed flush. The newest frame stays available for retry. |
@@ -160,6 +160,33 @@ scrolling layers, moving targets, a crosshair, small fixed text and a frame
 counter filled a virtual display matching each requested size. A guest-only
 egress queue added 20 ms delay and limited throughput to 10 Mbps (usually
 72 packets) or 60 Mbps (220 packets). The Mac and other networks were unchanged.
+
+### Time to a current picture after a pause
+
+The first picture after a pause may still show old action. In the
+1080p120 to 4K test described below, the first submission arrived about
+4–5 ms after delivery resumed with either decoder. We also timed how long
+it took for a submitted picture to get within 25 ms of normal timing.
+We aligned the sender's 90 kHz timestamps to the Mac's clock using the
+median offset at decoder input from 0.6 to 2.6 seconds into each run.
+
+Both builds used Auto. Each row covers 21 pauses per build in one paired
+run. Times are **median / 95th percentile**, measured from the end of the
+pause to renderer submission. They exclude the pause and physical scanout.
+
+| Receiver pause | Serial decode (30e5ce9) | Overlapping skipped references |
+|---|---:|---:|
+| 50 ms | 13.4 / 14.4 ms | 11.3 / 14.1 ms |
+| 115 ms | 20.7 / 23.0 ms | 13.0 / 13.8 ms |
+| 155 ms | 28.0 / 31.7 ms | 14.9 / 20.3 ms |
+| 198 ms | 30.3 / 36.0 ms | 21.8 / 26.4 ms |
+| 225 ms | 36.3 / 39.1 ms | 22.9 / 27.4 ms |
+
+Neither build had frame gaps in these runs. The small difference at 50 ms
+varied in repeat tests. Without pauses, the builds submitted 119.7 and
+119.8 fps respectively. Overlapping reference
+decodes helps the Mac catch up when the complete frames are already
+waiting. It cannot restore missing packets or fill a gap in delivery.
 
 ### Recovery after a Wi-Fi pause in 0.4.0
 
