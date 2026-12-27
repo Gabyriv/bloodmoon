@@ -21,3 +21,7 @@ set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
 set_property(SOURCE src/VideoDepacketizer.c APPEND PROPERTY COMPILE_DEFINITIONS
     LbqInitializeLinkedBlockingQueue=bm_init_video_queue
     LbqOfferQueueItem=bm_offer_video_unit)
+
+# Raise the QoS class of the media threads where each thread names itself.
+set_property(SOURCE src/Platform.c APPEND PROPERTY COMPILE_DEFINITIONS
+    pthread_setname_np=bm_name_thread)
