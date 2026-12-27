@@ -231,6 +231,10 @@ counts images the Mac decoded for reference but skipped before further GPU
 work to reach newer frames. When busy, Bloodmoon keeps the newest queued
 frame available for the next refresh.
 
+While the window is fully covered or minimized, Bloodmoon decodes every frame
+but sharpens or upscales only about ten a second. The rest are not counted as
+drops. The newest image is ready when you return to the window.
+
 **Audio underruns** counts times the device needed more audio than was
 available. **Audio queue** shows how much decoded sound remained after the
 latest device request. **Silence added** totals the time Bloodmoon filled

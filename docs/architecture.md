@@ -108,6 +108,18 @@ The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.
 
+While macOS reports the window as not visible, a stream with sharpening or
+MetalFX still decodes every frame but keeps only the newest source image.
+Blood allows one processed output per timer tick, about ten a second instead
+of one per frame. A background queue does that work and the main thread
+presents the result, so the last image before a pause also reaches the layer.
+Showing the window requests the kept image at once. A lock around the GPU
+work orders it with the decoder, and the next frame the decoder queues
+replaces it. Work requested by an earlier session, or cancelled by a
+disconnect, never starts. A full surface pool keeps the image for another
+try. HDR, streams without processing and everything before playback starts
+use the normal path.
+
 The optional SDR [processor](../native/upscale.m) belongs to a single stream.
 Core Image converts the clean aperture to sRGB. Sharpening uses a Metal pass
 on the source and its four nearest neighbors. It limits the luma adjustment

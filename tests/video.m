@@ -9,6 +9,8 @@
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 static id attachment(CVPixelBufferRef image, CFStringRef key) {
     return CFBridgingRelease(CVBufferCopyAttachment(image, key, NULL));
@@ -299,6 +301,347 @@ static void checkBursts(void) {
     CFRelease(b);
 }
 
+// Hold background output work to run it at a chosen point. The bridge links
+// to this definition. Everything else goes straight to libdispatch.
+static _Atomic bool holdWork;
+static dispatch_block_t heldWork;
+static void runBlock(void *context) { ((__bridge_transfer dispatch_block_t)context)(); }
+void dispatch_async(dispatch_queue_t queue, dispatch_block_t block) {
+    if (atomic_load(&holdWork) && queue != dispatch_get_main_queue()) {
+        assert(!heldWork);
+        heldWork = [block copy];
+    } else dispatch_async_f(queue, (__bridge_retained void *)[block copy], runBlock);
+}
+
+static void runHeldWork(void) {
+    assert(heldWork);
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), heldWork);
+    heldWork = nil;
+}
+
+@interface CountingScaler : BMUpscaler
+@property (atomic) int outputs;
+@property (atomic) BOOL full;
+// Set both to stop inside an output pass.
+@property (atomic) dispatch_semaphore_t entered, gate;
+@property (atomic) CVPixelBufferRef source;
+@end
+
+@implementation CountingScaler
+- (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source busy:(BOOL *)busy {
+    *busy = self.full;
+    if (*busy) return NULL;
+    if (self.gate) {
+        dispatch_semaphore_signal(self.entered);
+        dispatch_semaphore_wait(self.gate, DISPATCH_TIME_FOREVER);
+    }
+    CVPixelBufferRef output = NULL;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, kCVPixelFormatType_32BGRA, NULL, &output));
+    id number = attachment(source, CFSTR("frame"));
+    if (number) CVBufferSetAttachment(output, CFSTR("frame"), (__bridge CFTypeRef)number, kCVAttachmentMode_ShouldNotPropagate);
+    self.outputs++;
+    self.source = source;
+    return output;
+}
+@end
+
+static void runMain(double seconds) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+}
+
+static bool shows(TestRenderer *sink, int count) {
+    for (int i = 0; i < 400 && sink.count < count; i++) runMain(0.005);
+    return sink.count == count;
+}
+
+// A hidden window decodes everything but only processes what the timer can
+// show. The last image must survive a pause and be current when revealed.
+static void checkHidden(void) {
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+    CountingScaler *scaler = [CountingScaler new];
+    STREAM_CONFIGURATION cfg = {.fps = 120, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    CVPixelBufferRef a = NULL, b = NULL;
+    OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &a));
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &b));
+    bm_video_attach((id)sink, scaler);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    assert(!bm_video_queue_image(a, false));
+    bm_video_present(0);
+    assert(sink.count == 1 && scaler.outputs == 1);
+    bm_video_set_hidden(true);
+    for (int i = 0; i < 12; i++) assert(!bm_video_queue_image(i == 11 ? b : a, false));
+    assert(scaler.outputs == 1 && bm_video_decoded() == 13);
+    // One timer tick shows the newest image even if no other frame arrives.
+    double begin = CACurrentMediaTime();
+    bm_video_present(0);
+    assert(shows(sink, 2) && scaler.outputs == 2 && scaler.source == b && bm_video_processed());
+    assert(!bm_video_dropped() && bm_video_pacing().hiddenSkips == 11 && bm_video_decoded() == 13);
+    assert(!bm_video_queue_image(a, false));
+    // A display link that keeps running cannot ask for more. Skip this on a
+    // machine that took a whole timer interval to get here.
+    bm_video_present(0);
+    runMain(0.005);
+    if (CACurrentMediaTime() - begin < 0.07) assert(scaler.outputs == 2 && sink.count == 2);
+    // Showing the window needs neither a timer nor another decoded frame.
+    bm_video_set_hidden(false);
+    assert(shows(sink, 3) && scaler.outputs == 3 && scaler.source == a);
+    bm_video_set_hidden(false);
+    runMain(0.02);
+    assert(sink.count == 3 && scaler.outputs == 3);
+    // Only the window state can defer work. A visible stream is processed
+    // in full however long the main thread takes to refresh it.
+    runMain(0.12);
+    for (int i = 0; i < 3; i++) assert(!bm_video_queue_image(a, false));
+    assert(scaler.outputs == 6);
+    bm_video_present(0);
+    // A decoder reset while hidden does not lose the last good image.
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(b, false));
+    bm_video_reset();
+    bm_video_set_hidden(false);
+    assert(shows(sink, 5) && scaler.source == b);
+    // A frame decoded after the window returns always ends up on top.
+    for (int i = 0; i < 20; i++) {
+        bm_video_set_hidden(true);
+        assert(!bm_video_queue_image(a, false));
+        bm_video_set_hidden(false);
+        assert(!bm_video_queue_image(b, false));
+        runMain(0.002);
+        bm_video_present(0);
+        runMain(0.002);
+        assert(scaler.source == b && !bm_video_take());
+    }
+    // Keep the last image if every output surface is in use.
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(a, false));
+    uint64_t drops = bm_video_dropped();
+    int count = sink.count;
+    scaler.full = YES;
+    bm_video_set_hidden(false);
+    runMain(0.02);
+    assert(sink.count == count);
+    scaler.full = NO;
+    bm_video_present(0);
+    assert(shows(sink, count + 1) && scaler.source == a && bm_video_dropped() == drops);
+    // HDR has no processing to save and keeps the direct path.
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(a, false));
+    assert(!bm_video_queue_image(b, true));
+    int outputs = scaler.outputs;
+    bm_video_present(0);
+    assert(sink.count == count + 2 && sink.received == b && scaler.outputs == outputs && bm_video_hdr());
+    // Teardown can overlap a request. Nothing reaches the old renderer.
+    assert(!bm_video_queue_image(a, false));
+    bm_video_set_hidden(false);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    runMain(0.02);
+    assert(sink.count == count + 2 && !bm_video_take());
+    // A stream without processing also keeps the direct path.
+    bm_video_attach((id)sink, nil);
+    assert(!bm_video_pacing().hiddenSkips);
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(a, false));
+    bm_video_present(0);
+    assert(sink.count == count + 3 && sink.received == a && !bm_video_pacing().hiddenSkips);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    CFRelease(a);
+    CFRelease(b);
+    puts("PASS: hidden output work, current image after a pause and surface pressure");
+}
+
+// After the window returns, a frame that is dropped itself must not take the
+// kept image with it. The host may pause before sending another.
+static void checkKeptImage(void) {
+    static STREAM_CONFIGURATION cfg = {.fps = 60, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    CVPixelBufferRef a = NULL, b = NULL;
+    OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &a));
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &b));
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+    for (int catchUp = 0; catchUp < 2; catchUp++) {
+        CountingScaler *scaler;
+        bool dropped = false;
+        // A stalled machine can miss the source interval in which a frame
+        // is skipped to catch up. Try again.
+        for (int i = 0; i < 20 && !dropped; i++) {
+            heldWork = nil;
+            scaler = [CountingScaler new];
+            bm_video_attach((id)sink, scaler);
+            assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
+            bm_video_input(1, 0, 0, 2);
+            assert(!bm_video_queue_image(a, false));
+            bm_video_present(0);
+            bm_video_set_hidden(true);
+            assert(!bm_video_queue_image(b, false));
+            atomic_store(&holdWork, true);
+            bm_video_set_hidden(false);
+            atomic_store(&holdWork, false);
+            scaler.full = !catchUp;
+            bm_video_input(3, 0, 0, catchUp);
+            assert(!bm_video_queue_image(a, false));
+            scaler.full = NO;
+            BMPacingStats stats = bm_video_pacing();
+            dropped = catchUp ? stats.catchUpDrops : stats.surfaceDrops;
+        }
+        assert(dropped && bm_video_dropped() == 1);
+        int count = sink.count;
+        runHeldWork();
+        assert(shows(sink, count + 1) && scaler.source == b && !bm_video_pacing().hiddenSkips);
+    }
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    CFRelease(a);
+    CFRelease(b);
+    puts("PASS: kept image when the frame after a return is dropped");
+}
+
+static CountingScaler *hiddenSession(TestRenderer *sink, bool gated, CVPixelBufferRef image) {
+    static STREAM_CONFIGURATION cfg = {.fps = 120, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    CountingScaler *scaler = [CountingScaler new];
+    if (gated) {
+        scaler.entered = dispatch_semaphore_create(0);
+        scaler.gate = dispatch_semaphore_create(0);
+    }
+    bm_video_attach((id)sink, scaler);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(image, false));
+    return scaler;
+}
+
+static void *resetVideo(void *finished) {
+    bm_video_reset();
+    atomic_store((_Atomic bool *)finished, true);
+    return NULL;
+}
+
+// Output work can outlive its request and even its session. It must not
+// process or show anything for the next one, nor block a disconnect.
+static void checkSessions(void) {
+    CVPixelBufferRef a = NULL, b = NULL;
+    OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &a));
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &b));
+    TestRenderer *before = [TestRenderer new], *after = [TestRenderer new];
+    before.ready = after.ready = YES;
+
+    // Replace the session while its output pass is running.
+    CountingScaler *old = hiddenSession(before, true, a);
+    bm_video_present(0);
+    dispatch_semaphore_wait(old.entered, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_t gate = old.gate;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ dispatch_semaphore_signal(gate); });
+    CountingScaler *next = hiddenSession(after, false, b);
+    assert(old.outputs == 1);
+    runMain(0.02);
+    assert(!before.count && !after.count && !next.outputs);
+    bm_video_present(0);
+    assert(shows(after, 1) && next.outputs == 1 && next.source == b && old.outputs == 1);
+
+    // Replace it before the pass has started.
+    atomic_store(&holdWork, true);
+    old = hiddenSession(before, false, a);
+    bm_video_present(0);
+    atomic_store(&holdWork, false);
+    bm_video_attach(nil, nil);
+    next = hiddenSession(after, false, b);
+    runHeldWork();
+    assert(!old.outputs && !next.outputs);
+    runMain(0.02);
+    assert(!before.count && after.count == 1 && !bm_video_pacing().hiddenSkips);
+    bm_video_present(0);
+    assert(shows(after, 2) && next.outputs == 1 && next.source == b);
+
+    // Disconnecting cancels a pass that has not started.
+    atomic_store(&holdWork, true);
+    old = hiddenSession(before, false, a);
+    bm_video_present(0);
+    atomic_store(&holdWork, false);
+    bm_video_cancel_wait();
+    runHeldWork();
+    assert(!old.outputs);
+    // The session queue's reset waits for one that has. The main thread does
+    // not, and detaches only after the reset.
+    old = hiddenSession(before, true, a);
+    bm_video_present(0);
+    dispatch_semaphore_wait(old.entered, DISPATCH_TIME_FOREVER);
+    bm_video_cancel_wait();
+    _Atomic bool finished = false;
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, resetVideo, &finished));
+    runMain(0.02);
+    assert(!atomic_load(&finished));
+    dispatch_semaphore_signal(old.gate);
+    assert(!pthread_join(thread, NULL) && atomic_load(&finished));
+    bm_video_attach(nil, nil);
+    runMain(0.02);
+    assert(!before.count && after.count == 2);
+    CFRelease(a);
+    CFRelease(b);
+    puts("PASS: output work across sessions and disconnects");
+}
+
+@interface OrderedRenderer : TestRenderer
+@property int last;
+@end
+
+@implementation OrderedRenderer
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)frame {
+    [super enqueueSampleBuffer:frame];
+    int number = [attachment(CMSampleBufferGetImageBuffer(frame), CFSTR("frame")) intValue];
+    assert(number > _last);
+    _last = number;
+}
+@end
+
+enum { DecodedFrames = 200 };
+static void *decodeFrames(void *unused) {
+    (void)unused;
+    for (int i = 1; i <= DecodedFrames; i++) @autoreleasepool {
+        CVPixelBufferRef image = NULL;
+        assert(!CVPixelBufferCreate(NULL, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL, &image));
+        CVBufferSetAttachment(image, CFSTR("frame"), (__bridge CFTypeRef)@(i), kCVAttachmentMode_ShouldNotPropagate);
+        bm_video_input(i, 0, 0, 0);
+        assert(!bm_video_queue_image(image, false));
+        CFRelease(image);
+        usleep(2000);
+    }
+    return NULL;
+}
+
+// Decode on its own thread as in the app while the window comes and goes.
+// Thread Sanitizer covers the handoff between the three threads here.
+static void checkVisibilityChanges(void) {
+    OrderedRenderer *sink = [OrderedRenderer new];
+    sink.ready = YES;
+    bm_video_attach((id)sink, [CountingScaler new]);
+    STREAM_CONFIGURATION cfg = {.fps = 120, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    pthread_t decoder;
+    assert(!pthread_create(&decoder, NULL, decodeFrames, NULL));
+    for (int i = 0; bm_video_decoded() < DecodedFrames; i++) {
+        bm_video_set_hidden(i % 8 < 5);
+        bm_video_present(i % 2 ? 0 : CACurrentMediaTime() + 0.008);
+        runMain(0.005);
+    }
+    assert(!pthread_join(decoder, NULL));
+    bm_video_set_hidden(false);
+    for (int i = 0; i < 400 && sink.last < DecodedFrames; i++) {
+        runMain(0.005);
+        bm_video_present(0);
+    }
+    assert(sink.last == DecodedFrames);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    puts("PASS: frame order and current image across visibility changes");
+}
+
 static void checkDetail(void) {
     if (!MTLCreateSystemDefaultDevice()) return;
     BMUpscaler *processor = [[BMUpscaler alloc] initWithWidth:128 height:128 upscale:NO sharpen:YES];
@@ -445,6 +788,10 @@ int main(void) {
         checkHDR();
         checkPacing();
         checkBursts();
+        checkHidden();
+        checkKeptImage();
+        checkSessions();
+        checkVisibilityChanges();
         checkDetail();
         checkUpscale();
         puts("PASS: AV1 configuration, HDR10 metadata, SDR transitions and busy renderer recovery");
