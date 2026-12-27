@@ -30,6 +30,11 @@
     return self;
 }
 
+- (BOOL)readyForInput {
+    if (_buttonUps || _retryKeys) [self retryReleases];
+    return !_buttonUps && !_retryKeys;
+}
+
 - (BOOL)key:(unsigned short)code down:(BOOL)down flags:(NSEventModifierFlags)flags repeat:(BOOL)repeat {
     bloodmoon_KeyEvent event = bm_key_event(&_keyboard, code, down, flags, repeat);
     if (!event.key) return event.handled;
@@ -39,8 +44,8 @@
         _keyUps[code].key = 0;
         return event.handled;
     }
-    if (down && _retryKeys) [self retryReleases];
-    if (LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
+    if ((down && ![self readyForInput]) ||
+        LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
         if (down) _keyboard.down[code] = 0;
         else {
             _keyUps[code] = event;
@@ -66,13 +71,21 @@
         [self releaseKeys];
         return NO;
     }
-    [self key:kVK_Shift down:(plan.shift & 1) != 0];
-    [self key:kVK_RightShift down:(plan.shift & 2) != 0];
-    [self key:kVK_Control down:(plan.control & 1) != 0];
-    [self key:kVK_RightControl down:(plan.control & 2) != 0];
-    [self key:kVK_Option down:(plan.option & 1) != 0];
-    [self key:kVK_RightOption down:(plan.option & 2) != 0];
-    [self key:kVK_RightCommand down:plan.command];
+    const struct { unsigned short code; BOOL down; } keys[] = {
+        {kVK_Shift, (plan.shift & 1) != 0}, {kVK_RightShift, (plan.shift & 2) != 0},
+        {kVK_Control, (plan.control & 1) != 0}, {kVK_RightControl, (plan.control & 2) != 0},
+        {kVK_Option, (plan.option & 1) != 0}, {kVK_RightOption, (plan.option & 2) != 0},
+        {kVK_RightCommand, plan.command != 0}
+    };
+    size_t count = sizeof(keys) / sizeof(keys[0]);
+    // One snapshot can contain several presses. Cancel all superseded
+    // releases before a new press can flush any of them.
+    if (_retryKeys) {
+        for (size_t i = 0; i < count; i++) {
+            if (keys[i].down && _keyUps[keys[i].code].key) [self key:keys[i].code down:YES];
+        }
+    }
+    for (size_t i = 0; i < count; i++) [self key:keys[i].code down:keys[i].down];
     if (code == kVK_CapsLock) {
         [self key:kVK_CapsLock down:YES];
         return [self key:kVK_CapsLock down:NO];
@@ -235,8 +248,7 @@
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged:
-            if (_buttonUps) [self retryReleases];
-            if (_buttonUps) return YES; // Avoid dragging after a failed release.
+            if (![self readyForInput]) return YES;
             if (_relative) {
                 [self moveRelative:event];
             } else {
@@ -244,6 +256,7 @@
             }
             return YES;
         case NSEventTypeScrollWheel: {
+            if (![self readyForInput]) return YES;
             bloodmoon_HostPoint delta = bm_motion(&_scroll, event.scrollingDeltaX, event.scrollingDeltaY,
                                                   YES, event.hasPreciseScrollingDeltas);
             if (delta.y) LiSendHighResScrollEvent(delta.y);
@@ -269,10 +282,14 @@
                 _buttons = change.mask;
                 return YES;
             }
-            if (_buttonUps) [self retryReleases];
+            // No new position or click may overtake a rejected up. Still
+            // deliver (or retain) another button's release at this point.
+            if (down && ![self readyForInput]) return YES;
             // Never press at a stale coordinate or strand a held button if
             // the position could not be queued.
-            if (!_relative && ![self position:pos at:event.timestamp] && down) return YES;
+            if (!_relative && !_buttonUps && !_retryKeys) {
+                if (![self position:pos at:event.timestamp] && down) return YES;
+            }
             [self button:change down:down];
             return YES;
         }
