@@ -36,6 +36,8 @@ static os_log_t timeline;
 // completions may run on other threads and never read these fields.
 static uint32_t inputNumber;
 static int inputPending;
+static double inputStart;
+static _Atomic uint32_t decodeHistory;
 static bloodmoon_CatchUp catchUp;
 static _Atomic uint64_t decoded, dropped, surfaceDrops, catchUpDrops, hiddenSkips;
 static _Atomic double meanDecodeMs;
@@ -71,6 +73,7 @@ static double lastOutput;
 void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending) {
     inputNumber = number;
     inputPending = pending;
+    inputStart = pending ? 0 : CACurrentMediaTime();
     if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Frame input",
         "frame %u first packet %llu us complete %llu us", number, receivedUs, readyUs);
 }
@@ -126,6 +129,8 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
     streamRate = 0;
     inputNumber = 0;
     inputPending = 0;
+    inputStart = 0;
+    atomic_store(&decodeHistory, 0);
     catchUp = (bloodmoon_CatchUp){0};
     timeline = layer ? os_log_create("io.github.gabyriv.Bloodmoon", OS_LOG_CATEGORY_DYNAMIC_TRACING) : nil;
     renderer = layer.sampleBufferRenderer;
@@ -157,6 +162,7 @@ BMPacingStats bm_video_pacing(void) {
 uint64_t bm_video_decoded(void) { return atomic_load(&decoded); }
 uint64_t bm_video_dropped(void) { return atomic_load(&dropped); }
 double bm_video_decode_ms(void) { return atomic_load(&meanDecodeMs); }
+uint32_t bm_video_decode_history(void) { return atomic_load_explicit(&decodeHistory, memory_order_relaxed); }
 int bm_video_format(void) { return atomic_load(&negotiated); }
 bool bm_video_hdr(void) { return showingHDR; }
 bool bm_video_processed(void) { return processed; }
@@ -351,6 +357,8 @@ static bool finishReferences(void) {
 }
 
 void bm_video_reset(void) {
+    inputStart = 0;
+    atomic_store(&decodeHistory, 0);
     if (decoder) {
         finishReferences();
         VTDecompressionSessionInvalidate(decoder);
@@ -528,6 +536,12 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr, bool keyf
             @autoreleasepool {
                 if (error) result = error;
                 else if (image && !(flags & kVTDecodeInfo_FrameDropped)) {
+                    // Sample ordinary pictures before the optional GPU pass.
+                    // Overlapped frames would give a misleadingly short time.
+                    if (inputStart && !keyframe) {
+                        uint32_t history = bm_decode_window(bm_video_decode_history(), CACurrentMediaTime() - inputStart);
+                        atomic_store_explicit(&decodeHistory, history, memory_order_relaxed);
+                    }
                     if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Decoded", "frame %u", inputNumber);
                     result = bm_video_queue_image(image, hdr);
                 }

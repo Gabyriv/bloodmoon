@@ -6,7 +6,7 @@
 #include <Limelight.h>
 #include <assert.h>
 
-static double now = 1;
+static double now = 1, decodeDelay;
 static CVPixelBufferRef image;
 static VTDecompressionOutputHandler pending[6];
 static CMSampleBufferRef held[6];
@@ -33,6 +33,7 @@ OSStatus testDecode(VTDecompressionSessionRef session, CMSampleBufferRef sample,
     if (!flags) {
         assert(!count && base == (char *)bytes);
         visible++;
+        now += decodeDelay;
         output(0, 0, image, kCMTimeInvalid, kCMTimeInvalid);
         return 0;
     }
@@ -95,7 +96,9 @@ int main(void) {
         assert(!count && visible == 1 && bm_video_decoded() == 7 && bm_video_dropped() == 6);
         assert(!sendFrame(8, 3) && count == 1);
         assert(!sendFrame(9, 2) && !sendFrame(10, 1) && count == 3);
+        decodeDelay = 0.001;
         assert(!sendFrame(11, 0) && !count && visible == 2 && bm_video_decoded() == 11);
+        assert(bm_video_decode_history() == 1);
         assert(bm_video_pacing().catchUpDrops == 9);
         CMSampleBufferRef last = bm_video_take();
         assert(last);
@@ -110,6 +113,10 @@ int main(void) {
         assert(!sendFrame(16, 5) && count == 1);
         now += 0.01;
         assert(!sendFrame(17, 4) && !count);
+        assert(bm_video_decode_history() == 1);
+        decodeDelay = 0.003;
+        assert(!sendFrame(18, 0) && bm_video_decode_history() == 2);
+        decodeDelay = 0;
 
         for (fault = Reject; fault <= WaitError; fault++) {
             now += 0.1;
@@ -132,12 +139,16 @@ int main(void) {
         now += 0.1;
         assert(!sendFrame(1, 6) && !sendFrame(2, 5) && count == 1);
         bm_video_reset();
-        assert(!count);
+        assert(!count && !bm_video_decode_history());
         cfg.fps = 60;
         assert(!bm_video_setup(VIDEO_FORMAT_H264, 64, 64, 60, &cfg, 0));
         now += 0.1;
         assert(!sendFrame(1, 6) && !sendFrame(2, 5) && !count);
+        decodeDelay = 0.001;
+        assert(!sendFrame(1, 0) && !bm_video_decode_history());
+        assert(!sendFrame(2, 0) && bm_video_decode_history() == 1);
         bm_video_reset();
+        assert(!bm_video_decode_history());
         bm_video_attach(nil, nil);
         CFRelease(image);
         puts("PASS: reference lifetime, bounded batches, ordering, errors and teardown");

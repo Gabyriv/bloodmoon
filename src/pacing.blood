@@ -95,6 +95,40 @@ test "only a compressed burst can extend the decoder queue" {
     assert allow_burst(0, 5000, 10) == 0
 }
 
+// Only sample frames that started without a backlog. Time to the decoded
+// image excludes effects that a skipped reference never needs.
+@export("bm_decode_window")
+pub fn decode_window(previous: u32, seconds: f64) -> u32 {
+    let fast = if seconds > 0.0 && seconds <= 0.0018 { 1u32 } else { 0u32 }
+    ((previous << 1) | fast) & 0xffff
+}
+
+// A keyframe request costs at least a round trip. Above a quarter second
+// of queued video, keep the chain only if recent decodes were quick enough.
+@export("bm_extend_burst")
+pub fn extend_burst(history: u32, rtt_ms: u32) -> i32 {
+    if rtt_ms < 40 { return 0 }
+    let fast = 0u32
+    for bit in 0..16 {
+        if (history >> bit.to_u32()) & 1 != 0 { fast += 1 }
+    }
+    if fast >= 12 { 1 } else { 0 }
+}
+
+test "long bursts need both recent fast decodes and a costly round trip" {
+    let history = 0u32
+    for _ in 0..11 { history = decode_window(history, 0.0018) }
+    assert extend_burst(history, 80) == 0
+    history = decode_window(history, 0.001)
+    assert extend_burst(history, 0) == 0
+    assert extend_burst(history, 39) == 0
+    assert extend_burst(history, 40) == 1
+    for _ in 0..4 { history = decode_window(history, 0.00181) }
+    assert extend_burst(history, 80) == 1
+    assert extend_burst(decode_window(history, 0.0), 80) == 0
+    assert extend_burst(decode_window(history, -0.1), 80) == 0
+}
+
 // After a delivery pause the decoder can finish a dozen references in a
 // burst. Decode all of them, but do not spend a GPU pass on each obsolete
 // image. Bound the time without an output even if the queue never empties.

@@ -408,7 +408,9 @@ extern bloodmoon_AudioSpan bm_audio_write(uint64_t read, uint64_t write, uint32_
 extern int32_t bm_backoff(bloodmoon_Congestion *state, int32_t kbps, int32_t reductions, double played, double elapsed, uint64_t short_blocks, uint64_t unseen, uint64_t gaps, int32_t poor);
 extern bloodmoon_ButtonChange bm_button(uint32_t mask, uint64_t index, int32_t down);
 extern bloodmoon_CatchUpAction bm_catch_up(bloodmoon_CatchUp *state, int32_t pending, int32_t fps, double now);
+extern uint32_t bm_decode_window(uint32_t previous, double seconds);
 extern bloodmoon_Endpoint bm_endpoint(const uint8_t *address_ptr, size_t address_len);
+extern int32_t bm_extend_burst(uint32_t history, uint32_t rtt_ms);
 extern bloodmoon_VideoProfile bm_fit_video(const bloodmoon_VideoProfile *video, int32_t upscale);
 extern bloodmoon_FrameAction bm_frame_action(int32_t failed, int32_t needs_flush, int32_t ready);
 extern int32_t bm_host_formats(int32_t requested, int32_t codecs, int32_t height, int32_t fps, int32_t limited);
