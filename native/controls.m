@@ -12,7 +12,7 @@
     bloodmoon_Keyboard _keyboard;
     unsigned _buttons;
     bloodmoon_KeyEvent _keyUps[sizeof((bloodmoon_Keyboard){0}.down)];
-    BOOL _retryKeys;
+    unsigned _pendingKeyUps;
     unsigned _buttonUps;
     bloodmoon_HostPoint _lastPoint;
     NSTimeInterval _pointTime;
@@ -31,8 +31,8 @@
 }
 
 - (BOOL)readyForInput {
-    if (_buttonUps || _retryKeys) [self retryReleases];
-    return !_buttonUps && !_retryKeys;
+    if (_buttonUps || _pendingKeyUps) [self retryReleases];
+    return !_buttonUps && !_pendingKeyUps;
 }
 
 - (BOOL)key:(unsigned short)code down:(BOOL)down flags:(NSEventModifierFlags)flags repeat:(BOOL)repeat {
@@ -42,14 +42,15 @@
         // The host still holds this key. An up/down pair would lose the
         // new press if only one queue slot has become available.
         _keyUps[code].key = 0;
+        _pendingKeyUps--;
         return event.handled;
     }
     if ((down && ![self readyForInput]) ||
         LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
         if (down) _keyboard.down[code] = 0;
         else {
+            if (!_keyUps[code].key) _pendingKeyUps++;
             _keyUps[code] = event;
-            _retryKeys = YES;
         }
     }
     return event.handled;
@@ -80,7 +81,7 @@
     size_t count = sizeof(keys) / sizeof(keys[0]);
     // One snapshot can contain several presses. Cancel all superseded
     // releases before a new press can flush any of them.
-    if (_retryKeys) {
+    if (_pendingKeyUps) {
         for (size_t i = 0; i < count; i++) {
             if (keys[i].down && _keyUps[keys[i].code].key) [self key:keys[i].code down:YES];
         }
@@ -120,14 +121,13 @@
         if (LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, i)) return;
         _buttonUps &= ~(1u << i);
     }
-    if (!_retryKeys) return;
-    for (unsigned i = 0; i < sizeof(_keyboard.down); i++) {
+    for (unsigned i = 0; _pendingKeyUps && i < sizeof(_keyboard.down); i++) {
         bloodmoon_KeyEvent key = _keyUps[i];
         if (!key.key) continue;
         if (LiSendKeyboardEvent(key.key, KEY_ACTION_UP, key.modifiers)) return;
         _keyUps[i].key = 0;
+        _pendingKeyUps--;
     }
-    _retryKeys = NO;
 }
 
 - (void)releaseButtons {
@@ -287,7 +287,7 @@
             if (down && ![self readyForInput]) return YES;
             // Never press at a stale coordinate or strand a held button if
             // the position could not be queued.
-            if (!_relative && !_buttonUps && !_retryKeys) {
+            if (!_relative && !_buttonUps && !_pendingKeyUps) {
                 if (![self position:pos at:event.timestamp] && down) return YES;
             }
             [self button:change down:down];

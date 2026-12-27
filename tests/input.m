@@ -410,6 +410,27 @@ int main(void) {
         assert(keyEvents == oldKeys + 1 && lastKey == 0xa1 && action == BUTTON_ACTION_PRESS);
         assert(mouse(NSEventTypeRightMouseUp, 545, 360));
 
+        // Mouse-up may arrive before the next refresh. Suppress its
+        // position only while a real release is still outstanding.
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        failSend = true;
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+        failSend = false;
+        sent = positions;
+        oldKeys = keyEvents;
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_W, 0));
+        assert(mouse(NSEventTypeRightMouseUp, 520, 360) && positions == sent);
+        assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+        assert(mouse(NSEventTypeLeftMouseUp, 565, 360) && positions == sent + 1 && x > 1920);
+        [input retryReleases];
+        assert(keyEvents == oldKeys);
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_W, 0));
+        assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+
         // A fresh Shift press and re-press of a still-held Option can
         // appear together. Only Shift should need a free queue slot.
         assert(key(NSEventTypeFlagsChanged, kVK_RightOption, alt));
