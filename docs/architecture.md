@@ -108,6 +108,11 @@ The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.
 
+Each player holds one macOS activity from its first displayed frame until its
+window is hidden or it begins to disconnect. The activity stops idle display
+and system sleep. The player checks it when playback starts, on occlusion
+changes and on the timer, but begins or ends it only when that state changes.
+
 While macOS reports the window as not visible, a stream with sharpening or
 MetalFX still decodes every frame but keeps only the newest source image.
 Blood allows one processed output per timer tick, about ten a second instead

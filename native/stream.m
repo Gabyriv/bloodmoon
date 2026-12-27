@@ -130,6 +130,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     BMNetwork _network;
     uint64_t _initialFrames;
     BOOL _didStart; // Accessed only on the session queue.
+    id<NSObject> _activity; // Held only while a visible stream plays.
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
 }
@@ -201,7 +202,23 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
 - (BOOL)updateVisibility {
     BOOL visible = (_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     if (!_stopping) bm_video_set_hidden(!visible && _playback.first);
+    [self updateActivity:visible];
     return visible;
+}
+
+// Watching a stream needs no local input, so macOS would let the display
+// sleep. In offscreen tests, the video layer's own setting outlived a hidden
+// window and took two seconds to turn off. An activity ends at once.
+- (void)updateActivity:(BOOL)visible {
+    BOOL watching = visible && _playback.first && !_stopping;
+    if (watching == (_activity != nil)) return;
+    if (watching) {
+        _activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled reason:@"Streaming"];
+    } else {
+        [NSProcessInfo.processInfo endActivity:_activity];
+        _activity = nil;
+    }
 }
 
 - (void)windowDidChangeOcclusionState:(NSNotification *)note {
@@ -384,6 +401,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     bloodmoon_PlaybackEvent event = bm_tick(&_playback, now, bm_video_frames(), bm_video_decoded(),
         _seconds, _layer.readyForDisplay, visible, _window.miniaturized);
     if (event == bloodmoon_PlaybackEvent_Start) {
+        [self updateActivity:visible];
         [_spinner stopAnimation:nil];
         [_spinner removeFromSuperview];
         if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
@@ -411,6 +429,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (_stopping) return;
     if (_connected) [self sampleNetwork:CACurrentMediaTime()];
     _stopping = YES;
+    [self updateActivity:NO];
     _playedSeconds = _playback.first ? CACurrentMediaTime() - _playback.first : 0;
     [_input releaseControl];
     _result = result;
