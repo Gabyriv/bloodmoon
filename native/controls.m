@@ -221,6 +221,7 @@
     }
 
     bloodmoon_HostPoint pos = {0};
+    BOOL draggingOutside = NO;
     if (!_relative) {
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
@@ -228,10 +229,20 @@
             _lastPoint.x = -1;
             return NO;
         }
-        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, _buttons != 0);
+        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, NO);
         if (pos.x < 0) {
-            _lastPoint.x = -1;
-            return NO;
+            // A fast move can skip the last pixel. Send it once on exit,
+            // then leave the rest of the black bar to the Mac.
+            BOOL leaving = _controlling && event.type == NSEventTypeMouseMoved && _lastPoint.x >= 0;
+            if (_buttons || leaving) {
+                pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, YES);
+            }
+            if (!_buttons || pos.x < 0) {
+                if (pos.x >= 0 && [self readyForInput]) [self position:pos at:event.timestamp];
+                _lastPoint.x = -1;
+                return NO;
+            }
+            draggingOutside = YES;
         }
     }
     if (!_controlling) {
@@ -292,6 +303,7 @@
                 if (![self position:pos at:event.timestamp] && down) return YES;
             }
             [self button:change down:down];
+            if (draggingOutside && !_buttons) _lastPoint.x = -1;
             return YES;
         }
         default: return NO;
