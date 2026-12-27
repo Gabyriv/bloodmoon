@@ -22,6 +22,7 @@ pub struct Playout {
     high: u32 = 0      // maximum queued after a pull
     calm: u32 = 0      // consecutive stable seconds, capped at three
     speed: i32 = 0     // rate direction during clock correction
+    disturbed: u64 = 0 // played cursor at the last swing, underrun or burst hold
 }
 
 @repr(C) @derive(Copy)
@@ -53,7 +54,7 @@ pub fn audio_write(read: u64, write: u64, frames: u32, capacity: u32) -> AudioSp
 // Independent clocks can empty a healthy queue or force a hard trim.
 // Observe the range over each second because arrivals come in 5 or 10 ms
 // packets. A 16 ms swing leaves room for packet timing and light jitter.
-fn clock_rate(mut state: Playout, left: u32, frames: u32) -> i32 {
+fn clock_rate(mut state: Playout, left: u32, frames: u32, reserve: u32) -> i32 {
     if state.window == 0 {
         state.low = left
         state.high = left
@@ -65,25 +66,32 @@ fn clock_rate(mut state: Playout, left: u32, frames: u32) -> i32 {
         state.window = 0
         state.speed = 0
         state.calm = 0
+        state.disturbed = state.played
         return 0
     }
-    // Leave at least 20 ms or a device pull plus one 10 ms packet.
+    // Leave at least the restart reserve or a device pull plus one packet.
     // Cap at 32 ms to keep a margin before the ordinary 40 ms trim.
-    let floor = std.num.max(960, std.num.min(1536, frames.to_u64() + 480).to_u32())
+    let floor = std.num.max(reserve, std.num.min(1536, frames.to_u64() + 480).to_u32())
     state.window = std.num.min(48000, state.window.to_u64() + frames.to_u64()).to_u32()
     if state.window >= 48000 {
         state.window = 0
         state.calm = std.num.min(3, state.calm + 1)
         if state.calm < 3 { return 0 }
-        // A low below 3 ms or a peak below 12 ms risks running dry.
+        // After starvation, protect the reserve. After 30 quiet seconds
+        // correct only within 2 ms of a trim. After three minutes allow
+        // a full correction, starting within 10 ms of a trim.
+        let quiet = state.played.wrapping_sub(state.disturbed)
+        let settled = state.underruns == 0 || quiet >= 8640000
+        let ready = state.underruns == 0 || (settled && state.high + 480 >= 2 * reserve)
+            || (quiet >= 1440000 && state.high + 96 >= 2 * reserve)
+        // A low below 3 ms or a peak below the 10 ms startup reserve
+        // risks running dry. An exact 10 ms queue needs no adjustment.
         // Rebuild until the low reaches 13 ms or the peak reaches 21 ms.
-        // Speed up only on a stream with no underruns, a peak of at least
-        // 29 ms and a low of at least 18 ms. Stop near the reserve floor.
-        if state.low < 144 || state.high < 576 ||
+        if state.low < 144 || state.high < 480 ||
             (state.speed < 0 && state.low < 624 && state.high < 1008) {
             state.speed = -1
-        } else if state.underruns == 0 && ((state.high >= 1392 && state.low >= 864)
-            || (state.speed > 0 && state.low > floor)) {
+        } else if (ready && state.high >= 1392 && state.low >= 864)
+            || (settled && state.speed > 0 && state.low > floor) {
             state.speed = 1
         } else {
             state.speed = 0
@@ -162,11 +170,14 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
         state.rest += frames
     }
     if count == frames && skip == 0 && state.hold == 0 && span.compress == 0 {
-        span.speed = clock_rate(mut state, (available - request).to_u32(), frames)
+        span.speed = clock_rate(mut state, (available - request).to_u32(), frames, reserve.to_u32())
     } else {
         state.speed = 0
         state.window = 0
         state.calm = 0
+        // A fast clock can reach the trim threshold repeatedly within
+        // three minutes. Restart observation, but let that time count.
+        if skip == 0 || state.hold > 0 { state.disturbed = state.played }
     }
     span
 }
@@ -224,11 +235,35 @@ test "clock correction waits for steady playback and yields to loss recovery" {
     }
     for i in 0u64..100 {
         let read = i * 480
-        let span = audio_pull(mut state, read, read + 960, 480)
+        let span = audio_pull(mut state, read, read + 959, 480)
         assert span.speed == (if i == 99 { -1 } else { 0 })
     }
     assert audio_pull(mut state, 0, 9000, 480).skipped > 0
     assert state.calm == 0 && state.speed == 0
+}
+
+test "matching clocks keep the initial ten millisecond reserve" {
+    let state = Playout { capacity: 16384, max_packet: 960 }
+    for i in 0u64..1000 {
+        let read = i * 480
+        let span = audio_pull(mut state, read, read + 960, 480)
+        assert span.count == 480 && span.speed == 0 && span.skipped == 0
+    }
+}
+
+test "a fast clock can recover after a dropout and subsequent trims" {
+    let state = Playout { capacity: 16384, max_packet: 960, playing: 1 }
+    assert audio_pull(mut state, 0, 120, 480).count == 120
+    assert state.underruns == 1
+    let read = 120u64
+    for i in 0..18000 {
+        // One hard trim halfway through must not extend the quiet period.
+        let available: u64 = if i == 8999 { 2880 } else { 2160 }
+        let span = audio_pull(mut state, read, read + available, 480)
+        assert span.count == 480 && span.speed == (if i == 17999 { 1 } else { 0 })
+        read += 480 + span.skipped.to_u64()
+    }
+    assert state.trimmed == 1440
 }
 
 test "device stalls trim to 20 ms and underruns require a new reserve" {

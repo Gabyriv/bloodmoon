@@ -78,7 +78,12 @@ Blood watches the low and high points of the queue over each second.
 After three stable seconds it can slow consumption when the queue risks
 running dry, or speed it up before an abrupt trim. A swing above 16 ms,
 an underrun, a hard trim or a burst hold restarts the observation period.
-After the first underrun, clock correction can only rebuild the reserve.
+A steady 10 ms queue stays at its starting depth. After an underrun, the
+callback protects the restart reserve. After 30 seconds without a large
+swing, underrun or burst hold, it can speed up while the queue is within
+2 ms of a trim. After three quiet minutes, it can start within 10 ms and
+gradually return to the reserve. A trim alone does not reset these timers.
+Otherwise a fast host clock could keep disabling its own correction.
 The separate burst recovery policy above still applies.
 
 The [renderer](../native/audio.c) adjusts by one input frame per 1,024
