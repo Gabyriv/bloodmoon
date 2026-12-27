@@ -15,6 +15,7 @@
     bloodmoon_KeyEvent _keyUps[sizeof((bloodmoon_Keyboard){0}.down)];
     unsigned _pendingKeyUps;
     unsigned _buttonUps;
+    BOOL _insidePicture;
     bloodmoon_HostPoint _lastPoint;
     NSTimeInterval _pointTime;
     bloodmoon_Motion _movement, _scroll;
@@ -138,6 +139,7 @@
         if (change.button > 0) [self button:change down:NO];
     }
     _buttons = 0;
+    _insidePicture = NO;
     _lastPoint.x = -1;
     _movement = _scroll = (bloodmoon_Motion){0};
 }
@@ -224,14 +226,28 @@
     if (!_relative) {
         NSView *view = _window.contentView;
         NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
-        if (!_buttons && !NSPointInRect(p, view.bounds)) {
-            _lastPoint.x = -1;
-            return NO;
-        }
-        pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, _buttons != 0);
-        if (pos.x < 0) {
-            _lastPoint.x = -1;
-            return NO;
+        BOOL wasInside = _insidePicture;
+        // A drag or release can cross the bar and the window in one event.
+        pos = NSPointInRect(p, view.bounds)
+            ? bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, NO)
+            : (bloodmoon_HostPoint){.x = -1};
+        // Physical location is independent of the last successful send.
+        _insidePicture = pos.x >= 0;
+        if (!_insidePicture) {
+            // The capture click and a rejected press can produce a local
+            // drag or up without a corresponding button held on the PC.
+            const NSEventMask exits = NSEventMaskMouseMoved |
+                NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged |
+                NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp;
+            BOOL leaving = _controlling && wasInside && (exits & NSEventMaskFromType(event.type));
+            if (_buttons || leaving) {
+                pos = bm_host_point(p.x, p.y, NSWidth(view.bounds), NSHeight(view.bounds), _width, _height, YES);
+            }
+            if (!_buttons || pos.x < 0) {
+                if (pos.x >= 0 && [self readyForInput]) [self position:pos at:event.timestamp];
+                _lastPoint.x = -1;
+                return NO;
+            }
         }
     }
     if (!_controlling) {
@@ -292,6 +308,7 @@
                 if (![self position:pos at:event.timestamp] && down) return YES;
             }
             [self button:change down:down];
+            if (!_insidePicture && !_buttons) _lastPoint.x = -1;
             return YES;
         }
         default: return NO;
