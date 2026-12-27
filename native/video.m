@@ -31,9 +31,9 @@ static Frame older, newest;
 static double waitingUntil;
 static int streamRate;
 static bool backpressured;
-// Instruments enables these signposts only during a recording. The input
-// number is stable throughout the synchronous VideoToolbox output callback.
 static os_log_t timeline;
+// The input fields stay stable through synchronous output. Reference
+// completions may run on other threads and never read these fields.
 static uint32_t inputNumber;
 static int inputPending;
 static bloodmoon_CatchUp catchUp;
@@ -44,6 +44,12 @@ static _Atomic int negotiated;
 static int width, height;
 static VTDecompressionSessionRef decoder;
 static CMVideoFormatDescriptionRef inputFormat;
+// The serial decoder owns the batch. Only the success count is shared
+// with VideoToolbox. Its asynchronous handlers never publish an image.
+enum { MaxReferences = 6, MaxReferenceBytes = 128 * 1024 };
+static unsigned references;
+static double referenceTime;
+static _Atomic unsigned completedReferences;
 // The serial decoder does the output work, or a background queue for the
 // image a hidden window left behind. Held during a GPU pass, so the main
 // thread takes it only to attach and detach. Before detaching, the session
@@ -319,9 +325,36 @@ int bm_video_setup(int format, int w, int h, int fps, void *context, int flags) 
     return 0;
 }
 
+static void recordDecode(double seconds, unsigned count) {
+    double mean = atomic_load_explicit(&meanDecodeMs, memory_order_relaxed);
+    samples += count;
+    atomic_store_explicit(&meanDecodeMs, mean + (seconds * 1000 - count * mean) / samples, memory_order_relaxed);
+}
+
+// Wait for the batch before publishing a dependent picture. An incomplete
+// batch takes the same keyframe recovery path as a synchronous decode error.
+static bool finishReferences(void) {
+    if (!references) return true;
+    double begin = CACurrentMediaTime();
+    OSStatus status = VTDecompressionSessionWaitForAsynchronousFrames(decoder);
+    unsigned count = references;
+    references = 0;
+    double seconds = referenceTime + (CACurrentMediaTime() - begin);
+    referenceTime = 0;
+    unsigned completed = atomic_exchange(&completedReferences, 0);
+    if (status || completed != count) return false;
+    recordDecode(seconds, count);
+    atomic_fetch_add(&decoded, count);
+    atomic_fetch_add(&dropped, count);
+    atomic_fetch_add(&catchUpDrops, count);
+    return true;
+}
+
 void bm_video_reset(void) {
     if (decoder) {
+        finishReferences();
         VTDecompressionSessionInvalidate(decoder);
+        atomic_store(&completedReferences, 0);
         CFRelease(decoder);
         decoder = NULL;
     }
@@ -442,16 +475,51 @@ static int processImage(CVPixelBufferRef image, bool hdr, bool allowPair, uint32
     return queueImage(image, allowPair, number);
 }
 
-static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
-    // Zero flags disable asynchronous decode and frame reordering. The handler
-    // completes before VideoToolbox returns, while Blood still owns the bytes.
+// Consult the existing pacing policy without advancing the output clock.
+// Start only with at least three newer units and never wait for one to arrive.
+static bool referenceOnly(size_t length, bool keyframe) {
+    if (streamRate != 120 || keyframe || inputPending <= 0 || (!references && inputPending < 3) ||
+        length > MaxReferenceBytes || atomic_load(&hidden)) return false;
+    bloodmoon_CatchUp next = catchUp;
+    if (bm_catch_up(&next, inputPending, streamRate, CACurrentMediaTime()) != bloodmoon_CatchUpAction_Skip)
+        return false;
+    catchUp = next;
+    return true;
+}
+
+static int decodeFrame(const uint8_t *sample, size_t length, bool hdr, bool keyframe) {
+    bool skip = referenceOnly(length, keyframe);
+    if (!skip && !finishReferences()) return -1;
+    // Blood reclaims the input on return. Only outstanding references
+    // need a copy, up to 768 KiB total. Visible frames still borrow it.
     CMBlockBufferRef bytes = NULL;
-    if (CMBlockBufferCreateWithMemoryBlock(NULL, (void *)sample, length, kCFAllocatorNull,
+    if (CMBlockBufferCreateWithMemoryBlock(NULL, skip ? NULL : (void *)sample, length,
+                                          skip ? kCFAllocatorDefault : kCFAllocatorNull,
                                           NULL, 0, length, 0, &bytes)) return -1;
     CMSampleBufferRef frame = NULL;
-    OSStatus status = CMSampleBufferCreateReady(NULL, bytes, inputFormat, 1, 0, NULL, 1, &length, &frame);
+    OSStatus status = skip ? CMBlockBufferReplaceDataBytes(sample, bytes, 0, length) : 0;
+    if (!status) status = CMSampleBufferCreateReady(NULL, bytes, inputFormat, 1, 0, NULL, 1, &length, &frame);
     CFRelease(bytes);
     if (status) return -1;
+    if (skip) {
+        double begin = CACurrentMediaTime();
+        status = VTDecompressionSessionDecodeFrameWithOutputHandler(
+            decoder, frame, kVTDecodeFrame_EnableAsynchronousDecompression, NULL,
+            ^(OSStatus error, VTDecodeInfoFlags flags, CVImageBufferRef image,
+              __unused CMTime pts, __unused CMTime duration) {
+                if (!error && image && !(flags & kVTDecodeInfo_FrameDropped))
+                    atomic_fetch_add(&completedReferences, 1);
+            });
+        if (!status) referenceTime += CACurrentMediaTime() - begin;
+        CFRelease(frame);
+        if (status) return -1;
+        if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Catch up",
+                                             "frame %u pending %d", inputNumber, inputPending);
+        if (++references == MaxReferences && !finishReferences()) return -1;
+        return 0;
+    }
+    // Zero flags guarantee synchronous output while the current input
+    // number, HDR state and borrowed bytes are still valid.
     __block int result = -1;
     double begin = CACurrentMediaTime();
     status = VTDecompressionSessionDecodeFrameWithOutputHandler(
@@ -465,7 +533,7 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
                 }
             }
         });
-    double elapsedMs = (CACurrentMediaTime() - begin) * 1000;
+    double elapsed = CACurrentMediaTime() - begin;
     CFRelease(frame);
     if (status || result) {
         fprintf(stderr, "Video frame failed (decode %d, output %d).\n", status, result);
@@ -473,8 +541,7 @@ static int decodeFrame(const uint8_t *sample, size_t length, bool hdr) {
     }
     // Include VideoToolbox's synchronous output callback. Publish one
     // consistent mean, even if the display link samples it during decode.
-    double mean = atomic_load_explicit(&meanDecodeMs, memory_order_relaxed);
-    atomic_store_explicit(&meanDecodeMs, mean + (elapsedMs - mean) / ++samples, memory_order_relaxed);
+    recordDecode(elapsed, 1);
     return 0;
 }
 
@@ -482,7 +549,11 @@ int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *s
                     const uint8_t *pps, size_t ppsLength, const uint8_t *sample, size_t length, int hdr) {
     @autoreleasepool {
         int format = bm_video_format();
-        if (configLength || spsLength || ppsLength) {
+        bool keyframe = configLength || spsLength || ppsLength;
+        if (keyframe) {
+            // A fresh keyframe can recover a failed batch immediately,
+            // even if its parameter sets match the old session.
+            if (!finishReferences()) bm_video_reset();
             CMVideoFormatDescriptionRef next = bm_create_format(format, width, height, config, configLength,
                                                                sps, spsLength, pps, ppsLength);
             int result = configure(next);
@@ -492,7 +563,8 @@ int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *s
                 return -1;
             }
         }
-        if (!decoder || !sample || !length || decodeFrame(sample, length, hdr && (format & VIDEO_FORMAT_MASK_10BIT))) {
+        if (!decoder || !sample || !length ||
+            decodeFrame(sample, length, hdr && (format & VIDEO_FORMAT_MASK_10BIT), keyframe)) {
             bm_video_reset();
             return -1;
         }

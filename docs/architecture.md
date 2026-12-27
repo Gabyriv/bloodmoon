@@ -90,6 +90,16 @@ until a source interval has elapsed or no newer frame is waiting. Every
 unit still reaches VideoToolbox. The last frame in a burst bypasses the
 optional pair so it can displace stale output immediately.
 
+At 120 fps, a visible stream with at least three newer units can submit
+up to six of those intermediate references to VideoToolbox asynchronously.
+Blood must already have chosen to skip each image. The decoder copies at
+most 128 KiB of input per reference because the caller reuses the bytes as
+soon as the call returns. The callbacks count successful decodes and never
+publish an image. The serial decoder waits for all of them at the batch
+limit, before a synchronous frame and on teardown. A failed or missing
+completion breaks the reference chain, so decoding restarts on a keyframe.
+The first frame after a pause and the newest frame still decode synchronously.
+
 The decoder publishes up to two owned samples. A short lock protects the
 handoff and one wake request. The renderer, GPU and surface releases stay
 outside the lock. A new frame displaces the oldest if both slots are full.
@@ -131,7 +141,7 @@ on the source and its four nearest neighbors. It limits the luma adjustment
 to the local range and eight code values per channel, suppressing the effect
 in low-contrast areas. MetalFX, when selected, scales into a private texture
 and blits to the output. Otherwise sharpening writes directly to that surface.
-The synchronous VideoToolbox callback waits for the GPU before publishing.
+Visible output waits for the GPU in the synchronous VideoToolbox callback.
 
 At most six BGRA output surfaces are allocated. If they are all in use, the
 decoder can release the older pending sample and retry once. It skips up to
