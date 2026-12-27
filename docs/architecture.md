@@ -157,6 +157,11 @@ The library retains the original app ID, title and pairing reference for
 the session. [Blood](../src/recovery.blood) sets a bounded retry schedule.
 The library waits for connection teardown, then rechecks the pairing,
 app list and running app on each attempt. Every retry uses `/resume`.
+Moonlight gets the numeric address of the HTTPS peer that answered the
+authenticated launch or resume. This avoids probing a different address
+for a multi-address name. If libcurl cannot supply a usable address, or
+IPv6 needs an interface scope, Moonlight resolves the original name.
+The peer address is never saved for the next attempt.
 Sleep invalidates the timer and cancels outstanding work. Wake can arrive
 before teardown finishes, so both paths check for a pending resume. Closing
 a stream or cancelling a retry clears the session.

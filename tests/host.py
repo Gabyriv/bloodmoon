@@ -45,6 +45,9 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
                     self.server.running = 0
                 if self.server.library in ("replaced", "adapt-replaced") and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
+        elif url.path in ("/launch", "/resume") and getattr(self.server, "library", None) == "peer":
+            tag = "resume" if url.path == "/resume" else "gamesession"
+            xml = f"<{tag}>1</{tag}><sessionUrl0>rtsp://unused.invalid:48010</sessionUrl0>"
         elif url.path == "/serverinfo":
             game = self.server.running
             state = getattr(self.server, "state", "BUSY" if game else "FREE")
@@ -91,12 +94,12 @@ def run(state, server, plain):
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
         return result
 
-    def gui(mode, running=0):
+    def gui(mode, running=0, name="127.0.0.1"):
         server.seen, plain.seen = [], []
         server.library, server.running = mode, running
         plain.wait_for_pin = mode == "cancel"
         result = subprocess.run(
-            [".build/library-test", mode, f"127.0.0.1:{http_port}"],
+            [".build/library-test", mode, f"{name}:{http_port}"],
             env={**os.environ, "BLOODMOON_STATE_DIR": str(gui_state)},
             capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, f"{mode}: {result.stderr}"
@@ -266,6 +269,14 @@ def run(state, server, plain):
         assert server.seen[-1][1]["mode"] == ["1920x1080x60"]
         assert server.seen[-1][1]["localAudioPlayMode"] == ["1"]
     assert not gui("forget") and not gui_profile.exists() and not plain.seen
+    # Use a DNS name for a listener bound only to IPv4. The handoff to
+    # Moonlight must use the actual TLS peer on both launch and resume.
+    named = gui_state / f"localhost-{http_port}.plist"
+    named.write_bytes(plistlib.dumps(record))
+    named.chmod(0o600)
+    for running, path in [(0, "/launch"), (42, "/resume")]:
+        assert gui("peer", running, "localhost") == ["/applist", "/serverinfo", path]
+    assert not gui("forget", name="localhost") and not named.exists()
     cli("forget", "--confirm", success=True)
     assert not profile.exists() and not server.seen and not plain.seen
     profile.write_bytes(locator)
@@ -300,10 +311,12 @@ if __name__ == "__main__":
                     run(state, server, plain)
                 finally:
                     # A test failure must not strand the fixture credentials.
-                    host = f"127.0.0.1:{plain.server_port}"
-                    for folder, cmd in [(state, [".build/bloodmoon", "forget", host, "--confirm"]),
-                                        (state / "gui", [".build/library-test", "forget", host])]:
-                        if (folder / f"127.0.0.1-{plain.server_port}.plist").is_file():
+                    for folder, name in [(state, "127.0.0.1"), (state / "gui", "127.0.0.1"),
+                                         (state / "gui", "localhost")]:
+                        if (folder / f"{name}-{plain.server_port}.plist").is_file():
+                            host = f"{name}:{plain.server_port}"
+                            cmd = ([".build/bloodmoon", "forget", host, "--confirm"] if folder == state else
+                                   [".build/library-test", "forget", host])
                             subprocess.run(cmd, env={**os.environ, "BLOODMOON_STATE_DIR": str(folder)},
                                            capture_output=True, timeout=15, check=True)
         print("PASS: CLI and AppKit Keychain migration, per-host settings, forgetting, wake recovery, pairing, cancel, mutual TLS, launch, resume, stale sessions and pin mismatch")

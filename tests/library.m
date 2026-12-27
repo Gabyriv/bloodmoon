@@ -237,7 +237,23 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
         NSString *mode = @(argv[1]), *address = @(argv[2]);
-        assert([[BMEndpoint parse:address].name isEqual:@"127.0.0.1"]);
+        BMEndpoint *endpoint = [BMEndpoint parse:address];
+        assert([endpoint.name isEqual:@"127.0.0.1"] || [endpoint.name isEqual:@"localhost"]);
+        if ([mode isEqual:@"peer"]) {
+            assert([endpoint.name isEqual:@"localhost"]);
+            STREAM_CONFIGURATION config;
+            LiInitializeStreamConfiguration(&config);
+            config.width = 1920;
+            config.height = 1080;
+            config.fps = 60;
+            config.supportedVideoFormats = VIDEO_FORMAT_H264;
+            SERVER_INFORMATION server;
+            assert(![[BMHost new] launch:endpoint selection:@"Desktop" appID:42 resumeOnly:NO hostAudio:NO
+                                  config:&config server:&server]);
+            assert(!strcmp(server.address, "127.0.0.1"));
+            bm_host_cleanup();
+            return 0;
+        }
         TestApplication *application = (TestApplication *)[TestApplication sharedApplication];
         [NSApp finishLaunching];
         __attribute__((objc_precise_lifetime)) BMLibrary *library = [BMLibrary new];

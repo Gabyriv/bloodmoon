@@ -57,6 +57,19 @@ static NSString *serverPin(const char *pem) {
 
 static SERVER_INFORMATION active;
 
+// Carry the authenticated peer into Moonlight. Resolving a multi-address
+// name again can make the core probe and select a different interface.
+static NSString *streamAddress(CURL *curl) {
+    char *ip = NULL;
+    if (curl_easy_getinfo(curl, CURLINFO_PRIMARY_IP, &ip) != CURLE_OK || !ip) return nil;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, ip, &v4) == 1) return @(ip);
+    // A link-local address without its interface scope isn't usable.
+    if (inet_pton(AF_INET6, ip, &v6) == 1 && !IN6_IS_ADDR_LINKLOCAL(&v6)) return @(ip);
+    return nil;
+}
+
 void bm_host_cleanup(void) {
     free((void *)active.address);
     free((void *)active.serverInfoAppVersion);
@@ -85,6 +98,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 @implementation BMHost {
     BOOL _cancelled;
     CURLM *_transfer;
+    NSString *_streamAddress;
 }
 
 - (BOOL)cancelled {
@@ -252,6 +266,9 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 #undef SET
     result = cleanup ? curl_easy_perform(curl) : [self perform:curl];
     if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (result == CURLE_OK && status == 200 && tls && ([path isEqual:@"/launch"] || [path isEqual:@"/resume"])) {
+        _streamAddress = streamAddress(curl);
+    }
 done:
     curl_easy_cleanup(curl);
     if (result == CURLE_SSL_PINNEDPUBKEYNOTMATCH) {
@@ -434,7 +451,7 @@ done:
         (![session.scheme isEqual:@"rtspenc"] && ![session.scheme isEqual:@"rtsp"])) {
         return [self fail:@"Sunshine did not return a streaming session."];
     }
-    active.address = strdup(_name.UTF8String);
+    active.address = strdup((_streamAddress ?: _name).UTF8String);
     active.serverInfoAppVersion = strdup(version.UTF8String);
     active.serverInfoGfeVersion = gfe ? strdup(gfe.UTF8String) : NULL;
     active.serverCodecModeSupport = codecs;
