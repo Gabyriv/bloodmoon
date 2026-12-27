@@ -14,8 +14,9 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler);
 CMVideoDimensions bm_video_dimensions(void);
 CMSampleBufferRef bm_video_take(void) CF_RETURNS_RETAINED;
 #endif
-// Present now or arm one decoder wake within this refresh. Passing zero
-// disables the wake for the timer fallback and the retry itself.
+// Present now, arm one decoder wake within this refresh, or both to remove
+// a lasting delay. Zero disables the wake for the timer fallback and the
+// retry itself.
 void bm_video_present(double deadline);
 void bm_video_cancel_wait(void);
 uint64_t bm_video_frames(void);

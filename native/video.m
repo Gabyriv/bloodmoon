@@ -16,6 +16,7 @@ static CMVideoDimensions dimensions;
 static double firstSubmission, lastSubmission, totalWait;
 static BMPacingStats pacing;
 static double currentDeadline, previousTarget;
+static bloodmoon_StandingWait standing;
 
 // Two owned samples at most. The lock protects only the handoff and wake
 // request. Never call the renderer or release a surface while holding it.
@@ -83,6 +84,7 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
     upscaler = scaler;
     replacePending((Frame){0}, false);
     previousTarget = 0;
+    standing = (bloodmoon_StandingWait){0};
     backpressured = false;
     streamRate = 0;
     inputNumber = 0;
@@ -131,7 +133,7 @@ double bm_video_average_wait_ms(void) {
     return submitted ? totalWait * 1000 / submitted : 0;
 }
 
-static Frame takeFrame(double now, double refresh) {
+static Frame takeFrame(double now, double deadline, double refresh) {
     os_unfair_lock_lock(&handoff);
     Frame first = older;
     older = (Frame){0};
@@ -144,13 +146,19 @@ static Frame takeFrame(double now, double refresh) {
     }
     Frame last = newest;
     newest = (Frame){0};
+    // Catch up by accepting one more frame in this refresh. The wake runs
+    // on the main queue, so it cannot overtake the frame being returned.
+    double expires = bm_late_deadline(now, deadline, now);
+    if (last.sample && expires && bm_standing_wait(&standing, streamRate, now, now - last.queued, refresh)) {
+        currentDeadline = waitingUntil = expires;
+    }
     os_unfair_lock_unlock(&handoff);
     discard(first, true);
     return last;
 }
 
 CMSampleBufferRef bm_video_take(void) {
-    return takeFrame(0, 0).sample;
+    return takeFrame(0, 0, 0).sample;
 }
 
 // Retire only the optional slot. A busy renderer must keep the newest
@@ -204,7 +212,7 @@ void bm_video_present(double deadline) {
         return;
     }
     now = CACurrentMediaTime();
-    Frame selected = takeFrame(now, now < deadline ? refresh : 0);
+    Frame selected = takeFrame(now, deadline, now < deadline ? refresh : 0);
     CMSampleBufferRef frame = selected.sample;
     if (!frame) return;
     [renderer enqueueSampleBuffer:frame];

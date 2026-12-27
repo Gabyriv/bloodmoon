@@ -299,6 +299,99 @@ static void checkBursts(void) {
     CFRelease(b);
 }
 
+// Replace the clock in video.m to replay exact refresh and decode times.
+static double fakeNow;
+CFTimeInterval CACurrentMediaTime(void) {
+    return fakeNow ?: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+}
+CMTime CMClockGetTime(CMClockRef clock) {
+    (void)clock;
+    return CMTimeMakeWithSeconds(CACurrentMediaTime(), NSEC_PER_SEC);
+}
+
+static void queueAt(double now, CVPixelBufferRef image) {
+    fakeNow = now;
+    assert(!bm_video_queue_image(image, false));
+}
+
+static void drainWakes(void) {
+    __block bool done = false;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = true; });
+    while (!done) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1, true);
+}
+
+// Begin with one frame waiting, then decode each new one halfway between
+// steady 60 Hz refreshes. Stop after a refresh, before its frame arrives.
+// Return the first refresh that also took the frame arriving after it.
+static int replayWaiting(TestRenderer *sink, CVPixelBufferRef image, int refreshes) {
+    STREAM_CONFIGURATION cfg = {.fps = 60, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    bm_video_attach((id)sink, nil);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 60, &cfg, 0));
+    sink.count = 0;
+    int first = 0;
+    for (int i = 0; i <= refreshes; i++) {
+        double refresh = 100 + i / 60.0;
+        queueAt(refresh - 0.5 / 60, image);
+        drainWakes();
+        if (!first && sink.count == i + 1) first = i - 1;
+        fakeNow = refresh;
+        bm_video_present(refresh + 1.0 / 60);
+        assert(sink.count == i + 1);
+    }
+    return first;
+}
+
+static void checkWaiting(void) {
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+    CVPixelBufferRef image = NULL;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL, &image));
+    // One frame that waits must not delay every later one by a refresh.
+    int extra = replayWaiting(sink, image, 120);
+    assert(extra >= 15 && extra <= 17);
+    assert(bm_video_frames() == 121 && !bm_video_dropped());
+    assert(bm_video_average_wait_ms() < 2);
+    // A disconnect, a new refresh and the deadline all revoke that wake.
+    double refresh = 100 + extra / 60.0;
+    replayWaiting(sink, image, extra);
+    bm_video_cancel_wait();
+    queueAt(refresh + 0.008, image);
+    drainWakes();
+    assert(sink.count == extra + 1);
+    replayWaiting(sink, image, extra);
+    queueAt(refresh + 0.008, image);
+    bm_video_cancel_wait();
+    drainWakes();
+    assert(sink.count == extra + 1);
+    replayWaiting(sink, image, extra);
+    queueAt(refresh + 0.008, image);
+    bm_video_attach(nil, nil);
+    drainWakes();
+    assert(sink.count == extra + 1);
+    replayWaiting(sink, image, extra);
+    queueAt(refresh + 0.008, image);
+    fakeNow = refresh + 1.0 / 60;
+    bm_video_present(refresh + 2.0 / 60);
+    assert(sink.count == extra + 2);
+    queueAt(refresh + 0.018, image);
+    drainWakes();
+    assert(sink.count == extra + 2);
+    replayWaiting(sink, image, extra);
+    queueAt(refresh + 0.016, image);
+    drainWakes();
+    assert(sink.count == extra + 1);
+    // The same frame inside the deadline proves that the wake was armed.
+    replayWaiting(sink, image, extra);
+    queueAt(refresh + 0.008, image);
+    drainWakes();
+    assert(sink.count == extra + 2);
+    bm_video_reset();
+    bm_video_attach(nil, nil);
+    fakeNow = 0;
+    CFRelease(image);
+    puts("PASS: a waiting frame delays only itself, and its wake ends with the refresh or session");
+}
+
 static void checkDetail(void) {
     if (!MTLCreateSystemDefaultDevice()) return;
     BMUpscaler *processor = [[BMUpscaler alloc] initWithWidth:128 height:128 upscale:NO sharpen:YES];
@@ -445,6 +538,7 @@ int main(void) {
         checkHDR();
         checkPacing();
         checkBursts();
+        checkWaiting();
         checkDetail();
         checkUpscale();
         puts("PASS: AV1 configuration, HDR10 metadata, SDR transitions and busy renderer recovery");

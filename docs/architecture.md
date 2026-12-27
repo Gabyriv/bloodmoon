@@ -92,6 +92,13 @@ must keep up with the source within 5%. A solo sample never waits for a pair.
 After a missed refresh, renderer stall or format change, the newest wins.
 An empty refresh up to 250 ms after the last submission can arm one wake
 when a frame arrives, until 1 ms before the display deadline.
+A frame that is already waiting leaves no wake for the next one, so a single
+late frame could delay all that follow by up to one refresh. If every frame
+in at least 250 ms of consecutive refreshes waited more than 2 ms, Blood arms
+that wake after a submission too. The extra frame replaces the one just
+submitted, and later frames are submitted as they arrive. If the delay returns
+within 4 seconds it is absorbing jitter, so Blood doubles the observation time,
+up to 8 seconds. A display slower than the stream never takes an extra frame.
 The main thread invalidates the wake on a new refresh or disconnect.
 A hidden window may suspend its display link, so the timer can still present
 and monitor decoder progress. A visible window requires renderer progress.

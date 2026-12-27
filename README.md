@@ -325,9 +325,9 @@ slices to length-prefixed samples and locates AV1 sequence headers. The pinned
 pairing and the streaming protocol with its matching ENet and nanors revisions.
 The native bridge uses libcurl for the host API and dav1d only to parse AV1
 sequence metadata. VideoToolbox decodes to 8-bit or 10-bit surfaces. An AppKit
-display link hands at most one frame per refresh to AVFoundation. Blood
-chooses when to retain an extra frame from a burst, sets the refresh range
-and monitors playback for stalls. Live playback avoids the probe's synchronous GPU
-readback. Moonlight's audio receive thread decodes Opus into a bounded
-stereo buffer. Blood plans writes, trimming and underrun recovery while
-Core Audio pulls samples at 48 kHz.
+display link normally hands one frame per refresh to AVFoundation. A second can
+replace it to remove a lasting delay. Blood chooses when to retain an extra
+frame from a burst, sets the refresh range and monitors playback for stalls.
+Live playback avoids the probe's synchronous GPU readback. Moonlight's audio
+receive thread decodes Opus into a bounded stereo buffer. Blood plans writes,
+trimming and underrun recovery while Core Audio pulls samples at 48 kHz.

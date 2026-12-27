@@ -330,6 +330,21 @@ _Static_assert(sizeof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction si
 _Static_assert(_Alignof(bloodmoon_ServiceAction) == 4, "bloodmoon_ServiceAction alignment mismatch");
 #endif
 
+typedef struct bloodmoon_StandingWait {
+    double since;
+    double last;
+    double shortest;
+    double window;
+    double removed;
+} bloodmoon_StandingWait;
+#if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
+static_assert(sizeof(bloodmoon_StandingWait) == 40, "bloodmoon_StandingWait size mismatch");
+static_assert(alignof(bloodmoon_StandingWait) == 8, "bloodmoon_StandingWait alignment mismatch");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(bloodmoon_StandingWait) == 40, "bloodmoon_StandingWait size mismatch");
+_Static_assert(_Alignof(bloodmoon_StandingWait) == 8, "bloodmoon_StandingWait alignment mismatch");
+#endif
+
 typedef struct bloodmoon_ModifierPlan {
     uint8_t shift;
     uint8_t control;
@@ -433,6 +448,7 @@ extern uint32_t bm_sequence_gap(uint32_t previous, uint32_t current);
 extern bloodmoon_ServiceAction bm_service_action(int32_t added, int32_t known, uint64_t count);
 extern int32_t bm_session_action(int32_t running, int32_t selected, int32_t resume_only);
 extern bloodmoon_Endpoint bm_srv_endpoint(const uint8_t *target_ptr, size_t target_len, int32_t port);
+extern int32_t bm_standing_wait(bloodmoon_StandingWait *state, int32_t fps, double now, double wait, double refresh);
 extern int16_t bm_stick(float value);
 extern int32_t bm_submit(const uint8_t *data_ptr, size_t data_len, int32_t idr, int32_t format, int32_t hdr);
 extern bloodmoon_ModifierPlan bm_sync_modifiers(bloodmoon_Keyboard *k, uint64_t flags, int32_t changed);

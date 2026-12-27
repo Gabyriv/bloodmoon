@@ -234,3 +234,95 @@ test "one late frame fits in this refresh and never wakes an idle connection" {
     assert late_deadline(10.0, 10.0083, 9.7) == 0.0
     assert late_deadline(10.0, 10.0083, 0.0) == 0.0
 }
+
+// Once one frame is waiting, every later frame can wait for the next refresh
+// too, even on a steady stream. Jitter has no use for the shortest wait in
+// a run of consecutive refreshes. If it exceeds 2 ms, accept a second frame
+// in this refresh. That replaces one image and later ones need no wait.
+// A delay that returns within 4 seconds is absorbing uneven arrivals, so
+// watch twice as long before the next attempt, up to 8 seconds.
+@repr(C) @derive(Copy)
+pub struct StandingWait {
+    since: f64 = 0.0
+    last: f64 = 0.0
+    shortest: f64 = 0.0
+    window: f64 = 0.0
+    removed: f64 = 0.0
+}
+
+// Called for each frame that was already waiting when its refresh began.
+@export("bm_standing_wait")
+pub fn standing_wait(mut state: StandingWait, fps: i32, now: f64, wait: f64, refresh: f64) -> i32 {
+    // An empty or busy refresh leaves a gap. A slower display always has
+    // a frame waiting and gains nothing from replacing it.
+    let steady = fps > 0 && refresh > 0.0 && refresh <= 1.05 / fps.to_f64() &&
+                 now - state.last < 1.5 * refresh
+    state.last = now
+    if !steady {
+        state.since = now
+        state.shortest = wait
+        return 0
+    }
+    state.shortest = std.num.min(state.shortest, wait)
+    let window = std.num.max(state.window, 0.25)
+    if now - state.since < window { return 0 }
+    let excess = state.shortest > 0.002
+    state.since = now
+    state.shortest = wait
+    if !excess { return 0 }
+    state.window = if now - state.removed < window + 4.0 { std.num.min(2.0 * window, 8.0) } else { 0.25 }
+    state.removed = now
+    1
+}
+
+test "a wait that no refresh avoids is removed once, then less often if it returns" {
+    let t = 1.0 / 60.0
+    let state = StandingWait {}
+    // This delay comes straight back every time.
+    let previous = 100.0 + t
+    let window = 0.25
+    let extras = 0i32
+    for i in 1i32..=1920 {
+        let now = 100.0 + i.to_f64() * t
+        if standing_wait(mut state, 60, now, 0.008, t) != 0 {
+            assert now - previous > window - 0.001 && now - previous < window + 1.1 * t
+            previous = now
+            if extras > 0 { window = std.num.min(2.0 * window, 8.0) }
+            extras += 1
+        }
+    }
+    assert extras == 8 // After 0.25, 0.25, 0.5, 1, 2, 4, 8 and 8 seconds.
+    // The first removal after a steady spell restores the short window.
+    for run in 1i32..=2 {
+        let start = 100.0 + 100.0 * run.to_f64()
+        let removed: f64 = 0.0
+        for i in 1i32..=600 {
+            let now = start + i.to_f64() * t
+            if removed == 0.0 && standing_wait(mut state, 60, now, 0.008, t) != 0 { removed = now - start }
+        }
+        assert if run == 1 { removed > 8.0 } else { removed > 0.25 && removed < 0.3 }
+    }
+}
+
+test "jitter, gaps and slower displays keep their waiting frame" {
+    let t = 1.0 / 60.0
+    let brief = StandingWait {}
+    let uneven = StandingWait {}
+    let broken = StandingWait {}
+    let slower = StandingWait {}
+    let unknown = StandingWait {}
+    let close = StandingWait {}
+    let extras = 0i32
+    for i in 1i32..=600 {
+        let now = 100.0 + i.to_f64() * t
+        assert standing_wait(mut brief, 60, now, 0.002, t) == 0
+        // One frame in twelve that needs the refresh is enough to keep it.
+        assert standing_wait(mut uneven, 60, now, if i % 12 == 0 { 0.001 } else { 0.012 }, t) == 0
+        // An empty or busy refresh starts over.
+        if i % 12 != 0 { assert standing_wait(mut broken, 60, now, 0.012, t) == 0 }
+        assert standing_wait(mut slower, 60, 100.0 + i.to_f64() / 48.0, 0.012, 1.0 / 48.0) == 0
+        assert standing_wait(mut unknown, if i % 2 == 0 { 60 } else { 0 }, now, 0.012, t) == 0
+        extras += standing_wait(mut close, 60, 100.0 + i.to_f64() / 59.94, 0.012, 1.0 / 59.94)
+    }
+    assert extras > 0
+}

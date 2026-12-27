@@ -400,6 +400,23 @@ during bursts. Queue wait excludes decoding, network time and scanout.
 Separate slower-display tests at 60 → 48 Hz, 120 → 60 Hz and 120 → 100 Hz
 never selected the earlier sample of a pair.
 
+A later simulation linked the player's queue, a decoder with 2.5 ms latency
+and the refresh policy to a virtual clock. Sixteen phases of 20 seconds each
+compared builds before and after Blood began removing a lasting delay.
+Lost frames were replaced in the queue or by a second submission before the
+next modeled refresh. Waits are median / 95th percentile in milliseconds.
+
+| Source and display | Arrival pattern | Before: wait, lost | After: wait, lost |
+|---|---|---:|---:|
+| 60 fps, 60 Hz | 0.3 ms jitter | 8.06 / 15.8, 0.08% | 0.05 / 1.2, 0.01% |
+| 60 fps, 60 Hz | 5 ms jitter | 4.45 / 13.5, 0.07% | 2.10 / 11.5, 0.18% |
+| 60 fps, 60 Hz | 50 ms pause every 3 s | 8.01 / 15.8, 1.24% | 1.68 / 15.0, 1.55% |
+| 60 fps, 60 Hz | 12 ms spike, twice a second | 7.76 / 15.8, 0.08% | 3.70 / 12.6, 0.27% |
+| 120 fps, 120 Hz | 0.3 ms jitter | 3.48 / 7.2, 0.04% | 0.05 / 2.0, 0.01% |
+| 120 fps, 60 Hz | 0.3 ms jitter | 4.16 / 7.9, 50.04% | 4.16 / 7.9, 50.04% |
+
+The renderer was simulated, so this does not show when frames reach the screen.
+
 ### AV1 and HEVC at low rates
 
 For a repeatable codec workload, generate 240 frames of `testsrc2` at
