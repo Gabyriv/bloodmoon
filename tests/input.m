@@ -45,9 +45,9 @@
 
 static int lastKey, action, mods, keyEvents, button, buttonEvents, x, y;
 static int positions;
-static bool failSend, failPosition;
+static bool failSend, failPosition, failController;
 static uint16_t mask;
-static int slot, arrivals, flags, trigger, stickX, stickY;
+static int slot, arrivals, flags, trigger, stickX, stickY, reports;
 
 int LiSendKeyboardEvent(short key, char event, char modifiers) {
     lastKey = key; action = event; mods = modifiers; keyEvents++;
@@ -74,14 +74,65 @@ int LiSendControllerArrivalEvent(uint8_t number, uint16_t active, uint8_t type,
                                  uint32_t buttons, uint16_t capabilities) {
     (void)type;
     assert((active & (1 << number)) && (buttons & A_FLAG) && (capabilities & LI_CCAP_ANALOG_TRIGGERS));
+    if (failController) return -1;
     slot = number; mask = active; arrivals++;
     return 0;
 }
 int LiSendMultiControllerEvent(uint8_t number, uint16_t active, int pressed,
                                uint8_t lt, uint8_t rt, short lx, short ly, short rx, short ry) {
     (void)rt; (void)rx; (void)ry;
+    if (failController) return -1;
+    reports++;
     slot = number; mask = active; flags = pressed; trigger = lt; stickX = lx; stickY = ly;
     return 0;
+}
+
+static void checkControllerRetries(BMInput *input) {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    GCController *one = [GCController controllerWithExtendedGamepad];
+    GCController *two = [GCController controllerWithExtendedGamepad];
+    GCExtendedGamepad *pad = one.extendedGamepad;
+    uint16_t original = mask;
+    int before = arrivals;
+    failController = true;
+    [center postNotificationName:GCControllerDidConnectNotification object:one];
+    [pad.buttonA setValue:1];
+    assert(arrivals == before && mask == original);
+    failController = false;
+    [input retryReleases];
+    int first = slot;
+    assert(arrivals == before + 1 && flags == A_FLAG && mask == (original | (1 << first)));
+
+    GCExtendedGamepadValueChangedHandler stale = pad.valueChangedHandler;
+    failController = true;
+    [pad.buttonA setValue:0];
+    stale(pad, pad.buttonA);
+    [pad.leftThumbstick setValueForXAxis:1 yAxis:0];
+    assert(flags == A_FLAG);
+    failController = false;
+    [input retryReleases];
+    assert(!flags && stickX == 32767);
+
+    // Replacement must first clear the slot, then send the new device's
+    // current state. A late event from the old handler cannot modify it.
+    failController = true;
+    [center postNotificationName:GCControllerDidDisconnectNotification object:one];
+    [two.extendedGamepad.buttonY setValue:1];
+    [center postNotificationName:GCControllerDidConnectNotification object:two];
+    int sent = reports;
+    failController = false;
+    [input retryReleases];
+    stale(pad, pad.buttonA);
+    [input retryReleases];
+    assert(slot == first && arrivals == before + 2 && reports == sent + 2);
+    assert(flags == Y_FLAG && !stickX);
+
+    failController = true;
+    [input releaseControl];
+    assert(!two.extendedGamepad.valueChangedHandler);
+    failController = false;
+    [input retryReleases];
+    assert(!mask && !flags);
 }
 
 static void checkControllers(void) {
@@ -444,6 +495,8 @@ int main(void) {
         assert(mods == (MODIFIER_SHIFT | MODIFIER_ALT));
         [input releaseControl];
         assert(keyEvents == oldKeys + 3 && action == KEY_ACTION_UP);
+        assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+        checkControllerRetries(input);
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }
