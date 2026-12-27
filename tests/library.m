@@ -825,11 +825,90 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     if ([act isEqual:@"over"]) assert(launches == 1 && bm_test_connects == 1 && waited < (silent ? 85 : 80));
 }
 
+// Load, play and reconnect with a name that has several addresses. Before each
+// step tests/host.py can change what answers. It checks what arrived where.
+extern _Atomic int bm_test_gap, bm_test_silent, bm_test_hurry;
+static void testAddresses(NSString *mode) {
+    if ([mode hasPrefix:@"address-none"]) {
+        // Cancel while addresses or a lookup are still silent, then let it run out of time.
+        for (int stop = 1; stop >= 0; stop--) {
+            BMHost *request = [BMHost new];
+            __block double cancelled = 0;
+            if (stop) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_global_queue(0, 0), ^{
+                cancelled = uptime();
+                request.cancelled = YES;
+            });
+            double begin = uptime();
+            assert(![request library:BMEndpoint.saved.firstObject]);
+            double end = uptime();
+            if (stop) assert(cancelled && end - cancelled < 0.75);
+            else assert(request.retryable && end - begin > 4.5 && end - begin < 9);
+        }
+        return;
+    }
+    // One name with two ports is two computers.
+    for (BMEndpoint *endpoint in BMEndpoint.saved) {
+        tell("library");
+        BMHost *library = [BMHost new];
+        NSArray<BMApp *> *apps = [library library:endpoint];
+        if ([mode isEqual:@"address-key"]) {
+            assert(!apps && !library.retryable && [library.errorMessage hasPrefix:@"Server identity changed."]);
+            return;
+        }
+        assert(apps.count == 2);
+        const int silent = (int)[endpoint.name componentsSeparatedByString:@"x"].count - 1;
+        for (int again = 0; again < 2; again++) {
+            tell(again ? "resume" : "launch");
+            bm_test_gap = INT_MAX;
+            bm_test_silent = 0;
+            STREAM_CONFIGURATION config;
+            LiInitializeStreamConfiguration(&config);
+            config.width = 1920;
+            config.height = 1080;
+            config.fps = 60;
+            config.supportedVideoFormats = VIDEO_FORMAT_H264;
+            SERVER_INFORMATION server;
+            BMHost *request = [BMHost new];
+            request.expectedCredential = library.credential;
+            request.recovering = again;
+            request.lostAt = uptime();
+            // The host gets this /launch or /resume but its reply is lost or late.
+            const BOOL drop = [mode hasPrefix:@"address-drop"], stall = [mode hasPrefix:@"address-stall"];
+            bm_test_hurry = stall;
+            int status = [request launch:endpoint selection:@"Desktop" appID:42 resumeOnly:again hostAudio:NO
+                                  config:&config server:&server];
+            if (drop || stall) {
+                assert(status && request.retryable && bm_test_silent == silent);
+                continue;
+            }
+            assert(!status);
+            printf("peer %s\n", server.address);
+            bm_host_cleanup();
+            if ([mode hasPrefix:@"address-late"] || [mode hasPrefix:@"address-lost"]) continue;
+            // Only the first read may wait for a silent address, and IPv6
+            // keeps libcurl's full head start there.
+            assert(bm_test_silent <= silent && (!silent || bm_test_silent));
+            if ([endpoint.name hasPrefix:@"6x-4"]) assert(bm_test_gap >= 150);
+            if (again && [mode isEqual:@"address-reuse"]) {
+                // The same object must look the name up again for its next job.
+                bm_test_silent = 0;
+                assert([request library:endpoint].count == 2 && bm_test_silent);
+            }
+        }
+    }
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         assert(argc == 3 && getenv("BLOODMOON_STATE_DIR"));
         NSString *mode = @(argv[1]), *address = @(argv[2]);
         BMEndpoint *endpoint = [BMEndpoint parse:address];
+        if ([mode hasPrefix:@"address-"]) {
+            assert(BMEndpoint.saved.count);
+            if (![mode isEqual:@"address-forget"]) testAddresses(mode);
+            for (BMEndpoint *saved in BMEndpoint.saved) assert(BMForgetHost(saved, NULL));
+            return 0;
+        }
         assert(([@[@"127.0.0.1", @"localhost", @"studio.test"] containsObject:endpoint.name]));
         if ([mode hasPrefix:@"read-"]) {
             BMHost *request = [BMHost new];

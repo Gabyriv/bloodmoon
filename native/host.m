@@ -99,7 +99,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     BOOL _cancelled;
     CURLM *_transfer;
     dispatch_semaphore_t _stop;
-    NSString *_streamAddress;
+    NSString *_streamAddress, *_peer;
     BOOL _unreached, _looking;
 }
 
@@ -207,6 +207,7 @@ done:
 }
 
 - (BOOL)prepare:(BMEndpoint *)endpoint pairing:(BOOL)pairing {
+    _peer = nil; // Only the attempt that found it may use it.
     if (!endpoint || self.cancelled) return NO;
     LiSetLoggingCallback(moonlightLog);
     _name = endpoint.name;
@@ -267,6 +268,8 @@ done:
                      _name, tls ? _httpsPort : _httpPort, path, query];
     NSMutableData *data = [NSMutableData data];
     CURL *list = NULL;
+    struct curl_slist *peer = NULL;
+    BOOL unsent, lookup;
     long status = 0;
     CURLcode result = CURLE_OK;
 #define SET(option, value) do { result = curl_easy_setopt(curl, CURLOPT_##option, value); \
@@ -306,6 +309,11 @@ done:
         SET(PINNEDPUBLICKEY, [@"sha256//" stringByAppendingString:_pin].UTF8String);
         SET(SSL_VERIFYPEER, 0L);
         SET(SSL_VERIFYHOST, 0L);
+        // The URL keeps the name and the pin is checked again. Only the lookup is skipped.
+        if (_peer) {
+            peer = curl_slist_append(NULL, [NSString stringWithFormat:@"%@:%d:%@", _name, _httpsPort, _peer].UTF8String);
+            SET(RESOLVE, peer);
+        }
     }
 #undef SET
     if (apps) {
@@ -330,17 +338,39 @@ done:
     if (result == CURLE_OK && status == 200 && tls && ([path isEqual:@"/launch"] || [path isEqual:@"/resume"])) {
         _streamAddress = streamAddress(curl);
     }
+    // If an address stayed silent for 200 ms before this one answered, the
+    // rest of the attempt would wait for it again on every connection.
+    if (result == CURLE_OK && status == 200 && tls && [path isEqual:@"/applist"]) {
+        curl_off_t found = 0, connected = 0;
+        curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &found);
+        curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected);
+        if (connected - found >= CURL_HET_DEFAULT * 1000) _peer = streamAddress(curl);
+    }
 done:
     // Only a read that never got a TCP connection may be tried again at once.
     // Anything else could have reached a server, and /resume is never a read.
-    _unreached = NO;
-    if ((result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_OPERATION_TIMEDOUT) &&
-        ([path isEqual:@"/applist"] || [path isEqual:@"/serverinfo"])) {
+    unsent = NO;
+    if (result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_OPERATION_TIMEDOUT) {
         curl_off_t connected = 0;
-        _unreached = curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected;
+        unsent = curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected;
+    }
+    _unreached = unsent && ([path isEqual:@"/applist"] || [path isEqual:@"/serverinfo"]);
+    // The address went away during this attempt. If there was no TCP connection
+    // and libcurl wrote no byte of HTTP, no server can have seen the request.
+    // Look the name up as usual. Recovery has its own retries and a time limit
+    // for each attempt.
+    lookup = NO;
+    if (peer && unsent && !_recovering && !self.cancelled) {
+        long sent = -1;
+        lookup = curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &sent) == CURLE_OK && sent == 0;
     }
     if (list) curl_easy_cleanup(list);
     curl_easy_cleanup(curl);
+    curl_slist_free_all(peer);
+    if (lookup) {
+        _peer = nil;
+        return [self request:path query:query tls:tls timeout:timeout appList:apps];
+    }
     if (result == CURLE_SSL_PINNEDPUBKEYNOTMATCH) {
         [self fail:@"Server identity changed. Verify the host before pairing again."];
     }
