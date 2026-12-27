@@ -319,6 +319,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (!_input.controlling && event.type == NSEventTypeKeyDown && event.keyCode == 53 &&
         !event.isARepeat && event.window == _window) {
         [self finish:0];
+        [self closedInApp];
         return nil;
     }
     return event;
@@ -468,6 +469,18 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     _closedByUser = YES;
     _retryable = NO;
     [self finish:0];
+    [self closedInApp];
+}
+
+// Teardown can wait seconds for a host that vanished. Hand over the screen now.
+// Full screen waits for completion so that its Space never changes twice, and
+// an inactive app stays in the background.
+- (void)closedInApp {
+    if (!_closing || !NSApp.active || (_window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    void (^closing)(void) = _closing;
+    _closing = nil;
+    [_window orderOut:nil];
+    closing();
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {

@@ -166,6 +166,15 @@ Sleep invalidates the timer and cancels outstanding work. Wake can arrive
 before teardown finishes, so both paths check for a pending resume. Closing
 a stream or cancelling a retry clears the session.
 
+Moonlight can wait two seconds for a vanished host to acknowledge a
+disconnect. When the user closes a windowed stream in the active app, the
+library returns at once with **Disconnecting…** while the unchanged teardown
+finishes in the background. The library stays busy and offers no action until
+the player’s completion runs. It ignores **⌘W** in that state, since a repeated
+press is meant for the stream. **⌘Q** still quits after teardown. Streams that
+end for any other reason, close in the background or run in full screen bring
+the library back only at completion. The CLI has no library.
+
 The [rate controller](../src/network.blood) needs four consecutive bad
 intervals after settling. The library can opt in to two reductions. Because
 the pinned core negotiates bitrate during setup, each change goes through

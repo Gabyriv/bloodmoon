@@ -11,6 +11,9 @@ int bm_hardware_formats(void);
 @interface BMPlayer : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property BOOL mute, viewOnly, relativeMouse, showStatistics;
 @property (copy) void (^relativeChanged)(BOOL relative);
+// Runs at most once, when the user closes a windowed stream in the active app.
+// The connection is still stopping. Wait for play:'s completion to reuse it.
+@property (copy) void (^closing)(void);
 @property int seconds;
 // Only the interactive library can opt in to a rate change via resume.
 @property BOOL adaptBitrate;

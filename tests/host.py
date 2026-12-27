@@ -228,6 +228,9 @@ def run(state, server, plain):
         assert gui(order) == library
         options = plistlib.loads(gui_profile.read_bytes())["settings"]
         assert options["relative"] == options["hostAudio"] == value
+    assert gui("closing-quit", 42) == library
+    # Each of the nine streams refreshes the app list only after its teardown.
+    assert gui("closing", 42) == library * 10
     assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
