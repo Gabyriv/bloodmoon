@@ -104,10 +104,13 @@ int bm_queue_video_packet(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length
 
 // Platform.c names each Moonlight thread on that thread, before its loop.
 // At the default QoS class, another app's user-initiated work can keep the
-// media threads off every core. They block between packets. A failure to
-// set the class is harmless: the thread keeps the one it had.
+// media threads off every core. They block between packets. ReqIdrFrame
+// sleeps until they need a new keyframe, and the picture is frozen until its
+// request leaves. The event that wakes it passes no priority on. A failure
+// to set the class is harmless: the thread keeps the one it had.
 int bm_name_thread(const char *name) {
-    if (!strcmp(name, "VideoRecv") || !strcmp(name, "VideoDec") || !strcmp(name, "AudioRecv")) {
+    if (!strcmp(name, "VideoRecv") || !strcmp(name, "VideoDec") || !strcmp(name, "AudioRecv") ||
+        !strcmp(name, "ReqIdrFrame")) {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
     return pthread_setname_np(name);
