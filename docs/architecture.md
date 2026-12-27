@@ -162,6 +162,13 @@ authenticated launch or resume. This avoids probing a different address
 for a multi-address name. If libcurl cannot supply a usable address, or
 IPv6 needs an interface scope, Moonlight resolves the original name.
 The peer address is never saved for the next attempt.
+
+When connecting to RTSP or waiting for a reply, the [handshake
+worker](../native/rtsp.c) checks Moonlight’s interruption flag between
+waits of at most 25 ms. Each wait keeps its original overall deadline.
+The worker owns its socket until cleanup. A thread-local flag confines
+this behavior to the handshake, leaving media and control waits unchanged.
+
 Sleep invalidates the timer and cancels outstanding work. Wake can arrive
 before teardown finishes, so both paths check for a pending resume. Closing
 a stream or cancelling a retry clears the session.

@@ -1,8 +1,54 @@
 #include "network.h"
+#include <PlatformSockets.h>
+#include <pthread.h>
 #include <RtpVideoQueue.h>
+#include <unistd.h>
 #undef NDEBUG // Moonlight's private platform headers disable assertions.
 #include <assert.h>
 #include <stdio.h>
+
+extern int bm_rtsp_handshake(PSERVER_INFORMATION);
+extern int bm_socket_poll(struct pollfd *, nfds_t, int);
+atomic_bool ConnectionInterrupted;
+static int pairFds[2];
+
+static void *interrupt(void *unused) {
+    (void)unused;
+    usleep(50000);
+    ConnectionInterrupted = true;
+    // The interruption applies to the handshake thread alone.
+    struct pollfd fd = {.fd = pairFds[1], .events = POLLOUT};
+    assert(bm_socket_poll(&fd, 1, 1000) == 1 && (fd.revents & POLLOUT));
+    return NULL;
+}
+
+// Stand in for the core's handshake using real sockets on this thread.
+int performRtspHandshake(PSERVER_INFORMATION server) {
+    (void)server;
+    struct pollfd fd = {.fd = pairFds[0], .events = POLLIN};
+    assert(bm_socket_poll(&fd, 1, 5) == 0);
+    fd.events = POLLOUT;
+    assert(bm_socket_poll(&fd, 1, 1000) == 1 && (fd.revents & POLLOUT));
+    fd.events = POLLIN;
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, interrupt, NULL));
+    assert(bm_socket_poll(&fd, 1, 1000) == -1 && errno == EINTR);
+    assert(!pthread_join(worker, NULL));
+    fd.events = POLLOUT;
+    assert(bm_socket_poll(&fd, 1, 1000) == -1 && errno == EINTR);
+    return 27;
+}
+
+static void checkHandshake(void) {
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pairFds));
+    assert(bm_rtsp_handshake(NULL) == 27);
+    // The same thread outside the handshake must still see normal readiness.
+    struct pollfd fd = {.fd = pairFds[0], .events = POLLOUT};
+    assert(bm_socket_poll(&fd, 1, 1000) == 1 && (fd.revents & POLLOUT));
+    ConnectionInterrupted = false;
+    close(pairFds[0]);
+    close(pairFds[1]);
+}
 
 extern int bm_queue_video_packet(PRTP_VIDEO_QUEUE, PRTP_PACKET, int, PRTPV_QUEUE_ENTRY);
 extern int bm_init_video_queue(PLINKED_BLOCKING_QUEUE, int);
@@ -57,6 +103,7 @@ static void checkQueue(int fps, int spacing, int size, int fragments, int expect
 }
 
 int main(void) {
+    checkHandshake();
     checkQueue(120, 300, 5200, 7, 30);
     checkQueue(120, 8333, 5200, 7, 15);
     checkQueue(120, 300, 131073, 200, 15);
@@ -78,6 +125,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
-    puts("PASS: video queue forwarding, packet gaps, timing and session reset");
+    puts("PASS: RTSP cancellation, video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }

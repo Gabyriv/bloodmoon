@@ -51,9 +51,9 @@ if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx _bm_
     echo "Missing video packet measurements from Moonlight." >&2
     exit 1
 fi
-for hook in _bm_init_video_queue _bm_offer_video_unit; do
+for hook in _bm_init_video_queue _bm_offer_video_unit _bm_rtsp_handshake _bm_socket_poll; do
     if ! xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a | grep -Fx "$hook" >/dev/null; then
-        echo "Missing Moonlight video burst hook: $hook" >&2
+        echo "Missing Moonlight network hook: $hook" >&2
         exit 1
     fi
 done
@@ -66,7 +66,8 @@ ln -sfn "$curl/lib/libcurl.dylib" .build/libbm-curl.dylib
 ln -sfn "$openssl/lib/libssl.dylib" .build/libbm-ssl.dylib
 ln -sfn "$openssl/lib/libcrypto.dylib" .build/libbm-crypto.dylib
 flags=(-Wall -Wextra -Werror -O2 -I"$core/src" -I"$openssl/include" -I"$curl/include" -I"$opus/include" -I"$dav1d/include" -iquote native)
-objects=()
+objects=(.build/rtsp.o)
+xcrun clang "${flags[@]}" -I"$core/enet/include" -c native/rtsp.c -o .build/rtsp.o
 for unit in callback audio output network; do
     xcrun clang "${flags[@]}" -c "native/$unit.c" -o ".build/$unit.o"
     objects+=(".build/$unit.o")
@@ -87,7 +88,7 @@ if ! cmp native/bloodmoon.h .build/bloodmoon.h; then
     echo "Blood exports changed. Review .build/bloodmoon.h and update native/bloodmoon.h." >&2
     exit 1
 fi
-xcrun clang "${flags[@]}" tests/network.c .build/network.o \
+xcrun clang "${flags[@]}" tests/network.c .build/{network,rtsp}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
 .build/network-test
 xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \

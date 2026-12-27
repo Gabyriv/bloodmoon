@@ -4,6 +4,13 @@
 set_property(SOURCE src/Connection.c APPEND PROPERTY COMPILE_DEFINITIONS
     LiSendMouseMoveEvent=bm_wake_mouse)
 
+# Mark the handshake thread so both its nonblocking connect and its
+# response waits can observe LiInterruptConnection.
+set_property(SOURCE src/Connection.c APPEND PROPERTY COMPILE_DEFINITIONS
+    performRtspHandshake=bm_rtsp_handshake)
+set_property(SOURCE src/PlatformSockets.c APPEND PROPERTY COMPILE_DEFINITIONS
+    poll=bm_socket_poll)
+
 # Observe accepted video blocks after authentication and queue processing.
 # The queue and control-stream feedback paths run unchanged.
 set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
