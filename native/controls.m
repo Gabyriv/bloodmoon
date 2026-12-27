@@ -47,7 +47,7 @@
         return event.handled;
     }
     if ((down && ![self readyForInput]) ||
-        LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
+        bm_send_key(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
         if (down) _keyboard.down[code] = 0;
         else {
             if (!_keyUps[code].key) _pendingKeyUps++;
@@ -125,7 +125,7 @@
     for (unsigned i = 0; _pendingKeyUps && i < sizeof(_keyboard.down); i++) {
         bloodmoon_KeyEvent key = _keyUps[i];
         if (!key.key) continue;
-        if (LiSendKeyboardEvent(key.key, KEY_ACTION_UP, key.modifiers)) return;
+        if (bm_send_key(key.key, KEY_ACTION_UP, key.modifiers)) return;
         _keyUps[i].key = 0;
         _pendingKeyUps--;
     }
