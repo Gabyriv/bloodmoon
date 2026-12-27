@@ -28,6 +28,22 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         self.server.seen.append((url.path, parse_qs(url.query)))
+        mode = getattr(self.server, "library", None)
+        if isinstance(mode, str) and mode.startswith("read-"):
+            # Both authenticated reads must arrive before either can finish.
+            self.server.readers.wait(timeout=4)
+            if mode == "read-disconnect" and url.path == "/applist":
+                self.close_connection = True
+                return
+            if mode in ("read-apps-http", "read-info-http"):
+                fail = "/serverinfo" if mode == "read-info-http" else "/applist"
+                if url.path == fail:
+                    self.send_error(503)
+                else:
+                    self.connection.settimeout(4)
+                    if not self.rfile.read(1):
+                        self.server.aborted.set()
+                return
         if url.path == "/pair" and getattr(self.server, "wait_for_pin", False):
             self.connection.settimeout(5)
             self.server.cancelled = not self.rfile.read(1)
@@ -41,8 +57,6 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             if getattr(self.server, "library", False):
                 # A numeric title must not collide with the GUI's selection by ID.
                 xml += "<App><AppTitle>42</AppTitle><ID>99</ID></App>"
-                if self.server.library in ("stale", "wake-idle"):
-                    self.server.running = 0
                 if self.server.library in ("replaced", "adapt-replaced") and len(self.server.seen) > 2:
                     xml = xml.replace("Desktop", "Different App")
         elif url.path in ("/launch", "/resume") and getattr(self.server, "library", None) == "peer":
@@ -50,6 +64,11 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             xml = f"<{tag}>1</{tag}><sessionUrl0>rtsp://unused.invalid:48010</sessionUrl0>"
         elif url.path == "/serverinfo":
             game = self.server.running
+            # The two library reads can arrive in either order. Only the
+            # status check during resume should see the session end.
+            if (mode in ("stale", "wake-idle")
+                    and sum(path == "/serverinfo" for path, _ in self.server.seen) > 1):
+                game = 0
             state = getattr(self.server, "state", "BUSY" if game else "FREE")
             xml = (f"<state>SUNSHINE_SERVER_{state}</state><currentgame>{game}</currentgame>"
                    f"<PairStatus>1</PairStatus><HttpsPort>{self.server.https_port}</HttpsPort>"
@@ -57,6 +76,8 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
                    f"<ServerCodecModeSupport>{getattr(self.server, 'codecs', 1)}</ServerCodecModeSupport>")
         else:
             xml = ""  # Stop at the launch boundary without starting an RTSP connection.
+        if mode == "read-revoked" and url.path == "/serverinfo":
+            xml = "<PairStatus>0</PairStatus>"
         code = 200 if xml else 503
         body = f'<root status_code="{code}">{xml}</root>'.encode()
         self.send_response(200)
@@ -94,9 +115,12 @@ def run(state, server, plain):
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
         return result
 
-    def gui(mode, running=0, name="127.0.0.1"):
+    def gui(mode, running=0, name="127.0.0.1", loads=1):
         server.seen, plain.seen = [], []
         server.library, server.running = mode, running
+        if mode.startswith("read-"):
+            server.readers = threading.Barrier(2)
+            server.aborted = threading.Event()
         plain.wait_for_pin = mode == "cancel"
         result = subprocess.run(
             [".build/library-test", mode, f"{name}:{http_port}"],
@@ -104,8 +128,17 @@ def run(state, server, plain):
             capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, f"{mode}: {result.stderr}"
         assert "pairing PIN:" not in result.stderr
+        if mode in ("read-apps-http", "read-info-http"):
+            assert "HTTP 503" in result.stderr and server.aborted.wait(timeout=2)
         plain.wait_for_pin = server.library = False
-        return [path for path, _ in server.seen]
+        paths = [path for path, _ in server.seen]
+        # Accept either completion order for each initial library load.
+        # Subsequent launch and resume validation must stay in order.
+        if paths and mode != "peer":
+            for index in range(0, loads * 2, 2):
+                assert sorted(paths[index:index + 2]) == ["/applist", "/serverinfo"]
+                paths[index:index + 2] = ["/serverinfo", "/applist"]
+        return paths
 
     key, cert = state / "client.key", state / "client.crt"
     openssl("req", "-x509", "-newkey", "rsa:4096", "-nodes", "-subj", "/CN=Test Client",
@@ -224,6 +257,9 @@ def run(state, server, plain):
     gui_profile.write_bytes(plistlib.dumps(record))
     gui_profile.chmod(0o600)
     assert gui("busy", 11) == library
+    for mode in ("read-both", "read-disconnect", "read-apps-http", "read-info-http", "read-revoked"):
+        assert gui(mode) == library and not plain.seen
+        assert len({query["uuid"][0] for _, query in server.seen}) == 2
     assert set(plistlib.loads(gui_profile.read_bytes())) == {"version", "credential"}
     for order, value in [("quit-stop-first", 1), ("quit-save-first", 0)]:
         assert gui(order) == library
@@ -231,7 +267,7 @@ def run(state, server, plain):
         assert options["relative"] == options["hostAudio"] == value
     assert gui("closing-quit", 42) == library
     # Each of the nine streams refreshes the app list only after its teardown.
-    assert gui("closing", 42) == library * 10
+    assert gui("closing", 42, loads=10) == library * 10
     assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
     assert gui("replaced") == library + ["/applist"]
@@ -240,10 +276,10 @@ def run(state, server, plain):
     assert gui("wake-retry", 42) == library + ["/applist", "/serverinfo", "/resume"] * 2
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
-    assert gui("restored") == library + library
+    assert gui("restored", loads=2) == library + library
     assert gui("adapt-cancel", 42) == library
-    assert gui("adapt-close", 42) == library + library
-    assert gui("adapt-sleep-close", 42) == library + library
+    assert gui("adapt-close", 42, loads=2) == library + library
+    assert gui("adapt-sleep-close", 42, loads=2) == library + library
     assert gui("adapt-sleep", 42) == validated + ["/resume"]
     assert gui("adapt-sleep-early-wake", 42) == validated + ["/resume"]
     assert gui("adapt-replaced", 42) == library + ["/applist"]
@@ -299,7 +335,7 @@ def run(state, server, plain):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.0.1", 0), Sunshine) as server:
+    with tempfile.TemporaryDirectory() as directory, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sunshine) as server:
         state = Path(directory)
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=Test Sunshine",
                 "-keyout", state / "server.key", "-out", state / "server.crt", "-days", "1")
