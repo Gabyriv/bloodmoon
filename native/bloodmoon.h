@@ -69,12 +69,14 @@ typedef struct bloodmoon_Playout {
     uint32_t dry;
     uint64_t last_write;
     uint64_t steady;
+    uint32_t rest;
+    uint32_t repeats;
 } bloodmoon_Playout;
 #if defined(__cplusplus) && (__cplusplus >= 201103L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201103L))
-static_assert(sizeof(bloodmoon_Playout) == 64, "bloodmoon_Playout size mismatch");
+static_assert(sizeof(bloodmoon_Playout) == 72, "bloodmoon_Playout size mismatch");
 static_assert(alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(bloodmoon_Playout) == 64, "bloodmoon_Playout size mismatch");
+_Static_assert(sizeof(bloodmoon_Playout) == 72, "bloodmoon_Playout size mismatch");
 _Static_assert(_Alignof(bloodmoon_Playout) == 8, "bloodmoon_Playout alignment mismatch");
 #endif
 

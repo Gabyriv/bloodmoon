@@ -61,6 +61,12 @@ channels with the same phase and advances the cursor only after reading
 all input. Ordinary pulls still use a direct copy. Video and input run
 independently of this recovery.
 
+Short pauses often come back every few seconds, and each return could run
+the queue dry again. If an allowance of 70 ms or less begins within 30
+seconds of the last one ending, it is released after 30 steady seconds
+instead of two. Pauses are measured in whole device pulls, so one extra pull
+still counts. Larger allowances always use the two seconds.
+
 The pinned core normally clears its queue and asks for a keyframe if 15
 compressed frames are already waiting. At 120 fps, 125 ms of delayed
 delivery can reach this limit. Two [build hooks](../native/moonlight.cmake)

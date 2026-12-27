@@ -15,6 +15,8 @@ pub struct Playout {
     dry: u32 = 0        // device frames since the last producer advance
     last_write: u64 = 0
     steady: u64 = 0     // uninterrupted playback, then fractional catch-up
+    rest: u32 = 1440000 // playback since the last hold ended, up to 30 seconds
+    repeats: u32 = 0    // this hold began less than 30 seconds after the last
 }
 
 @repr(C) @derive(Copy)
@@ -63,6 +65,7 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
     if state.dry >= 1920 && state.underruns >= 2 && (available < request || state.hold > 0) {
         // At least 40 ms without a write. Allow for packet and pull
         // alignment, but cap the retained audio at 160 + 20 ms.
+        if state.hold == 0 { state.repeats = if state.rest < 1440000 { 1 } else { 0 } }
         state.hold = std.num.max(state.hold, state.dry + 960)
     }
 
@@ -88,19 +91,26 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
         state.steady = 0
     } else if state.hold > 0 && state.dry < 960 && skip == 0 {
         // Two steady seconds without a 20 ms interruption. Gradually
-        // shed excess delay instead of cutting a hole in the audio.
+        // shed excess delay instead of cutting a hole in the audio. Wait 30
+        // seconds instead if short pauses came back soon after the last
+        // hold. A pause is measured in whole pulls, so allow one on top of
+        // 70 ms. Larger holds always end after two seconds.
         state.steady += request
-        if state.steady >= 96000 {
+        let settled: u64 = if state.repeats != 0 && state.hold < 3360 + frames { 1440000 } else { 96000 }
+        if state.steady >= settled {
             let left = available - request
             if left <= 1440 {
                 state.hold = 0
                 state.steady = 0
+                state.rest = 0
             } else {
-                let elapsed = state.steady - 96000
+                let elapsed = state.steady - settled
                 span.compress = std.num.min(left - 1440, elapsed / 64).to_u32()
-                state.steady = 96000 + elapsed % 64
+                state.steady = settled + elapsed % 64
             }
         }
+    } else if state.hold == 0 && state.rest < 1440000 {
+        state.rest += frames
     }
     span
 }
@@ -219,6 +229,63 @@ test "repaired audio survives repeated 140 ms gaps and drains only when steady" 
     assert write - read == 1440 && state.hold == 0
     assert state.underruns == 2 && state.trimmed == 5760
     assert std.perf.heap_allocs() == allocs && std.perf.buffer_copies() == copies
+}
+
+test "a small hold lasts longer once short pauses come back" {
+    let state = Playout { capacity: 16384, max_packet: 960, playing: 1, underruns: 2 }
+    let read = 0u64
+    let write = 1920u64
+    for second in 0..210 {
+        // One 50 ms pause, five more every ten seconds, then one much later.
+        let pause: u64 = if second % 10 == 0 && (second <= 50 || second == 200) { 5 } else { 0 }
+        for i in 0u64..100 {
+            if i >= pause { write += if i == pause { (pause + 1) * 480 } else { 480 } }
+            let span = audio_pull(mut state, read, write, 480)
+            read += span.skipped.to_u64() + span.count.to_u64() + span.compress.to_u64()
+        }
+        // An isolated pause releases its hold after two steady seconds.
+        if second == 9 || second == 209 { assert state.hold == 0 && state.repeats == 0 && write - read == 1440 }
+        // The second pause shows that they come back. Its hold covers the rest.
+        if second >= 10 && second < 80 { assert state.hold == 3360 && state.repeats == 1 && state.underruns == 4 }
+        // Thirty clean seconds release it.
+        if second >= 85 && second < 200 { assert state.hold == 0 && write - read == 1440 }
+    }
+    assert state.trimmed == 0
+}
+
+test "a 50 ms pause counts as short with 512-frame pulls" {
+    // They measure it as 53 ms.
+    let state = Playout { capacity: 16384, max_packet: 960, playing: 1, underruns: 2 }
+    let read = 0u64
+    let write = 1920u64
+    for i in 0u64..1000 {
+        // Two pauses of five pulls, about five seconds apart.
+        let step = i % 500
+        if step >= 5 { write += if step == 5 { 3072 } else { 512 } }
+        let span = audio_pull(mut state, read, write, 512)
+        read += span.skipped.to_u64() + span.count.to_u64() + span.compress.to_u64()
+        // Two steady seconds end the first hold, but not the second.
+        if i == 499 { assert state.hold == 0 }
+        if i == 999 { assert state.hold == 3520 && state.repeats == 1 }
+    }
+    assert state.trimmed == 0
+}
+
+test "repeated long pauses never extend a large hold" {
+    let state = Playout { capacity: 16384, max_packet: 960, playing: 1, underruns: 2 }
+    let read = 0u64
+    let write = 1920u64
+    for second in 0..60 {
+        let pause: u64 = if second % 15 == 0 { 14 } else { 0 }
+        for i in 0u64..100 {
+            if i >= pause { write += if i == pause { (pause + 1) * 480 } else { 480 } }
+            let span = audio_pull(mut state, read, write, 480)
+            read += span.skipped.to_u64() + span.count.to_u64() + span.compress.to_u64()
+        }
+        if second % 15 == 1 { assert state.hold > 3360 }
+        if second % 15 >= 12 { assert state.hold == 0 && write - read == 1440 }
+    }
+    assert state.hold == 0 && state.repeats == 1 && state.trimmed == 0
 }
 
 test "a long outage caps protection and never requires a full burst to restart" {
