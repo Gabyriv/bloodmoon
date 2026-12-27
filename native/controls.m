@@ -34,10 +34,13 @@
     bloodmoon_KeyEvent event = bm_key_event(&_keyboard, code, down, flags, repeat);
     if (!event.key) return event.handled;
     if (down && _keyUps[code].key) {
-        // The previous up still couldn't be queued. The host has this
-        // key down already, so don't release it during the new hold.
+        // The host still holds this key. An up/down pair would lose the
+        // new press if only one queue slot has become available.
         _keyUps[code].key = 0;
-    } else if (LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
+        return event.handled;
+    }
+    if (down && _retryKeys) [self retryReleases];
+    if (LiSendKeyboardEvent(event.key, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, event.modifiers)) {
         if (down) _keyboard.down[code] = 0;
         else {
             _keyUps[code] = event;
@@ -89,12 +92,9 @@
 }
 
 - (void)button:(bloodmoon_ButtonChange)change down:(BOOL)down {
-    unsigned bit = 1u << change.button;
-    if (down && (_buttonUps & bit)) {
-        _buttonUps &= ~bit;
-    } else if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
+    if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, change.button)) {
         if (down) return;
-        _buttonUps |= bit;
+        _buttonUps |= 1u << change.button;
     }
     _buttons = change.mask;
 }
@@ -196,8 +196,6 @@
 
 - (BOOL)handleEvent:(NSEvent *)event {
     if (event.window != _window || !_window.keyWindow || !NSApp.active) return NO;
-    if (_buttonUps || (_retryKeys &&
-        (event.type == NSEventTypeKeyDown || event.type == NSEventTypeFlagsChanged))) [self retryReleases];
     switch (event.type) {
         case NSEventTypeFlagsChanged:
             return _controlling && [self syncModifiers:event.modifierFlags changedKey:event.keyCode];
@@ -237,6 +235,7 @@
         case NSEventTypeLeftMouseDragged:
         case NSEventTypeRightMouseDragged:
         case NSEventTypeOtherMouseDragged:
+            if (_buttonUps) [self retryReleases];
             if (_buttonUps) return YES; // Avoid dragging after a failed release.
             if (_relative) {
                 [self moveRelative:event];
@@ -262,6 +261,15 @@
                         event.type == NSEventTypeOtherMouseDown;
             bloodmoon_ButtonChange change = bm_button(_buttons, i, down);
             if (change.button <= 0) return change.button == 0;
+            // Coalesce a re-press before retrying the old release or
+            // spending the last queue slot on an absolute position.
+            unsigned bit = 1u << change.button;
+            if (down && (_buttonUps & bit)) {
+                _buttonUps &= ~bit;
+                _buttons = change.mask;
+                return YES;
+            }
+            if (_buttonUps) [self retryReleases];
             // Never press at a stale coordinate or strand a held button if
             // the position could not be queued.
             if (!_relative && ![self position:pos at:event.timestamp] && down) return YES;

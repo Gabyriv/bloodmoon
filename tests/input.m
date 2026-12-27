@@ -351,6 +351,30 @@ int main(void) {
         assert(buttonEvents == oldButtons && keyEvents == oldKeys);
         [input releaseControl];
         assert(buttonEvents == oldButtons + 1 && keyEvents == oldKeys + 1);
+        // Even if a slot opens just before the re-press, don't consume
+        // it on an up while the new down might still be rejected.
+        for (int relative = 0; relative <= 1; relative++) {
+            assert(mouse(NSEventTypeLeftMouseDown, 480, 360));
+            if (relative) [input toggleRelative];
+            assert(mouse(NSEventTypeRightMouseDown, 480, 360));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+            assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+            failSend = true;
+            assert(mouse(NSEventTypeRightMouseUp, 480, 360));
+            assert(key(NSEventTypeKeyUp, kVK_ANSI_D, 0));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, 0));
+            oldButtons = buttonEvents;
+            oldKeys = keyEvents;
+            sent = positions;
+            failSend = false;
+            assert(mouse(NSEventTypeRightMouseDown, 540, 360));
+            assert(key(NSEventTypeFlagsChanged, kVK_RightShift, shift));
+            assert(key(NSEventTypeKeyDown, kVK_ANSI_D, 0));
+            [input retryReleases];
+            assert(buttonEvents == oldButtons && keyEvents == oldKeys && positions == sent);
+            [input releaseControl];
+            assert(buttonEvents == oldButtons + 1 && keyEvents == oldKeys + 2);
+        }
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }
