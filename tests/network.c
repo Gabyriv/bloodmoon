@@ -182,6 +182,7 @@ int main(void) {
     checkThread("VideoRecv", QOS_CLASS_USER_INTERACTIVE);
     checkThread("VideoDec", QOS_CLASS_USER_INTERACTIVE);
     checkThread("AudioRecv", QOS_CLASS_USER_INTERACTIVE);
+    checkThread("ReqIdrFrame", QOS_CLASS_USER_INTERACTIVE);
     checkThread("InputSend", QOS_CLASS_UTILITY);
     checkQueue(120, 300, 5200, 7, 30);
     checkQueue(120, 8333, 5200, 7, 15);

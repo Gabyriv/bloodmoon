@@ -46,9 +46,11 @@ drops it if the ring is full. The receiver exits before decoder cleanup.
 
 Moonlight names each of its threads on that thread. A
 [build hook](../native/moonlight.cmake) on that call moves `VideoRecv`,
-`VideoDec` and `AudioRecv` to the user-interactive QoS class, so they no
-longer run below another app's user-initiated work. Its other threads stay at
-the default class. Recheck these names before updating moonlight-common-c.
+`VideoDec`, `AudioRecv` and `ReqIdrFrame` to the user-interactive QoS class,
+so they no longer run below another app's user-initiated work. `ReqIdrFrame`
+sends the keyframe request that ends a frozen picture. It sleeps the rest of
+the time. Moonlight’s other threads stay at the default class. Recheck these names
+before updating moonlight-common-c.
 
 The [playout callback](../src/audio.blood) starts with a device pull plus
 10 ms of audio. After one underrun it restarts with 20 ms in reserve and
