@@ -41,6 +41,22 @@ Once the 60 fps run looks smooth, repeat at 120 fps. A late frame can cost
 more than one 8.33 ms refresh. The overlay measures local queue time.
 Measuring button-to-screen delay needs a separate input and display test.
 
+### When the mouse feels inconsistent
+
+Click the video to take control. The first click stays on the Mac. For a
+game that expects relative movement, press **⌘G** if the pointer is still
+visible. Then try **⇧⌘G** to toggle **Raw Mouse Motion** for this stream.
+When macOS provides raw movement, the same physical distance produces
+the same counts at different speeds. Press **⌘I** to release control.
+See [mouse and keyboard timing](#mouse-and-keyboard-timing-in-041) for
+the effect of polling rate on clicks and keys.
+
+In absolute mode, when macOS reports a move past the picture, Bloodmoon
+sends the PC one last position at the edge. This helps you reach a taskbar
+even if the pointer jumped across a black bar or past the window in a
+single move. Further movement and clicks there stay local. If you started a
+drag on the PC, it continues along the edge until you release the button.
+
 ## Setting a link budget
 
 **Link speed** represents available throughput in decimal megabits per second.
@@ -165,6 +181,71 @@ counter filled a virtual display matching each requested size. A guest-only
 egress queue added 20 ms delay and limited throughput to 10 Mbps (usually
 72 packets) or 60 Mbps (220 packets). The Mac and other networks were unchanged.
 
+### Connecting to Sunshine in 0.4.1
+
+Play and Resume can read the app list and host status together. Before
+resuming, Bloodmoon checks the status again if it is more than 100 ms
+old. During encrypted stream setup, the client can open the next TCP
+connection early. It still sends one request at a time.
+
+This test resumed a running synthetic desktop at 1080p120, H.264 and
+7 Mbps with 4K MetalFX. An isolated Sunshine host limited its outgoing
+traffic to 10 Mbps. Each row shows the mean of two trials per build,
+reversing the order for the second pair. The clock started when we ran
+the client. It stopped at the first picture submitted to the renderer,
+before the display showed it.
+
+| Added host delay | Previous client | Faster setup |
+|---|---:|---:|
+| 20 ms | 810 ms | 671 ms |
+| 65 ms | 1,927 ms | 1,416 ms |
+
+In a separate test at 20 ms, the guest discarded the first TCP packet
+of the second setup connection. The handshake took 200 ms with the
+combined changes. Earlier trials without the change took 1.32 s.
+These times cover setup only. They do not predict latency during play.
+
+To model losing the Mac's address, we told the test client the address
+was gone and blocked the old stream's traffic inside the guest. The gap
+between pictures fell from 11.68 s to 6.59 s in one run per build. A
+separate test exposed a tradeoff. When the address came back at 3.81 s,
+the client had already started reconnecting. The next picture arrived at
+5.45 s. A brief pause alone does not trigger this early reconnect.
+
+### Catching up while upscaling in 0.4.1
+
+The first picture after a Wi-Fi pause can already be out of date. When a
+processed 120 fps SDR stream has at least four more frames waiting, the
+Mac can start decoding references while finishing one image on the GPU.
+This helps the next current picture arrive sooner. It cannot shorten the
+network pause itself.
+
+We replayed generated 1080p120 H.264 video at 7 Mbps with simulated
+10 Mbps delivery, a 40 ms round trip and periodic interruptions. The Mac
+used VideoToolbox and MetalFX to produce 4K output for a test renderer.
+Timing starts at the first delivery after each pause and ends at submission
+of a frame at most 25 ms old by its source timestamp. Each run alternated
+the two paths, reversing the order in the next run.
+
+| Pause | Samples per path | Previous median | New median | Previous p95 | New p95 |
+|---|---:|---:|---:|---:|---:|
+| 70 ms | 24 | 14.7 ms | 13.6 ms | 25.8 ms | 19.6 ms |
+| 100 ms | 24 | 17.2 ms | 16.2 ms | 26.1 ms | 26.4 ms |
+| 140 ms | 24 | 24.4 ms | 15.3 ms | 29.3 ms | 19.4 ms |
+| 275 ms | 48 | 33.0 ms | 25.9 ms | 38.1 ms | 32.9 ms |
+| 315 ms | 24 | 36.6 ms | 26.2 ms | 48.9 ms | 39.9 ms |
+
+After a 275 ms pause the first, usually stale, picture arrived in 9.8 ms
+instead of 8.6 ms. With 2 ms of extra GPU wait, 69 of 72 pauses had a
+current picture within 50 ms, up from 31. Adding 5 ms overwhelmed both
+paths. In 37 of 48 cases the new path still had no current picture after
+300 ms. The old path missed that deadline 46 times.
+
+The 315 ms row uses runs without missed refresh ticks. Under heavy CPU
+load, three other runs missed 71 to 129 ticks each and overflowed the queue
+two or three times. These tests use a simulated link and renderer. The
+screen and input devices add their own delays.
+
 ### Time to a current picture after a pause
 
 The first picture after a pause may still show old action. In the
@@ -191,6 +272,66 @@ varied in repeat tests. Without pauses, the builds submitted 119.7 and
 119.8 fps respectively. Overlapping reference
 decodes helps the Mac catch up when the complete frames are already
 waiting. It cannot restore missing packets or fill a gap in delivery.
+
+### Longer interruptions on a 10 Mbps link in 0.4.1
+
+If a burst overflows the queue of complete video frames, the decoder can
+lose its references and need a new keyframe from the host. That round trip
+costs more on a slower route. Bloodmoon now lets a fast decoder keep up to
+40 frames at 120 fps or 20 at 60 fps during a burst when the measured round
+trip is at least 40 ms. It starts decoding immediately. The
+[queue limits](architecture.md) still apply to large and fragmented frames.
+
+To isolate this change we used the same decoder in both builds, a generated
+1080p H.264 pan at 7 Mbps and MetalFX output at 4K. The guest limited the
+link to 10 Mbps and added the one-way delay shown below. A test hook paused
+the Mac receiver every 524 ms after three seconds. Audio and input were off.
+Each cell gives the median recovery time in two 13-second runs with the
+build order reversed. Each run had 19 complete pauses. As above, timing
+starts when delivery resumes and ends at a submission within 25 ms of normal.
+
+| Source | Guest delay | Pause | Previous limits | With burst headroom |
+|---|---:|---:|---:|---:|
+| 120 fps | 45 ms | 275 ms | 69.8, 68.9 ms | 27.2, 24.9 ms |
+| 120 fps | 65 ms | 315 ms | 89.8, 89.1 ms | 33.6, 32.9 ms |
+| 60 fps | 65 ms | 275 ms | 107.4, 105.1 ms | 22.6, 22.2 ms |
+
+Each run went from 19 queue overflows to zero. Both builds reported zero
+packet gaps. The pause itself remains visible. At 65 ms guest delay, a
+355 ms pause still overflowed both queues. Recovery took about 89 ms in
+both builds. With steady delivery, both received 119.7 fps at 120 fps.
+If the decoder slows down abruptly, its recent speed can overestimate
+what it can handle, which can delay recovery.
+
+### Reconnecting at a lower rate in 0.4.1
+
+On a 10 Mbps link, the **Adapt bitrate** option can lower the request
+from 7 to 5.25 to 3.938 Mbps. Bloodmoon needs a new stream each time.
+Reducing the wait after teardown by half a second shortened that gap.
+
+We used an isolated Sunshine host with a generated motion pattern. The
+test requested H.264 at 120 fps and triggered both reductions in each run.
+The table shows the median time between the last frame submitted to the
+renderer at one rate and the first at the next. It excludes display scanout.
+
+| Delay added to traffic from the host | Video setting | Changes per build | Previous wait | Shorter wait |
+|---|---|---:|---:|---:|
+| 1 ms | Fixed 1080p | 4 | 1,182 ms | 690 ms |
+| 20 ms | Auto and 4K MetalFX | 6 | 1,759 ms | 1,209 ms |
+| 65 ms | Auto and 4K MetalFX | 4 | 2,911 ms | 2,430 ms |
+
+All 28 reductions resumed video. A separate loopback test delayed the app
+list and host status by 350 ms each. Cancelling before or during either
+check stopped recovery before the client sent a resume request.
+
+### Recovering after packet loss on a busy Mac in 0.4.1
+
+The worker that requests a fresh frame after a lost packet now runs at the
+same priority as the media threads. Four paired loopback tests at 120 fps
+and 5 ms round trips kept all 18 cores busy for 1.4 seconds at a time.
+The 95th percentile for a request to reach the host fell from 25.7 to
+8.6 ms. The gap between good frames fell from 42.4 to 25.8 ms at the same
+percentile. With idle cores, the median gap was about 26 ms either way.
 
 ### Recovery after a Wi-Fi pause in 0.4.0
 
@@ -286,6 +427,90 @@ the lab's software H.264 encoder. A hardware encoder needs its own test.
 
 The counters measure renderer submissions. They cannot establish how many
 distinct frames reached the panel or how sharp a game will look.
+
+### Starting audio on Sunshine in 0.4.1
+
+Bloodmoon requests audio as soon as the handshake succeeds. If packets
+have already queued, it drains the initial burst and starts playback with
+a complete group. The [receiver](architecture.md) keeps Moonlight’s
+original startup behavior for GeForce Experience.
+
+The test used a continuous tone, a generated 1080p120 scene at 7 Mbps,
+MetalFX output at 4K and a 10 Mbps limit. We measured from the start of
+the streaming handshake to the first block with sound in a simulated
+48 kHz stereo device. Each read took 240 frames. Here are the medians
+from four pairs per row, alternating which build ran first.
+
+| Added delay from the host | Previous start | Earlier request |
+|---|---:|---:|
+| 1 ms | 1,049 ms | 72 ms |
+| 20 ms | 1,184 ms | 376 ms |
+| 65 ms | 1,509 ms | 1,048 ms |
+
+With 20 ms of delay and packets arriving in 40 ms batches, the first two
+seconds had 52 cutouts before and 10 after, across 12 streams per build.
+Six used 240 frames per read and six used 512. Whole runs had 52 and 16
+cutouts respectively.
+
+There is a timing tradeoff. In a separate test with the same bursts, we
+matched changes in the tone to flashes in the submitted picture. The 95th
+percentile of the absolute difference rose from 23 to 38 ms with 240-frame
+reads and from 27 to 52 ms with 512-frame reads. These times exclude the
+speakers and panel. They describe startup and the next few seconds.
+
+### Audio drift and stalls in 0.4.1
+
+The buffer now responds to repeated short pauses. In a 126-second
+simulation with a 50 ms pause every five seconds, cutouts fell from 25
+to 4 and average buffering grew by 11 ms. With 45 ms pauses, cutouts
+fell from 21 to 5 and buffering grew by 8 ms. This test isolated the
+buffer change before the clock corrections below.
+
+Small differences between the sender and output device clocks can drain
+or fill a healthy audio queue. In a four-hour simulation with 5 ms packets
+and 512-frame stereo pulls, a host clock 0.005% fast caused 35 abrupt trims.
+At 0.005% slow the queue ran dry 23 times and inserted 733 ms of silence.
+With small rate corrections, both runs finished without a trim or underrun.
+
+The effect on an unstable connection varies. Across 19,280 simulated traces
+with interruptions, 4,993 had less silence, 13,904 were unchanged and 383
+had more. A separate review found one eight-minute run with 104 ms more
+silence. These were synthetic timing tests. They cannot establish how a
+game sounds or whether its audio and video stay in sync.
+
+### Mouse and keyboard timing in 0.4.1
+
+With a high polling rate, the input sender used to spend up to a
+millisecond waiting for more movement with a click or key already queued.
+In 0.4.1 either event wakes it. With 2,000 synthetic moves per second,
+the 95th percentile for a click to reach the local transport went from
+about 1.49 ms to under 0.01 ms. For a key it fell from 1.25 to 0.013 ms.
+Each figure is the median over two absolute and two relative runs. The
+click suite sent 3.7% more movement packets and the key suite sent 2.6%
+more. At 500 and 1,000 Hz, ordinary input already took about 0.01 ms.
+These measurements exclude the network, host and display.
+
+A second test followed every click and key change through Moonlight's
+ENet transport to a receiver on the same Mac. It compared the original
+batching waits with both wakeups enabled. Movement continued throughout
+each run. The table shows the median of four runs' 95th percentiles,
+with two absolute and two relative runs at each mouse polling rate.
+
+| Mouse polling rate | Previous wait | With click and key wakeups |
+|---|---:|---:|
+| 500 Hz | 0.112 ms | 0.111 ms |
+| 1,000 Hz | 0.118 ms | 0.122 ms |
+| 2,000 Hz | 1.266 ms | 0.114 ms |
+| 4,000 Hz | 1.251 ms | 0.114 ms |
+| 8,000 Hz | 1.210 ms | 0.089 ms |
+
+Both builds delivered all 644 key changes, 632 button changes and 62,000
+movement samples, including movements sent together in one packet.
+At 1,000 Hz, movement timing varied enough to warrant 20 more pairs of
+runs. Of 24,000 moves per build, 1,373 took at least 1 ms before the
+change and 723 afterward. Total input packets rose by 2.1% in this set.
+Loopback timing excludes the trip to the PC, the game and physical
+display refresh.
 
 ### Recurring Wi-Fi pauses in 0.3.1
 

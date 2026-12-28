@@ -74,15 +74,28 @@ Bloodmoon remembers video quality, **View only**, **Relative mouse** and
 before changing these options. Relative mouse takes effect when you click
 to take control. You can also change it with **⌘G** while playing.
 
-If the Mac loses the network address a stream uses, such as when you unplug a dock,
-and can still reach the computer another way, the app reconnects after about 3
-seconds. After any network interruption, it tries to resume the same app after
-a second. If it can’t reach the computer, it looks again twice a second during
-the first 32 seconds. After that, or if the computer answers but the stream
-doesn’t start, it tries again after 2, 4 and 8 seconds. Stable playback for 15
-seconds starts the count over. Sleep releases input and pauses recovery until the Mac wakes. Use
-**Cancel** to stop retrying. A different active app, changed pairing or
-closed session stops recovery. Click the video again to take control.
+After a network interruption, Bloodmoon waits one second after the stream
+stops before trying to resume the same app. If the Mac loses the address
+it was using, for example when you unplug a dock, the client can start
+reconnecting sooner. It checks that the address is gone and the host
+answers on a new connection. It leaves the old stream only after three
+seconds without pictures and at least 15 seconds of playback.
+
+For the first 32 seconds of normal recovery, Bloodmoon checks again after
+half a second if the computer refuses a connection. A silent computer
+gets up to five seconds to answer each check. After this window, or if the
+computer answers but the stream fails to start, the retry delays are 2, 4
+and 8 seconds. Stable playback for 15 seconds resets the count.
+
+If you close the player while it connects, Sunshine may take a few seconds
+to clear the old setup. Press **Play** or **Resume** to try again. If the
+same app is running and encrypted setup fails again within ten seconds,
+Bloodmoon waits once for Sunshine to clear it before trying to resume.
+Closing the player by itself never schedules this retry.
+
+Use **Cancel** to stop retrying. Sleep releases input and pauses recovery
+until the Mac wakes. Bloodmoon checks the pairing and running app before
+each resume. Click the video again to take control.
 
 Discovery listens for `_nvstream._tcp` on the local network until you select
 **Stop Searching** or quit. An advertisement supplies an address and a port.
@@ -148,8 +161,9 @@ To check a paired computer that already has Desktop running, use
   Choosing a fixed resolution keeps that size even under a tight budget.
   The quality panel flags settings likely to blur in motion.
 - **Adapt bitrate** is off by default and available in the Mac app with a
-  link speed selected. After sustained loss it briefly disconnects and tries
-  to resume the same app at a lower rate. Auto resolution may then choose a
+  link speed selected. After sustained loss the stream disconnects. Half a
+  second after it stops, Bloodmoon checks whether it can resume the same
+  app at a lower rate. Auto resolution may then choose a
   smaller source at the same FPS. This can happen twice per session.
   Click to take control again. **Cancel** stops the resume. The saved rate
   stays unchanged. With a budget and `--stats`, the CLI suggests a lower rate
