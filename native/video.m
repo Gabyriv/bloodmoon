@@ -52,10 +52,11 @@ enum { MaxReferences = 6, MaxReferenceBytes = 128 * 1024 };
 static unsigned references;
 static double referenceTime;
 static _Atomic unsigned completedReferences;
-// The serial decoder does the output work, or a background queue for the
-// image a hidden window left behind. Held during a GPU pass, so the main
-// thread takes it only to attach and detach. Before detaching, the session
-// queue's reset has already waited for a pass in progress.
+// The serial decoder does the output work, or its overlap queue during a deep
+// burst, or a background queue for the image a hidden window left behind.
+// Held during a GPU pass, so the main thread takes it only to attach and
+// detach. Before detaching, the session queue's reset has already waited for
+// a pass in progress.
 static pthread_mutex_t outputLock = PTHREAD_MUTEX_INITIALIZER;
 static BMUpscaler *upscaler;
 static CMVideoFormatDescriptionRef outputFormat;
@@ -69,6 +70,12 @@ static _Atomic bool hidden, hasDeferred;
 static _Atomic uint64_t outputRequest;
 static uint64_t requests;
 static double lastOutput;
+// Only the serial decoder starts and joins the overlapped output, so one at
+// most is in flight. It never holds outputLock while joining.
+static dispatch_queue_t overlapQueue;
+static dispatch_semaphore_t overlapDone;
+static bool overlapping;
+static int overlapStatus; // Written before the signal, read after the wait.
 
 void bm_video_input(uint32_t number, uint64_t receivedUs, uint64_t readyUs, int pending) {
     inputNumber = number;
@@ -226,7 +233,7 @@ void bm_video_cancel_wait(void) {
     os_unfair_lock_unlock(&handoff);
 }
 
-enum { OutputBusy = 1, OutputSkipped };
+enum { OutputBusy = 1 };
 static int processImage(CVPixelBufferRef image, bool hdr, bool allowPair, uint32_t number);
 
 static void outputDeferred(uint64_t owner, uint64_t request) {
@@ -357,7 +364,17 @@ static bool finishReferences(void) {
     return true;
 }
 
+// Every later picture joins first, except a reference in a batch. A failure
+// then takes the same keyframe recovery path as a synchronous one.
+static bool finishOutput(void) {
+    if (!overlapping) return true;
+    dispatch_semaphore_wait(overlapDone, DISPATCH_TIME_FOREVER);
+    overlapping = false;
+    return !overlapStatus;
+}
+
 void bm_video_reset(void) {
+    finishOutput();
     inputStart = 0;
     atomic_store(&decodeHistory, 0);
     if (decoder) {
@@ -419,6 +436,42 @@ static int queueImage(CVPixelBufferRef image, bool allowPair, uint32_t number) {
     return 0;
 }
 
+// Call with outputLock.
+static int outputImage(CVPixelBufferRef image, bool hdr, bool allowPair, uint32_t number) {
+    int status = processImage(image, hdr, allowPair, number);
+    if (status && status != OutputBusy) return status;
+    atomic_fetch_add(&decoded, 1);
+    // Only a queued frame replaces the image kept for the window's
+    // return. The host may pause after one that was skipped.
+    if (!status) setDeferred(NULL, 0, true);
+    else {
+        atomic_fetch_add(&dropped, 1);
+        atomic_fetch_add(&surfaceDrops, 1);
+        if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Pool busy", "frame %u", number);
+    }
+    return 0;
+}
+
+static void startOutput(CVPixelBufferRef image, bool allowPair) {
+    if (!overlapQueue) {
+        overlapDone = dispatch_semaphore_create(0);
+        overlapQueue = dispatch_queue_create("io.github.gabyriv.Bloodmoon.output",
+            dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
+    }
+    uint32_t number = inputNumber;
+    CFRetain(image);
+    overlapping = true;
+    dispatch_async(overlapQueue, ^{
+        @autoreleasepool {
+            pthread_mutex_lock(&outputLock);
+            overlapStatus = outputImage(image, false, allowPair, number);
+            pthread_mutex_unlock(&outputLock);
+        }
+        CFRelease(image);
+        dispatch_semaphore_signal(overlapDone);
+    });
+}
+
 static int queueDecoded(CVPixelBufferRef image, bool hdr) {
     // Every encoded reference has reached VideoToolbox. Skip only output
     // work when the serial decoder already has newer complete units.
@@ -426,37 +479,35 @@ static int queueDecoded(CVPixelBufferRef image, bool hdr) {
     if (action == bloodmoon_CatchUpAction_Skip) {
         atomic_fetch_add(&dropped, 1);
         atomic_fetch_add(&catchUpDrops, 1);
+        atomic_fetch_add(&decoded, 1);
         if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Catch up",
                                              "frame %u pending %d", inputNumber, inputPending);
-        return OutputSkipped;
+        return 0;
     }
     bool allowPair = action == bloodmoon_CatchUpAction_Normal;
     SS_HDR_METADATA metadata;
     bm_tag_image(image, hdr, hdr && LiGetHdrMetadata(&metadata) ? &metadata : NULL);
-    int status = processImage(image, hdr, allowPair, inputNumber);
-    if (status != OutputBusy) return status;
-    atomic_fetch_add(&dropped, 1);
-    atomic_fetch_add(&surfaceDrops, 1);
-    if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Pool busy", "frame %u", inputNumber);
-    return OutputSkipped;
+    // Read the queue again: a burst often arrives while its first picture
+    // decodes. With more than three newer units, the next one can start a
+    // reference batch while the GPU works on this image.
+    if (upscaler && !hdr && streamRate == 120 && LiGetPendingVideoFrames() > 3) {
+        startOutput(image, allowPair);
+        return 0;
+    }
+    return outputImage(image, hdr, allowPair, inputNumber);
 }
 
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr) {
+    if (!finishOutput()) return -1;
     pthread_mutex_lock(&outputLock);
     int status = 0;
     // HDR and unprocessed streams have no GPU work to save.
     if (upscaler && !hdr && atomic_load(&hidden)) {
         bm_tag_image(image, false, NULL);
         setDeferred(image, inputNumber, true);
+        atomic_fetch_add(&decoded, 1);
         if (timeline) os_signpost_event_emit(timeline, OS_SIGNPOST_ID_EXCLUSIVE, "Hidden", "frame %u", inputNumber);
-    } else {
-        status = queueDecoded(image, hdr);
-        // Only a queued frame replaces the image kept for the window's
-        // return. The host may pause after one that was skipped.
-        if (!status) setDeferred(NULL, 0, true);
-        if (status == OutputSkipped) status = 0;
-    }
-    if (!status) atomic_fetch_add(&decoded, 1);
+    } else status = queueDecoded(image, hdr);
     pthread_mutex_unlock(&outputLock);
     return status;
 }
@@ -568,7 +619,7 @@ int bm_video_decode(const uint8_t *config, size_t configLength, const uint8_t *s
         if (keyframe) {
             // A fresh keyframe can recover a failed batch immediately,
             // even if its parameter sets match the old session.
-            if (!finishReferences()) bm_video_reset();
+            if (!finishReferences() || !finishOutput()) bm_video_reset();
             CMVideoFormatDescriptionRef next = bm_create_format(format, width, height, config, configLength,
                                                                sps, spsLength, pps, ppsLength);
             int result = configure(next);

@@ -7,7 +7,8 @@
 #ifdef __OBJC__
 #import <CoreMedia/CoreMedia.h>
 @class AVSampleBufferDisplayLayer, BMUpscaler;
-// Decoder completion borrows this surface and publishes a display sample.
+// Decoder completion borrows this surface and publishes a display sample. In
+// a deep burst it can return first. The next call then reports a failure.
 int bm_video_queue_image(CVPixelBufferRef image, bool hdr);
 // Main thread only. Attach before starting Moonlight, detach after it stops.
 void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler);

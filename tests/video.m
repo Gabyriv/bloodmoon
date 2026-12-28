@@ -109,6 +109,10 @@ bool LiGetHdrMetadata(PSS_HDR_METADATA metadata) {
     return false;
 }
 
+// Complete units that arrived by the time a picture is decoded.
+static _Atomic int arrived;
+int LiGetPendingVideoFrames(void) { return atomic_load(&arrived); }
+
 @interface TestRenderer : NSObject
 @property BOOL ready, needsFlush, rejectNext, failed;
 @property int count, flushes;
@@ -325,12 +329,18 @@ static void runHeldWork(void) {
 // Set both to stop inside an output pass.
 @property (atomic) dispatch_semaphore_t entered, gate;
 @property (atomic) CVPixelBufferRef source;
+// The last pass ran on the thread that decodes in most of these tests.
+@property (atomic) BOOL direct;
 @end
 
-@implementation CountingScaler
+@implementation CountingScaler {
+    _Atomic int _running;
+}
 - (CVPixelBufferRef)copyOutput:(CVPixelBufferRef)source busy:(BOOL *)busy {
     *busy = self.full;
+    self.direct = NSThread.isMainThread;
     if (*busy) return NULL;
+    assert(!atomic_fetch_add(&_running, 1));
     if (self.gate) {
         dispatch_semaphore_signal(self.entered);
         dispatch_semaphore_wait(self.gate, DISPATCH_TIME_FOREVER);
@@ -341,6 +351,7 @@ static void runHeldWork(void) {
     if (number) CVBufferSetAttachment(output, CFSTR("frame"), (__bridge CFTypeRef)number, kCVAttachmentMode_ShouldNotPropagate);
     self.outputs++;
     self.source = source;
+    atomic_fetch_sub(&_running, 1);
     return output;
 }
 @end
@@ -608,10 +619,13 @@ static void *decodeFrames(void *unused) {
         assert(!CVPixelBufferCreate(NULL, 128, 128, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL, &image));
         CVBufferSetAttachment(image, CFSTR("frame"), (__bridge CFTypeRef)@(i), kCVAttachmentMode_ShouldNotPropagate);
         bm_video_input(i, 0, 0, 0);
+        // About half of these overlap the next one.
+        atomic_store(&arrived, i % 8);
         assert(!bm_video_queue_image(image, false));
         CFRelease(image);
         usleep(2000);
     }
+    atomic_store(&arrived, 0);
     return NULL;
 }
 
@@ -640,6 +654,178 @@ static void checkVisibilityChanges(void) {
     bm_video_reset();
     bm_video_attach(nil, nil);
     puts("PASS: frame order and current image across visibility changes");
+}
+
+typedef struct {
+    CVPixelBufferRef image;
+    bool hdr;
+    _Atomic bool finished;
+} Next;
+
+static void *queueNext(void *context) {
+    Next *next = context;
+    assert(!bm_video_queue_image(next->image, next->hdr));
+    atomic_store(&next->finished, true);
+    return NULL;
+}
+
+// Queue an image whose output pass stops inside the GPU work.
+static CountingScaler *overlapSession(TestRenderer *sink, CVPixelBufferRef image) {
+    static STREAM_CONFIGURATION cfg = {.fps = 120, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    CountingScaler *scaler = [CountingScaler new];
+    scaler.entered = dispatch_semaphore_create(0);
+    scaler.gate = dispatch_semaphore_create(0);
+    bm_video_attach((id)sink, scaler);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    atomic_store(&arrived, 4);
+    assert(!bm_video_queue_image(image, false));
+    atomic_store(&arrived, 0);
+    dispatch_semaphore_wait(scaler.entered, DISPATCH_TIME_FOREVER);
+    return scaler;
+}
+
+// A deep burst leaves one GPU pass running while the decoder goes on. No
+// later image, window change, reset or disconnect may get ahead of it.
+static void checkOverlap(void) {
+    CVPixelBufferRef a = NULL, b = NULL, large = NULL;
+    OSType format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &a));
+    assert(!CVPixelBufferCreate(NULL, 128, 128, format, NULL, &b));
+    assert(!CVPixelBufferCreate(NULL, 256, 128, format, NULL, &large));
+    TestRenderer *sink = [TestRenderer new];
+    sink.ready = YES;
+
+    // Overlap only processed SDR at 120 fps with more than three newer units.
+    const struct { int fps, newer; bool overlaps; } cases[] = {{120, 0, false}, {120, 3, false}, {60, 30, false}, {120, 4, true}};
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CountingScaler *scaler = [CountingScaler new];
+        STREAM_CONFIGURATION cfg = {.fps = cases[i].fps, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+        bm_video_attach((id)sink, scaler);
+        assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, cfg.fps, &cfg, 0));
+        atomic_store(&arrived, cases[i].newer);
+        assert(!bm_video_queue_image(a, false));
+        bm_video_reset();
+        assert(scaler.outputs == 1 && scaler.direct == !cases[i].overlaps && bm_video_decoded() == 1);
+        CFRelease(bm_video_take());
+        assert(!bm_video_queue_image(b, true) && scaler.outputs == 1);
+        CMSampleBufferRef frame = bm_video_take();
+        assert(CMSampleBufferGetImageBuffer(frame) == b);
+        CFRelease(frame);
+        bm_video_set_hidden(true);
+        assert(!bm_video_queue_image(a, false) && scaler.outputs == 1);
+        bm_video_reset();
+    }
+
+    // The next image waits, whether it is processed, HDR, another size or
+    // kept for a hidden window. The earlier output never replaces it.
+    enum { Processed, HDR, Size, Hidden, Cases };
+    for (int i = 0; i < Cases; i++) {
+        int count = sink.count;
+        CountingScaler *scaler = overlapSession(sink, a);
+        assert(!bm_video_decoded() && !bm_video_take());
+        if (i == Hidden) bm_video_set_hidden(true);
+        Next next = {.image = i == Size ? large : b, .hdr = i == HDR};
+        pthread_t thread;
+        assert(!pthread_create(&thread, NULL, queueNext, &next));
+        runMain(0.02);
+        assert(!atomic_load(&next.finished) && !scaler.outputs);
+        dispatch_semaphore_t gate = scaler.gate;
+        scaler.gate = nil;
+        dispatch_semaphore_signal(gate);
+        assert(!pthread_join(thread, NULL) && bm_video_decoded() == 2);
+        assert(scaler.outputs == (i == Processed || i == Size ? 2 : 1));
+        bm_video_present(0);
+        assert(shows(sink, count + 1));
+        assert(i == HDR ? sink.received == b : scaler.source == next.image);
+        assert(!bm_video_take() && bm_video_dropped() == 1 && !bm_video_pacing().hiddenSkips);
+        bm_video_reset();
+    }
+
+    // A request for the image kept while hidden cannot join a running pass.
+    CountingScaler *scaler = [CountingScaler new];
+    scaler.entered = dispatch_semaphore_create(0);
+    scaler.gate = dispatch_semaphore_create(0);
+    STREAM_CONFIGURATION cfg = {.fps = 120, .width = 128, .height = 128, .supportedVideoFormats = VIDEO_FORMAT_H264};
+    bm_video_attach((id)sink, scaler);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    bm_video_set_hidden(true);
+    assert(!bm_video_queue_image(a, false));
+    atomic_store(&holdWork, true);
+    bm_video_set_hidden(false);
+    atomic_store(&holdWork, false);
+    atomic_store(&arrived, 4);
+    assert(!bm_video_queue_image(b, false));
+    atomic_store(&arrived, 0);
+    dispatch_semaphore_wait(scaler.entered, DISPATCH_TIME_FOREVER);
+    int count = sink.count;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), heldWork);
+    heldWork = nil;
+    runMain(0.02);
+    assert(sink.count == count && !scaler.outputs);
+    dispatch_semaphore_signal(scaler.gate);
+    assert(shows(sink, count + 1) && scaler.outputs == 1 && scaler.source == b);
+    assert(bm_video_pacing().hiddenSkips == 1 && !bm_video_take());
+    bm_video_reset();
+
+    // An armed refresh wakes for the finished output, unless cancelled.
+    for (int cancel = 0; cancel < 2; cancel++) {
+        scaler = overlapSession(sink, a);
+        dispatch_semaphore_signal(scaler.gate);
+        bm_video_reset();
+        bm_video_present(0);
+        count = sink.count;
+        atomic_store(&arrived, 4);
+        assert(!bm_video_queue_image(b, false));
+        atomic_store(&arrived, 0);
+        dispatch_semaphore_wait(scaler.entered, DISPATCH_TIME_FOREVER);
+        bm_video_present(CACurrentMediaTime() + 0.5);
+        if (cancel) bm_video_cancel_wait();
+        dispatch_semaphore_signal(scaler.gate);
+        bm_video_reset();
+        runMain(0.02);
+        assert(sink.count == count + !cancel);
+    }
+
+    // A full pool and a failed processor behave as in the direct path.
+    scaler = [CountingScaler new];
+    scaler.full = YES;
+    bm_video_attach((id)sink, scaler);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    atomic_store(&arrived, 4);
+    for (int i = 0; i < 4; i++) assert(!bm_video_queue_image(a, false));
+    bm_video_reset();
+    assert(bm_video_pacing().surfaceDrops == 3 && bm_video_dropped() == 3 && bm_video_decoded() == 4);
+    bm_video_present(0);
+    assert(sink.received == a && !bm_video_processed());
+    FailingScaler *failed = [FailingScaler new];
+    bm_video_attach((id)sink, failed);
+    assert(!bm_video_setup(VIDEO_FORMAT_H264, 128, 128, 120, &cfg, 0));
+    assert(!bm_video_queue_image(a, false) && !bm_video_queue_image(b, false));
+    atomic_store(&arrived, 0);
+    bm_video_present(0);
+    assert(sink.received == b && failed.attempts == 1 && bm_video_decoded() == 2);
+
+    // The session queue's reset waits for the pass and the main thread does
+    // not. Detaching then leaves nothing to show or run.
+    count = sink.count;
+    scaler = overlapSession(sink, a);
+    bm_video_cancel_wait();
+    _Atomic bool finished = false;
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, resetVideo, &finished));
+    runMain(0.02);
+    assert(!atomic_load(&finished));
+    long retained = CFGetRetainCount(a);
+    dispatch_semaphore_signal(scaler.gate);
+    assert(!pthread_join(thread, NULL) && atomic_load(&finished));
+    assert(CFGetRetainCount(a) == retained - 1);
+    bm_video_attach(nil, nil);
+    runMain(0.02);
+    assert(sink.count == count && !bm_video_take());
+    CFRelease(a);
+    CFRelease(b);
+    CFRelease(large);
+    puts("PASS: one overlapped output, its order, window changes, failures and teardown");
 }
 
 static void checkDetail(void) {
@@ -792,6 +978,7 @@ int main(void) {
         checkKeptImage();
         checkSessions();
         checkVisibilityChanges();
+        checkOverlap();
         checkDetail();
         checkUpscale();
         puts("PASS: AV1 configuration, HDR10 metadata, SDR transitions and busy renderer recovery");
