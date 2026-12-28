@@ -331,6 +331,17 @@ waits of at most 25 ms. Each wait keeps its original overall deadline.
 The worker owns its socket until cleanup. A thread-local flag confines
 this behavior to the handshake.
 
+Moonlight sends seven RTSP requests in order, each on a new TCP connection.
+With Sunshine, the worker starts the next connection as soon as it has the
+current one, so only the first adds a round trip. Sunshine gives a socket its
+launch session on accept and sets no limit on how long it may stay idle. The
+worker uses this spare only if it is connected, has nothing to read and is
+under a second old. Otherwise it closes it before sending anything and calls
+the core's connect, with its errors, retries and time limit. A request that
+was sent is never sent again. No connection is opened after the one for PLAY,
+and none outlives the handshake. Other hosts get one connection at a time.
+Recheck the number of requests when updating Moonlight.
+
 Moonlight sends its first audio ping during SETUP and repeats it every 500 ms.
 Sunshine only registers the session at ANNOUNCE, ignores earlier pings and
 captures no sound until one matches. The core also discards the first 500 ms of

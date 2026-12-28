@@ -1,6 +1,14 @@
 #include "network.h"
 #include "video.h"
-#include <PlatformSockets.h>
+#include <poll.h>
+// The core's own connectTcpSocket, with its waits hooked as in its build.
+extern int bm_socket_poll(struct pollfd *, nfds_t, int);
+#define poll bm_socket_poll
+#define setSocketNonBlocking coreNonBlocking
+#include <PlatformSockets.c>
+#undef setSocketNonBlocking
+#undef poll
+#include <dlfcn.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_var.h>
@@ -13,13 +21,17 @@
 #include <stdio.h>
 
 extern int bm_rtsp_handshake(PSERVER_INFORMATION);
-extern int bm_socket_poll(struct pollfd *, nfds_t, int);
 extern void bm_rtsp_retry_wait(uint32_t);
+extern SOCKET bm_rtsp_connect(struct sockaddr_storage *, SOCKADDR_LEN, unsigned short, int);
 extern uint32_t bm_local_mtu(const struct ifaddrs *, const struct sockaddr_storage *);
 STREAM_CONFIGURATION StreamConfig;
 struct sockaddr_storage LocalAddr;
 atomic_bool ConnectionInterrupted;
+struct sockaddr_storage RemoteAddr;
+SOCKADDR_LEN AddrLen;
+uint16_t RtspPortNumber;
 int AppVersionQuad[4];
+LiLogMessage LogMessageCb;
 static int pairFds[2], handshakeResult = 27;
 static bool rtpReady;
 void bm_rtp_ready(bool value) { rtpReady = value; }
@@ -71,9 +83,184 @@ static void *interrupt(void *unused) {
     return NULL;
 }
 
+// A host for the handshake's connections. Unless it is Serial, it waits for the
+// one opened ahead before it answers. It then closes (Drop), aborts (Reset) or
+// talks on (Hello) that spare, or answers so late (Slow) that it is too old.
+// Or a call on this Mac fails: the spare has an error (Broken), its error can't
+// be read (Unknown), or it can't stop (Stuck) or start (Blocking) blocking.
+enum { Requests = 7 };
+typedef enum { Async, Serial, Drop, Reset, Hello, Refused, Silent, Slow, Broken, Unknown, Stuck,
+               Blocking, GFE, Fail, Interrupt, Cases } Case;
+static Case mode;
+static int listener, requests, accepted, connects, idleAtEnd, spareFd;
+static uint64_t clockOffset;
+
+uint64_t clock_gettime_nsec_np(clockid_t id) {
+    struct timespec now;
+    clock_gettime(id, &now);
+    return now.tv_sec * 1000000000ull + now.tv_nsec + clockOffset;
+}
+
+// Fail the first attempt to open each spare without the host's help.
+int connect(int fd, const struct sockaddr *address, socklen_t length) {
+    static int (*real)(int, const struct sockaddr *, socklen_t);
+    if (!real) real = (typeof(real))dlsym(RTLD_NEXT, "connect");
+    struct sockaddr_in other = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof(other);
+    spareFd = ++connects % 2 ? -1 : fd; // The next socket can reuse its number.
+    if (connects % 2 == 0 && mode == Refused) {
+        other.sin_port = htons(1); // Reserved, so nothing listens there.
+        return real(fd, (struct sockaddr *)&other, size);
+    }
+    if (connects % 2 == 0 && mode == Silent) { // Bound without listening, so never answered.
+        static int silent;
+        if (!silent) {
+            silent = socket(AF_INET, SOCK_STREAM, 0);
+            assert(!bind(silent, (struct sockaddr *)&other, size));
+        }
+        assert(!getsockname(silent, (struct sockaddr *)&other, &size));
+        return real(fd, (struct sockaddr *)&other, size);
+    }
+    return real(fd, address, length);
+}
+
+int getsockopt(int fd, int level, int name, void *value, socklen_t *size) {
+    static int (*real)(int, int, int, void *, socklen_t *);
+    if (!real) real = (typeof(real))dlsym(RTLD_NEXT, "getsockopt");
+    bool failing = (mode == Broken || mode == Unknown) && fd == spareFd && level == SOL_SOCKET && name == SO_ERROR;
+    if (failing && mode == Unknown) {
+        errno = EINVAL;
+        return -1;
+    }
+    int result = real(fd, level, name, value, size);
+    if (failing) *(int *)value = ECONNRESET;
+    return result;
+}
+
+// Only the spare gets here. The core's connect uses its own copy above.
+int setSocketNonBlocking(SOCKET s, bool enabled) {
+    if (mode == (enabled ? Blocking : Stuck)) return -1;
+    return coreNonBlocking(s, enabled);
+}
+
+static bool readable(int fd, int timeout) {
+    struct pollfd wait = {.fd = fd, .events = POLLIN};
+    return poll(&wait, 1, timeout) == 1;
+}
+
+static int acceptOne(void) {
+    assert(readable(listener, 2000));
+    int fd = accept(listener, NULL, NULL);
+    assert(fd >= 0);
+    accepted++;
+    return fd;
+}
+
+static void *serve(void *unused) {
+    (void)unused;
+    int next = -1, last = mode == Fail || mode == Interrupt ? 3 : Requests;
+    while (requests < last) {
+        int fd = next >= 0 ? next : acceptOne();
+        next = -1;
+        char request;
+        ssize_t got = recv(fd, &request, 1, 0);
+        if (got <= 0) { // A spare that was given up.
+            assert(mode == Hello || (mode >= Slow && mode <= Stuck));
+            close(fd);
+            continue;
+        }
+        assert(request == '1' + requests++); // In order, once each.
+        bool more = requests < Requests && mode != GFE && mode != Refused && mode != Silent && mode != Blocking;
+        if (more && mode != Serial) next = acceptOne();
+        if (more && mode == Hello) send(next, "?", 1, 0);
+        if (more && (mode == Drop || mode == Reset)) {
+            struct linger abort = {.l_onoff = mode == Reset};
+            setsockopt(next, SOL_SOCKET, SO_LINGER, &abort, sizeof(abort));
+            close(next);
+            next = -1;
+        }
+        if (mode == Slow) clockOffset += 1100000000;
+        if (mode == GFE || mode == Blocking) assert(!readable(listener, 5));
+        send(fd, &request, 1, 0);
+        close(fd);
+    }
+    // Nothing may be left over, or arrive, once the last request is answered.
+    if (next >= 0) {
+        char byte;
+        assert(readable(next, 2000) && recv(next, &byte, 1, 0) == 0);
+        close(next);
+        idleAtEnd++;
+    }
+    assert(!readable(listener, 5));
+    return NULL;
+}
+
+// The part of the core's transactRtspMessageTcp around its sockets.
+static int transact(void) {
+    for (int i = 0; i < Requests; i++) {
+        if (ConnectionInterrupted) return EINTR;
+        SOCKET s = bm_rtsp_connect(&RemoteAddr, AddrLen, RtspPortNumber, 10);
+        assert(s != INVALID_SOCKET);
+        int value = 0;
+        socklen_t size = sizeof(value);
+        assert(!(fcntl(s, F_GETFL) & O_NONBLOCK));
+        assert(!getsockopt(s, IPPROTO_TCP, TCP_NOOPT, &value, &size) && value);
+        assert(!getsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &value, &size) && value);
+        char request = '1' + i, reply[2];
+        assert(send(s, &request, 1, 0) == 1);
+        assert(recv(s, reply, 1, 0) == 1 && *reply == request && !recv(s, reply, 1, 0));
+        closeSocket(s);
+        if (mode == Fail && i == 2) return 27;
+        if (mode == Interrupt && i == 2) ConnectionInterrupted = true;
+    }
+    return 0;
+}
+
+static int openFiles(void) {
+    int count = 0;
+    for (int fd = 0; fd < 256; fd++) count += fcntl(fd, F_GETFD) >= 0;
+    return count;
+}
+
+static void checkConnections(void) {
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof(address);
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    assert(!bind(listener, (struct sockaddr *)&address, size) && !listen(listener, 8));
+    assert(!getsockname(listener, (struct sockaddr *)&address, &size));
+    memcpy(&RemoteAddr, &address, size);
+    AddrLen = size;
+    RtspPortNumber = ntohs(address.sin_port);
+    int before = 0;
+    for (int i = 0; i < 2 * Cases; i++) { // Twice, for what one case leaves for the next.
+        mode = i % Cases;
+        AppVersionQuad[3] = mode == GFE ? 0 : -1;
+        requests = accepted = connects = idleAtEnd = 0;
+        spareFd = -1;
+        ConnectionInterrupted = false;
+        pthread_t host;
+        assert(!pthread_create(&host, NULL, serve, NULL));
+        int result = bm_rtsp_handshake(NULL);
+        assert(!pthread_join(host, NULL));
+        bool early = mode == Fail || mode == Interrupt;
+        bool wasted = mode >= Drop && mode <= Stuck; // Every spare had to be replaced.
+        assert(result == (mode == Fail ? 27 : mode == Interrupt ? EINTR : 0));
+        assert(requests == (early ? 3 : Requests) && idleAtEnd == early);
+        assert(connects == (early ? 4 : wasted ? 2 * Requests - 1 : Requests));
+        assert(accepted == (mode == Refused || mode == Silent ? Requests : connects));
+        if (i == Cases - 1) before = openFiles();
+    }
+    assert(openFiles() == before);
+    ConnectionInterrupted = false;
+    clockOffset = 0;
+    close(listener);
+    listener = 0;
+}
+
 // Stand in for the core's handshake using real sockets on this thread.
 int performRtspHandshake(PSERVER_INFORMATION server) {
     assert(!rtpReady); // Never carried over from the last session.
+    if (listener) return transact();
     if (server) return handshakeResult;
     struct pollfd fd = {.fd = pairFds[0], .events = POLLIN};
     assert(bm_socket_poll(&fd, 1, 5) == 0);
@@ -205,7 +392,9 @@ static void checkQueue(int fps, int spacing, int size, int fragments, int expect
 }
 
 int main(void) {
+    alarm(30);
     checkInterface();
+    checkConnections();
     checkHandshake();
     checkThread("VideoRecv", QOS_CLASS_USER_INTERACTIVE);
     checkThread("VideoDec", QOS_CLASS_USER_INTERACTIVE);
@@ -250,6 +439,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
-    puts("PASS: RTSP cancellation, Sunshine readiness, thread QoS, video queue forwarding, packet gaps, timing and session reset");
+    puts("PASS: RTSP cancellation, connections opened ahead, Sunshine readiness, thread QoS, video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }
