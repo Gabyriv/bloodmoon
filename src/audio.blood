@@ -8,6 +8,7 @@ pub struct Playout {
     capacity: u32
     max_packet: u32
     playing: u32 = 0
+    priming: u32 = 0    // maximum initial wait, in device frames
     played: u64 = 0
     trimmed: u64 = 0
     underruns: u64 = 0
@@ -112,9 +113,37 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
         return AudioSpan {}
     }
     let request = frames.to_u64()
-    // Time a stalled producer in device frames. Only repeated starvation
-    // needs protection beyond the normal 40/60 ms trim thresholds.
-    if state.underruns > 0 && state.last_write == write {
+    // A short first batch can run out before the next burst arrives.
+    // If the first pull sees 20 to 40 ms, wait up to 25 ms. Any further write ends the wait.
+    if state.priming > 0 && available > 0 {
+        if state.last_write == 0 && available >= 960 && available <= 1920 &&
+            frames <= state.priming {
+            // Room for two 40 ms batches including the usual 20 ms
+            // of headroom. Catch up after two seconds without a gap.
+            state.hold = 2880
+        }
+        if state.hold > 0 && (state.last_write == 0 || state.last_write == write) &&
+            frames <= state.priming {
+            state.priming -= frames
+            state.last_write = write
+            return AudioSpan {}
+        }
+        // If 5 ms packets arrive one at a time, allow one more
+        // device pull on the first crossing of the startup threshold.
+        if state.hold == 0 && frames <= 240 && write > state.last_write &&
+            write - state.last_write <= 240 {
+            if available < request + 480 {
+                state.last_write = write
+                return AudioSpan {}
+            }
+            state.priming = 0
+            return AudioSpan {}
+        }
+        state.priming = 0
+    }
+
+    // Track gaps while protecting a burst, even before a real underrun.
+    if (state.underruns > 0 || state.hold > 0) && state.last_write == write {
         state.dry = std.num.min(7680, state.dry.to_u64() + request).to_u32()
     } else {
         state.dry = 0
@@ -165,7 +194,7 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
             if left <= 1440 {
                 state.hold = 0
                 state.steady = 0
-                state.rest = 0
+                if state.underruns > 0 { state.rest = 0 }
             } else {
                 let elapsed = state.steady - settled
                 span.compress = std.num.min(left - 1440, elapsed / 64).to_u32()
@@ -198,6 +227,86 @@ pub fn audio_callback(mut state: Playout, capacity: u32, max_packet: u32)
     -> std.ffi.CFn<fn(mut Playout, u64, u64, u32) -> AudioSpan> needs { AudioCallback } {
     state = Playout { capacity, max_packet }
     AudioCallback.pull()
+}
+
+test "only steadily paced Sunshine packets can wait one extra small pull" {
+    let paced = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for i in 1u64..4 { assert audio_pull(mut paced, 0, i * 240, 240).count == 0 }
+    // Start even if a fourth packet has not arrived.
+    assert audio_pull(mut paced, 0, 720, 240).count == 240
+    assert paced.hold == 0 && paced.priming == 0 && paced.underruns == 0
+
+    let small = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for i in 1u64..4 { assert audio_pull(mut small, 0, i * 240, 128).count == 0 }
+    assert audio_pull(mut small, 0, 960, 128).count == 128
+
+    // No new packet on one pull, or two on the next, ends the extra wait.
+    let gap = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut gap, 0, 240, 240).count == 0
+    assert audio_pull(mut gap, 0, 240, 240).count == 0
+    assert audio_pull(mut gap, 0, 480, 240).count == 0
+    assert audio_pull(mut gap, 0, 720, 240).count == 240
+
+    let large = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for i in 1u64..5 { assert audio_pull(mut large, 0, i * 240, 512).count == 0 }
+    assert audio_pull(mut large, 0, 1200, 512).count == 512
+
+    let ordinary = Playout { capacity: 16384, max_packet: 960 }
+    assert audio_pull(mut ordinary, 0, 240, 240).count == 0
+    assert audio_pull(mut ordinary, 0, 480, 240).count == 0
+    assert audio_pull(mut ordinary, 0, 720, 240).count == 240
+}
+
+test "a first batch waits only for the next write or the startup limit" {
+    let normal = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut normal, 0, 0, 240).count == 0
+    assert audio_pull(mut normal, 0, 240, 240).count == 0
+    assert audio_pull(mut normal, 0, 720, 240).count == 240
+    assert normal.hold == 0 && normal.priming == 0
+
+    let batch = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut batch, 0, 1200, 512).count == 0
+    assert audio_pull(mut batch, 0, 1200, 512).count == 0
+    assert audio_pull(mut batch, 0, 1200, 512).count == 512
+    assert batch.underruns == 0 && batch.priming == 0 && batch.hold == 2880
+
+    // Four 5 ms packets are just short of the usual 512 + 480 startup
+    // threshold. Protect them too or the next 40 ms burst gets trimmed.
+    let short = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for _ in 0..4 { assert audio_pull(mut short, 0, 960, 512).count == 0 }
+    let after = audio_pull(mut short, 0, 2880, 512)
+    assert after.skipped == 0 && after.count == 512
+    for i in 1u64..4 { assert audio_pull(mut short, i * 512, 2880, 512).count == 512 }
+    assert short.underruns == 0 && short.trimmed == 0 && short.priming == 0
+
+    // A startup batch by itself must not turn a future isolated
+    // interruption into a repeated stall.
+    let smooth = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut smooth, 0, 960, 240).count == 0
+    for i in 0u64..430 {
+        let read = i * 240
+        assert audio_pull(mut smooth, read, read + 1200, 240).count == 240
+    }
+    assert smooth.hold == 0 && smooth.rest == 1440000 && smooth.underruns == 0
+
+    let more = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut more, 0, 960, 240).count == 0
+    assert audio_pull(mut more, 0, 1200, 240).count == 240
+    assert more.priming == 0
+
+    let full = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    assert audio_pull(mut full, 0, 2160, 240).count == 240
+    assert full.hold == 0 && full.priming == 0
+
+    // Eight 5 ms packets every 40 ms. Without the wait, the fourth pull
+    // comes before the second batch and runs dry.
+    let whole = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for _ in 0..2 { assert audio_pull(mut whole, 0, 1920, 512).count == 0 }
+    for i in 0u64..64 {
+        let write = 1920 * (1 + (i + 2) * 512 / 1920)
+        assert audio_pull(mut whole, i * 512, write, 512).count == 512
+    }
+    assert whole.underruns == 0 && whole.trimmed == 0
 }
 
 test "real-time decisions do not allocate or copy owned buffers" {

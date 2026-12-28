@@ -52,8 +52,24 @@ sends the keyframe request that ends a frozen picture. It sleeps the rest of
 the time. Moonlight’s other threads stay at the default class. Recheck these names
 before updating moonlight-common-c.
 
-The [playout callback](../src/audio.blood) starts with a device pull plus
-10 ms of audio. After one underrun it restarts with 20 ms in reserve and
+The [playout callback](../src/audio.blood) normally starts with a device
+pull plus 10 ms of audio. On Sunshine, if the first nonempty pull sees
+20 to 40 ms in one batch, the callback can wait
+up to 25 ms for the next write. This avoids playing a fragment followed
+by silence on links that deliver 40 ms of sound at a time. It allows a
+60 ms backlog plus 20 ms of headroom so two 40 ms batches can fit.
+Normal catch-up resumes after two seconds without a 20 ms gap. A late
+device start can look like a burst and add up to 25 ms on a smooth link.
+
+On devices that ask for at most 240 frames at a time, a steady sequence
+of single 5 ms packets can leave just 10 ms in reserve at first sound.
+If every pull since the first packet has seen one such packet, the callback
+waits one extra pull (at most 5 ms) once it reaches the usual threshold.
+If the next packet is late it still starts on that next pull. An empty
+interval, a larger packet or two packets at once cancels this extra wait.
+Hosts that report a GFE version keep the original startup behavior.
+
+After one underrun the callback restarts with 20 ms in reserve and
 after a second with 30 ms. A backlog above twice the recovery reserve
 normally trims to the reserve. After repeated underruns the consumer
 counts device frames requested while the write cursor stays still. If
@@ -305,6 +321,27 @@ worker](../native/rtsp.c) checks Moonlight’s interruption flag between
 waits of at most 25 ms. Each wait keeps its original overall deadline.
 The worker owns its socket until cleanup. A thread-local flag confines
 this behavior to the handshake.
+
+Moonlight sends its first audio ping during SETUP and repeats it every 500 ms.
+Sunshine only registers the session at ANNOUNCE, ignores earlier pings and
+captures no sound until one matches. The core also discards the first 500 ms of
+audio, because GFE sends a backlog. With Sunshine that is live sound. Once the
+handshake succeeds, the [RTP hooks](../native/rtp.c) send the audio ping at
+once. Both streams then ping every 100 ms, ten times in all, before returning
+to 500 ms. The audio receiver discards what reached the socket before it
+started, plus any burst still arriving, until 3 ms pass without a packet or
+500 ms are up. A [forced include](../native/audio_stream.h) for `AudioStream.c`
+passes the hook the core’s own drop count, and the hook clears it. The last
+packet of the backlog still goes to the core’s queue. That skips the rest of
+its FEC block and plays the next block whole.
+
+This applies only if the version from `/serverinfo` ends in a negative number,
+which is how the core recognizes Sunshine. GFE and Sunshine releases that still
+report GFE’s version keep the core’s pings and its 500 ms discard. Each
+handshake clears the state first, so a failed or cancelled connection leaves
+nothing behind. When updating Moonlight, check that both ping loops still call
+`PltSleepMsInterruptible`. `probe.sh` only checks that the hooks are linked, but
+[audio-start.c](../tests/audio-start.c) runs the core’s real audio receiver.
 
 When the stream stops, the [RTP hooks](../native/rtp.c) wake the interrupted
 audio and video workers. On macOS, read shutdown needs a connected socket.

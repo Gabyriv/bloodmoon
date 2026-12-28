@@ -7,7 +7,7 @@
 
 // One Moonlight audio receive thread and one Core Audio consumer. Only
 // the owner advances each counter. Leave space for a burst, a device pull
-// and the full 200 ms protected backlog. Startup still needs only 10 ms.
+// and the full 200 ms protected backlog. Normal startup reserves 10 ms.
 enum { CAPACITY = 16384, MAX_PACKET = 960 };
 // Blood 0.0.22 emits an opaque function pointer for a mutable struct argument.
 // This is AudioCallback.pull in src/audio.blood. Resolve it before starting I/O.
@@ -56,6 +56,7 @@ static int initialize(int config, const POPUS_MULTISTREAM_CONFIGURATION opus,
     audio.decoder = opus_multistream_decoder_create(opus->sampleRate, opus->channelCount,
         opus->streams, opus->coupledStreams, opus->mapping, &error);
     audio.pull = (AudioPull)bm_audio_callback(&audio.playout, CAPACITY, MAX_PACKET);
+    if (bm_audio_early_start()) audio.playout.priming = 1200; // 25 ms at 48 kHz
     atomic_store(&underruns, 0);
     if (!audio.decoder || !audio.pull || !bm_output_start()) {
         atomic_store(&underruns, -1);

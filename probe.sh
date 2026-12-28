@@ -46,12 +46,18 @@ symbols=$(xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a)
 for hook in _bm_wake_mouse _bm_input_wait _bm_send_input _bm_name_thread \
             _bm_queue_video_packet _bm_init_video_queue _bm_offer_video_unit \
             _bm_rtsp_handshake _bm_socket_poll _bm_rtsp_retry_wait \
-            _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait; do
+            _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait \
+            _bm_audio_receive; do
     if ! grep -Fx "$hook" <<<"$symbols" >/dev/null; then
         echo "Missing Moonlight hook: $hook" >&2
         exit 1
     fi
 done
+# One name serves both streams. Losing either use would go unnoticed above.
+if [[ $(grep -cFx _bm_ping_wait <<<"$symbols") != 2 ]]; then
+    echo "Missing Moonlight hook: _bm_ping_wait in the audio or video stream" >&2
+    exit 1
+fi
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
@@ -85,8 +91,8 @@ fi
 xcrun clang "${flags[@]}" tests/network.c .build/{network,rtsp}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
 .build/network-test
-xcrun clang "${flags[@]}" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \
-    -Dpthread_cond_timedwait_relative_np=test_wait tests/rtp.c native/rtp.c -o .build/rtp-test
+xcrun clang "${flags[@]}" -I"$core/enet/include" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \
+    -Dpthread_cond_timedwait_relative_np=test_wait -Dpoll=test_poll tests/rtp.c native/rtp.c -o .build/rtp-test
 .build/rtp-test
 xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-test
@@ -126,15 +132,23 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .buil
     -DSecItemAdd=testItemAdd -DSecItemCopyMatching=testItemCopy -DSecItemDelete=testItemDelete \
     .build/input-test.dylib .build/libbm-crypto.dylib -Wl,-rpath,@loader_path \
     -framework Foundation -framework Security -o .build/state-test
+# Everything the app links, apart from its main function.
+app_libs=(.build/libbridge.a
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a
+    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat
+    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal
+    -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox
+    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -framework IOKit)
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -dynamiclib tests/lookup.c .build/libbm-curl.dylib \
     -install_name @rpath/lookup.dylib -o .build/lookup.dylib
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib .build/libbridge.a \
-    .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
-    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
-    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
-    -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
-    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -framework IOKit -o .build/library-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib "${app_libs[@]}" -o .build/library-test
+# The first packet heard depends on the core's receiver as well as its hooks.
+xcrun clang "${flags[@]}" -I"$core/enet/include" tests/audio-start.c "${app_libs[@]}" -o .build/audio-start-test
+if ! .build/audio-start-test 2>.build/audio-start-test.log; then
+    cat .build/audio-start-test.log >&2
+    exit 1
+fi
 "$blood" build --release -o .build/bloodmoon
 
 # Finder and the command line share the same executable and host records.

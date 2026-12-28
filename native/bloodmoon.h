@@ -75,6 +75,7 @@ typedef struct bloodmoon_Playout {
     uint32_t capacity;
     uint32_t max_packet;
     uint32_t playing;
+    uint32_t priming;
     uint64_t played;
     uint64_t trimmed;
     uint64_t underruns;

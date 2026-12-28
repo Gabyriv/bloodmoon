@@ -9,6 +9,7 @@
 // The core uses the same socket wait for connect, RTSP replies and media.
 // Only the thread performing the handshake needs interruptible waits.
 static _Thread_local bool handshaking;
+void bm_rtp_ready(bool);
 
 // Match the source selected by Moonlight's UDP route lookup. A tunnel
 // on a different interface must not change the size used for LAN traffic.
@@ -47,9 +48,11 @@ int bm_rtsp_handshake(PSERVER_INFORMATION server) {
         freeifaddrs(list);
         StreamConfig.packetSize = bm_packet_budget(StreamConfig.packetSize, mtu, LocalAddr.ss_family == AF_INET6);
     }
+    bm_rtp_ready(false);
     handshaking = true;
     int result = performRtspHandshake(server);
     handshaking = false;
+    if (!result && IS_SUNSHINE()) bm_rtp_ready(true);
     return result;
 }
 

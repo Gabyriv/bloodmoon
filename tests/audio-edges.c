@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 
+bool bm_audio_early_start(void) { return false; }
 bool bm_output_start(void) { return true; }
 void bm_output_stop(void) {}
 

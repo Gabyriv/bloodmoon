@@ -5,7 +5,8 @@
 #include <opus/opus.h>
 #include <stdio.h>
 
-static bool active;
+static bool active, early;
+bool bm_audio_early_start(void) { return early; }
 bool bm_output_start(void) { assert(!active); active = true; return true; }
 void bm_output_stop(void) { assert(active); active = false; }
 
@@ -104,6 +105,34 @@ static void check_clock(AUDIO_RENDERER_CALLBACKS callbacks, OPUS_MULTISTREAM_CON
     callbacks.cleanup();
 }
 
+static void check_first_batch(AUDIO_RENDERER_CALLBACKS callbacks, OPUS_MULTISTREAM_CONFIGURATION config,
+                              OpusEncoder *encoder, const float *source) {
+    float samples[1024];
+    early = true;
+    assert(callbacks.init(AUDIO_CONFIGURATION_STEREO, &config, NULL, 0) == 0 && active);
+    // A partial 30 ms batch, then a full one every 40 ms.
+    feed(callbacks, encoder, source, config.samplesPerFrame, 3);
+    for (int i = 0; i < 5; ++i) check_silence(240);
+    assert(bm_audio_queued_frames() == 1440);
+    for (int i = 0; i < 3; ++i) bm_audio_render(samples, 240);
+    for (int i = 0; i < 80; ++i) {
+        assert(bm_audio_queued_frames() == 720);
+        feed(callbacks, encoder, source, config.samplesPerFrame, 4);
+        for (int j = 0; j < 8; ++j) bm_audio_render(samples, 240);
+    }
+    assert(bm_audio_queued_frames() == 720);
+    assert(!bm_audio_underruns() && !bm_audio_silent_frames());
+    callbacks.stop();
+    callbacks.cleanup();
+    early = false;
+    assert(callbacks.init(AUDIO_CONFIGURATION_STEREO, &config, NULL, 0) == 0 && active);
+    feed(callbacks, encoder, source, config.samplesPerFrame, 3);
+    bm_audio_render(samples, 240);
+    assert(bm_audio_queued_frames() == 1200);
+    callbacks.stop();
+    callbacks.cleanup();
+}
+
 int main(void) {
     check_silence(256); // No playout callback until initialization.
     AUDIO_RENDERER_CALLBACKS callbacks = bm_audio_callbacks();
@@ -167,6 +196,7 @@ int main(void) {
         callbacks.decodeAndPlaySample(NULL, 0);
         callbacks.cleanup();
         assert(!active);
+        check_first_batch(callbacks, config, encoder, source);
         check_bursts(callbacks, config, encoder, source);
         check_clock(callbacks, config, encoder, source, true);
         check_clock(callbacks, config, encoder, source, false);

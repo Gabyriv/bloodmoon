@@ -22,8 +22,11 @@ set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
 # Only the two RTP streams wait for media and send periodic UDP pings.
 # Keep the control stream's final delivery and disconnect logic intact.
 set_property(SOURCE src/AudioStream.c APPEND PROPERTY COMPILE_DEFINITIONS
-    setNonFatalRecvTimeoutMs=bm_audio_timeout PltJoinThread=bm_audio_join
+    recvUdpSocket=bm_audio_receive PltJoinThread=bm_audio_join
     PltSleepMsInterruptible=bm_ping_wait)
+# Hook setNonFatalRecvTimeoutMs there too, along with a local of its caller.
+set_property(SOURCE src/AudioStream.c APPEND PROPERTY COMPILE_OPTIONS
+    -include "${CMAKE_CURRENT_LIST_DIR}/audio_stream.h")
 set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
     setNonFatalRecvTimeoutMs=bm_video_timeout PltJoinThread=bm_video_join
     PltSleepMsInterruptible=bm_ping_wait)
