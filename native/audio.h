@@ -3,6 +3,8 @@
 #include <Limelight.h>
 
 AUDIO_RENDERER_CALLBACKS bm_audio_callbacks(void);
+// Called once at audio initialization after a successful handshake.
+bool bm_audio_early_start(void);
 
 // The decoder produces interleaved stereo at 48 kHz. The Core Audio output
 // thread pulls exactly the number of frames requested by the device.

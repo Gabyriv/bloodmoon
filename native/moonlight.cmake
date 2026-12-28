@@ -22,6 +22,7 @@ set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS
 # Only the two RTP streams wait for media and send periodic UDP pings.
 # Keep the control stream's final delivery and disconnect logic intact.
 set_property(SOURCE src/AudioStream.c APPEND PROPERTY COMPILE_DEFINITIONS
+    recvUdpSocket=bm_audio_receive
     setNonFatalRecvTimeoutMs=bm_audio_timeout PltJoinThread=bm_audio_join
     PltSleepMsInterruptible=bm_ping_wait)
 set_property(SOURCE src/VideoStream.c APPEND PROPERTY COMPILE_DEFINITIONS

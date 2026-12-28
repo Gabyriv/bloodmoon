@@ -19,7 +19,10 @@ extern uint32_t bm_local_mtu(const struct ifaddrs *, const struct sockaddr_stora
 STREAM_CONFIGURATION StreamConfig;
 struct sockaddr_storage LocalAddr;
 atomic_bool ConnectionInterrupted;
-static int pairFds[2];
+int AppVersionQuad[4];
+static int pairFds[2], handshakeResult = 27;
+static bool rtpReady;
+void bm_rtp_ready(bool value) { rtpReady = value; }
 
 static void checkInterface(void) {
     struct sockaddr link = {.sa_family = AF_LINK};
@@ -70,7 +73,8 @@ static void *interrupt(void *unused) {
 
 // Stand in for the core's handshake using real sockets on this thread.
 int performRtspHandshake(PSERVER_INFORMATION server) {
-    (void)server;
+    assert(!rtpReady); // Never carried over from the last session.
+    if (server) return handshakeResult;
     struct pollfd fd = {.fd = pairFds[0], .events = POLLIN};
     assert(bm_socket_poll(&fd, 1, 5) == 0);
     fd.events = POLLOUT;
@@ -99,13 +103,23 @@ int performRtspHandshake(PSERVER_INFORMATION server) {
 
 static void checkHandshake(void) {
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pairFds));
-    assert(bm_rtsp_handshake(NULL) == 27);
+    rtpReady = true;
+    AppVersionQuad[3] = -1;
+    assert(bm_rtsp_handshake(NULL) == 27 && !rtpReady);
     // The same thread outside the handshake must still see normal readiness.
     struct pollfd fd = {.fd = pairFds[0], .events = POLLOUT};
     assert(bm_socket_poll(&fd, 1, 1000) == 1 && (fd.revents & POLLOUT));
     ConnectionInterrupted = false;
     close(pairFds[0]);
     close(pairFds[1]);
+    // Only Sunshine gets faster pings and a shorter discard, and only once
+    // the handshake has succeeded. Its version ends in a negative number.
+    SERVER_INFORMATION server;
+    for (int i = 0; i < 6; i++) {
+        AppVersionQuad[3] = i % 3 == 2 ? 0 : -1;
+        handshakeResult = i % 3 == 1 ? 27 : 0;
+        assert(bm_rtsp_handshake(&server) == handshakeResult && rtpReady == (i % 3 == 0));
+    }
 }
 
 extern int bm_name_thread(const char *);
@@ -236,6 +250,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
-    puts("PASS: RTSP cancellation, thread QoS, video queue forwarding, packet gaps, timing and session reset");
+    puts("PASS: RTSP cancellation, Sunshine readiness, thread QoS, video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }

@@ -46,12 +46,18 @@ symbols=$(xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a)
 for hook in _bm_wake_mouse _bm_input_wait _bm_send_input _bm_name_thread \
             _bm_queue_video_packet _bm_init_video_queue _bm_offer_video_unit \
             _bm_rtsp_handshake _bm_socket_poll _bm_rtsp_retry_wait \
-            _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait; do
+            _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait \
+            _bm_audio_receive; do
     if ! grep -Fx "$hook" <<<"$symbols" >/dev/null; then
         echo "Missing Moonlight hook: $hook" >&2
         exit 1
     fi
 done
+# One name serves both streams. Losing either use would go unnoticed above.
+if [[ $(grep -cFx _bm_ping_wait <<<"$symbols") != 2 ]]; then
+    echo "Missing Moonlight hook: _bm_ping_wait in the audio or video stream" >&2
+    exit 1
+fi
 
 # The SDK's SecureTransport curl cannot load the in-memory PEM key pair.
 # Give the dylibs distinct names so Blood links the selected builds.
@@ -85,8 +91,8 @@ fi
 xcrun clang "${flags[@]}" tests/network.c .build/{network,rtsp}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
 .build/network-test
-xcrun clang "${flags[@]}" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \
-    -Dpthread_cond_timedwait_relative_np=test_wait tests/rtp.c native/rtp.c -o .build/rtp-test
+xcrun clang "${flags[@]}" -I"$core/enet/include" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \
+    -Dpthread_cond_timedwait_relative_np=test_wait -Dpoll=test_poll tests/rtp.c native/rtp.c -o .build/rtp-test
 .build/rtp-test
 xcrun clang "${flags[@]}" tests/audio.c .build/audio.o "$opus/lib/libopus.dylib" \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/audio-test
