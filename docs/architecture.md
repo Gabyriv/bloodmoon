@@ -190,7 +190,14 @@ on the source and its four nearest neighbors. It limits the luma adjustment
 to the local range and eight code values per channel, suppressing the effect
 in low-contrast areas. MetalFX, when selected, scales into a private texture
 and blits to the output. Otherwise sharpening writes directly to that surface.
-Visible output waits for the GPU in the synchronous VideoToolbox callback.
+Visible output waits for the GPU in the synchronous VideoToolbox callback,
+except in a deep burst. If more than three newer units are waiting at 120 fps
+once a picture is decoded, its output moves to a serial queue and the decoder
+submits the next references meanwhile. One output at most overlaps. The next
+picture outside a reference batch, a keyframe and the decoder's reset wait
+for it before they queue, keep or release anything, so order is unchanged. A
+failure surfaces there and restarts decoding on a keyframe. The overlapped
+image itself can appear slightly later. Streams at 60 fps never overlap.
 
 At most six BGRA output surfaces are allocated. If they are all in use, the
 decoder can release the older pending sample and retry once. It skips up to
