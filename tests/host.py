@@ -112,9 +112,9 @@ class Returning(Sunshine):
 class Gate:
     """A loopback port in front of a host that can refuse, ignore or delay connections."""
 
-    def __init__(self, host):
-        self.host, self.listener, self.port = host, None, 0
-        self.delay, self.accepted, self.closing = 0, [], None
+    def __init__(self, host, address="127.0.0.1", port=0):
+        self.host, self.listener, self.address, self.port = host, None, address, port
+        self.delay, self.accepted, self.closing, self.then = 0, [], None, self.refuse
         self.answer()
 
     def refuse(self):
@@ -125,9 +125,9 @@ class Gate:
     def ignore(self):
         # macOS drops a SYN sent to a port that is bound but not listening.
         self.refuse()
-        self.listener = socket.socket()
+        self.listener = socket.socket(socket.AF_INET6 if ":" in self.address else socket.AF_INET)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind(("127.0.0.1", self.port))
+        self.listener.bind((self.address, self.port))
         self.port = self.listener.getsockname()[1]
 
     def answer(self):
@@ -147,7 +147,7 @@ class Gate:
                 return
             self.accepted.append(time.monotonic())
             if len(self.accepted) == self.closing:
-                self.refuse()
+                self.then()
             threading.Thread(target=self.carry, args=(client,), daemon=True).start()
 
     def carry(self, client):
@@ -554,6 +554,105 @@ def reconnect(state, mode, expected, record, contexts):
     return mode
 
 
+# Names with several addresses, as tests/addresses.h spells them, and the one
+# that must serve each step: the library, a launch and a reconnect.
+ADDRESSES = {
+    "address-silent": ("6x-4", "444"), "address-ipv4": ("4", "444"), "address-ipv6": ("6", "666"),
+    "address-both": ("6-4", "666"), "address-refused": ("6-4", "444"), "address-moves": ("6-4", "464"),
+    "address-second-ipv4": ("4x-4", "444"), "address-second-ipv6": ("6x-6", "666"),
+    "address-many-ipv4": ("6x-4x-6x-6x-4", "444"), "address-many-ipv6": ("6x-4x-6x-4x-6", "666"),
+    "address-late-ipv4": ("6-4l", "666"), "address-late-ipv6": ("6l-4", "444"), "address-late-silent": ("6x-4l", "444"),
+    "address-lost": ("6x-4-6", "466"), "address-lost-silent": ("6x-4-6", "466"),
+    "address-drop": ("6x-4-6", "444"), "address-stall": ("6x-4-6", "444"), "address-reuse": ("6x-4", "444"),
+    "address-none": ("6x-4x-6x-4x", ""), "address-none-late": ("6xl-4x", ""), "address-key": ("6-4", "6"),
+}
+
+
+def addresses(state, mode, record, contexts):
+    """Load, play and reconnect over a name's addresses and compare what each of them saw."""
+    name, plan = ADDRESSES[mode]
+    folder = state / mode
+    folder.mkdir(mode=0o700)
+    plans = [plan]
+    if mode == "address-moves":  # Two computers share this name, and move in opposite directions.
+        plans.append(plan.translate(str.maketrans("46", "64")))
+    computers = []
+    for plan in plans:
+        gates = {}
+        for family, address in (("4", "127.0.0.1"), ("6", "::1")):
+            host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Returning)
+            host.hold = host.lose = None
+            host.delay, host.reached = 0, threading.Event()
+            # The preferred address can belong to another machine.
+            context = contexts[mode == "address-key" and family == "6"]
+            host.socket = context.wrap_socket(host.socket, server_side=True)
+            host.daemon_threads, host.handle_error = True, lambda *args: None
+            host.library, host.running, host.seen = "peer", 0, []
+            threading.Thread(target=host.serve_forever, daemon=True).start()
+            gates[family] = Gate(host, address, gates["4"].port if gates else 0)
+            host.https_port = gates["4"].port
+        profile = folder / f"{name}.test-{host.https_port}.plist"
+        profile.write_bytes(plistlib.dumps(record | {"httpsPort": str(host.https_port)}))
+        profile.chmod(0o600)
+        computers.append((host.https_port, gates, plan))
+    computers.sort(key=lambda computer: computer[0])  # The client uses the same order.
+    paths = {"library": ["/applist", "/serverinfo"], "launch": READS + ["/launch"], "resume": RESUME}
+    steps = [(gates, *step) for _, gates, plan in computers for step in zip(paths, plan)]
+    command = [".build/library-test", mode, f"{name}.test:{computers[0][0]}"]
+    peers, turns = [], iter(steps)
+    env = {**os.environ, "BLOODMOON_STATE_DIR": str(folder)}
+    with tempfile.TemporaryFile("w+") as errors:
+        client = subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        timer = threading.Timer(60, client.kill)
+        timer.start()
+        for line in client.stdout:
+            word, *peer = line.split()
+            if peer:
+                peers += peer
+                continue
+            gates, step, serving = next(turns)
+            assert word == step, f"{mode}: {word} instead of {step}"
+            for family, gate in gates.items():
+                gate.host.running = 42 if step == "resume" else 0
+                gate.closing = None
+                if mode in ("address-drop", "address-stall") and step != "library":
+                    setattr(gate.host, "lose" if mode == "address-drop" else "hold", f"/{step}")
+                if mode.startswith("address-lost") and step != "library" and family == "4":
+                    gate.answer()
+                    gate.closing = len(gate.accepted) + 1  # It answers the first read, then goes away.
+                    gate.then = gate.ignore if mode == "address-lost-silent" else gate.refuse
+                elif family != serving and mode in ("address-refused", "address-moves"):
+                    gate.refuse()
+                elif not gate.listener:
+                    gate.answer()
+            client.stdin.write("ok\n")
+            client.stdin.flush()
+        code = client.wait()
+        timer.cancel()
+        errors.seek(0)
+        if any(folder.glob("*.plist")):  # A failure must not strand the fixture credentials.
+            subprocess.run([command[0], "address-forget", command[2]], env=env, capture_output=True, timeout=15)
+        assert code == 0, f"{mode}: {errors.read()}"
+    answered = [] if mode in ("address-drop", "address-stall") else [family for _, step, family in steps if step != "library"]
+    assert peers == [{"4": "127.0.0.1", "6": "::1"}[family] for family in answered], f"{mode}: {peers}"
+    for _, gates, _ in computers:
+        for family, gate in gates.items():
+            gate.refuse()
+            gate.host.shutdown()
+            seen = [path for path, _ in gate.host.seen]
+            seen[:2] = sorted(seen[:2])  # The library's two reads overlap.
+            expected = sum((paths[step] for g, step, at in steps if g is gates and at == family), [])
+            if mode.startswith("address-lost"):  # Play goes on at the next address. A reconnect starts over there.
+                expected = READS + ["/applist"] * 2 if family == "4" else ["/launch", "/serverinfo"] + RESUME
+            if mode == "address-reuse" and family == "4":
+                expected += READS
+                seen[-2:] = sorted(seen[-2:])
+            if mode == "address-key":  # Neither machine may see a request, nor the right one a connection.
+                assert not seen and bool(gate.accepted) == (family == "6"), f"{mode}: {family} saw {seen}"
+            else:  # One request for each connection. A lost race never becomes one.
+                assert seen == expected and len(gate.accepted) == len(seen), f"{mode}: {family} saw {seen}"
+
+
 def returns(state, only=""):
     """Losing and finding the host, in every mode at once since they mostly wait."""
     def certificate(name, bits):
@@ -574,17 +673,22 @@ def returns(state, only=""):
     record = dict(id="1234567890ABCDEF", cert=cert.read_text(), key=key.read_text(),
                   pin=base64.b64encode(hashlib.sha256(der).digest()).decode())
     modes = {mode: seen for mode, seen in RETURNS.items() if mode.startswith(only)}
+    names = [mode for mode in ADDRESSES if mode.startswith(only)]
     failures = []
     with ThreadPoolExecutor(16) as pool:
-        for job in [pool.submit(reconnect, state, mode, seen, record, contexts) for mode, seen in modes.items()]:
+        for job in [pool.submit(reconnect, state, mode, seen, record, contexts) for mode, seen in modes.items()] + [
+                pool.submit(addresses, state, mode, record, contexts) for mode in names]:
             if error := job.exception():
                 failures.append(f"{type(error).__name__}: {error}")
-    assert modes and not failures, "\n".join(failures)
-    print(f"PASS: {len(modes)} ways to lose the host and find it again, with one fresh check for every /resume")
+    assert (modes or names) and not failures, "\n".join(failures)
+    if modes:
+        print(f"PASS: {len(modes)} ways to lose the host and find it again, with one fresh check for every /resume")
+    if names:
+        print(f"PASS: {len(names)} sets of addresses, with one connection for every request")
 
 
 if __name__ == "__main__":
-    # Run only these with "python3 tests/host.py back-", or name one mode.
+    # Run only these with "python3 tests/host.py back-" or "address-", or name one mode.
     with tempfile.TemporaryDirectory() as directory:
         returns(Path(directory), "".join(sys.argv[1:]))
     if sys.argv[1:]:

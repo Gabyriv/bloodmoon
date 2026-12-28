@@ -246,6 +246,18 @@ for a multi-address name. If libcurl cannot supply a usable address, or
 IPv6 needs an interface scope, Moonlight resolves the original name.
 The peer address is never saved for the next attempt.
 
+Sunshine listens on IPv4 only by default. If its name also has an IPv6 address
+and a firewall drops those packets, libcurl waits 200 ms before trying IPv4.
+Each request opens a new connection, so a launch would wait three times. When
+the first read had to wait like this, the rest of that attempt goes straight to
+the address that answered. The URL keeps the name, and every connection still
+checks the pin. The first read, the library and pairing always use libcurl's
+normal order. If the address goes away before the attempt ends, Play sends the
+request through a normal lookup instead, but only if there was no TCP
+connection and libcurl sent no HTTP. This happens at most once per attempt and
+adds up to 5 seconds if the address went silent. A recovery never does it, so
+its attempts keep their 20-second limit and use the retries below.
+
 After a wake or an outage the network often needs a few seconds. If
 `/applist` or `/serverinfo` never gets a TCP connection, nothing can have
 reached Sunshine, so the same attempt starts over after half a second. This
