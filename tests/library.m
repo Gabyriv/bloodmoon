@@ -322,8 +322,8 @@ static void waitForEnd(int result) {
     assert(ended == result);
 }
 
-// Show a real frame and let the timer notice it.
-static void showFirstFrame(BMPlayer *player) {
+// Let the layer receive the first picture before the timer notices it.
+static void prepareFirstFrame(BMPlayer *player) {
     double now = CACurrentMediaTime();
     player.playback = (bloodmoon_PlaybackClock){.progress = now, .report = now};
     CVPixelBufferRef image = NULL;
@@ -337,6 +337,11 @@ static void showFirstFrame(BMPlayer *player) {
     for (int i = 0; i < 200 && !layer.readyForDisplay; i++)
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     assert(!player.playback.first && !displayAssertions());
+    assert(bm_video_frames() && layer.readyForDisplay);
+}
+
+static void showFirstFrame(BMPlayer *player) {
+    prepareFirstFrame(player);
     [player tick:nil];
     assert(player.playback.first);
 }
@@ -344,6 +349,21 @@ static void showFirstFrame(BMPlayer *player) {
 // macOS may turn off the display unless someone can be watching a stream.
 static void testDisplayAwake(void) {
     assert(!displayAssertions());
+    // A terminal error can arrive after the first displayable picture
+    // but before the next refresh, click or 100 ms timer tick.
+    BMPlayer *brief = awakePlayer();
+    [brief setValue:@YES forKey:@"connected"];
+    prepareFirstFrame(brief);
+    [brief finish:1];
+    waitForEnd(1);
+    assert(brief.playedSeconds > 0 && !displayAssertions());
+
+    BMPlayer *empty = awakePlayer();
+    [empty setValue:@YES forKey:@"connected"];
+    [empty finish:1];
+    waitForEnd(1);
+    assert(!empty.playedSeconds && !displayAssertions());
+
     BMPlayer *first = awakePlayer();
     uncover(first, YES);
     assert(!displayAssertions()); // Still connecting.
@@ -661,7 +681,8 @@ static void scrollTo(CGFloat y) {
 
 static void testRows(BMLibrary *library) {
     NSMutableArray *started = [NSMutableArray array];
-    replace(BMLibrary.class, NSSelectorFromString(@"connectSession:"), ^(BMLibrary *target, BOOL resume) {
+    replace(BMLibrary.class, NSSelectorFromString(@"connectSession:recovering:"), ^(BMLibrary *target, BOOL resume, BOOL recovering) {
+        assert(!recovering);
         BMApp *app = [target valueForKey:@"sessionApp"];
         [started addObjectsFromArray:@[@(app.identifier), @(resume)]];
         [target setValue:nil forKey:@"sessionApp"];
@@ -841,7 +862,7 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     waitFor(@"Waiting for wake…");
     launches = bm_test_connects = 0;
     tell("down");
-    // Lose only one of the two reads that overlap. The library starts /applist first.
+    // Target the named read. Either socket can connect first.
     const BOOL one = [@[@"refuse", @"drop"] containsObject:act] && [@[@"applist", @"serverinfo"] containsObject:phase];
     if (one) bm_test_lose = ([phase isEqual:@"applist"] ? 1 : 2) * ([act isEqual:@"drop"] ? -1 : 1);
     if ([phase isEqual:@"name"]) bm_test_lookup = 1;
@@ -942,7 +963,7 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
     waitUntil(@"Connection failed", 30);
     waitFor(end);
-    if (one) assert(launches == 1); // It looked again at once.
+    if (one) assert(!bm_test_lose && launches == 1); // Lost the named read, then looked again at once.
     double waited = uptime() - [[library valueForKey:@"lostAt"] doubleValue];
     if ([act isEqual:@"never"]) assert(waited > (silent ? 64 : 45) && waited < (silent ? 67 : 48));
     // The limit is over for every attempt. No backoff follows.
@@ -1350,6 +1371,50 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"busy"]) {
             NSButton *play = find(row, @"Play");
             assert(play && !play.enabled);
+            return 0;
+        }
+        if ([mode hasPrefix:@"setup-"]) {
+            // End two user-initiated attempts. The first is closed during
+            // setup. The second fails with Sunshine still holding the first.
+            for (int i = 0; i < 2; i++) {
+                TestPlayer *player = [TestPlayer new];
+                BOOL handshake = i ? ![mode isEqual:@"setup-late"] : ![mode isEqual:@"setup-ordinary"];
+                [player setValue:@(handshake) forKey:@"failedEncryptedSetup"];
+                [player setValue:@(!i) forKey:@"closedByUser"];
+                [player setValue:@YES forKey:@"retryable"];
+                [player setValue:@"Setup failed" forKey:@"failureMessage"];
+                [library setValue:player forKey:@"player"];
+                [library setValue:@YES forKey:@"disconnecting"]; // Keep the library offscreen.
+                [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
+                double age = i ? 0 : ([mode isEqual:@"setup-expired"] ? 12 : 1);
+                [library setValue:@(NSProcessInfo.processInfo.systemUptime - age) forKey:@"answeredAt"];
+                if (i && [mode isEqual:@"setup-changed"]) [library setValue:@"other" forKey:@"credential"];
+                if (i && [mode isEqual:@"setup-other"]) [library setValue:@43 forKey:@"runningID"];
+                [library sessionEnded:1];
+                if (!i) {
+                    waitFor(@"apps");
+                    assert(![library valueForKey:@"sessionApp"] && ![library valueForKey:@"retryTimer"]);
+                }
+            }
+            NSTimer *timer = [library valueForKey:@"retryTimer"];
+            if ([mode isEqual:@"setup-cancel"] || [mode isEqual:@"setup-retry"]) {
+                assert(timer.valid && timer.fireDate.timeIntervalSinceNow > 0);
+                assert(![library valueForKey:@"interruptedPairing"]);
+                if ([mode isEqual:@"setup-cancel"]) {
+                    click(@"Cancel");
+                    [timer fire];
+                    waitFor(@"address");
+                    assert(![library valueForKey:@"sessionApp"] && ![library valueForKey:@"retryTimer"]);
+                    return 0;
+                }
+                [timer fire];
+                assert(((BMHost *)[library valueForKey:@"request"]).recovering);
+                waitFor(@"Sunshine request failed (XML status 503).");
+            } else {
+                assert(!timer);
+                waitFor(@"Setup failed");
+            }
+            assert(![library valueForKey:@"retryTimer"] && ![library valueForKey:@"sessionApp"]);
             return 0;
         }
         if ([mode hasPrefix:@"adapt-"]) {

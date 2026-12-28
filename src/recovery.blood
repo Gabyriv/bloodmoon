@@ -41,6 +41,24 @@ pub fn reconnect(attempt: i32, played: f64, waited: f64, retryable: i32, woke: i
     Reconnect { attempt: prior + 1, delay }
 }
 
+// Sunshine keeps a cancelled setup until its ping timeout (10 s by
+// default). A new Play still tries immediately. If the same setup fails
+// again inside that window, let the host clear it before one fresh resume.
+// Count from the first reply. A slow failure may already span the deadline.
+@export("bm_setup_retry")
+pub fn setup_retry(attempt: i32, gap: f64, elapsed: f64) -> f64 {
+    if attempt != 0 || gap < 0.0 || gap >= 10.0 || elapsed < gap { return 0.0 }
+    if elapsed < 10.0 { 10.25 - elapsed } else { 0.25 }
+}
+
+test "a manual retry can outlast a cancelled Sunshine setup once" {
+    assert setup_retry(0, 0.5, 0.75) == 9.5
+    assert setup_retry(0, 9.75, 10.5) == 0.25
+    assert setup_retry(0, 10.0, 10.5) == 0.0
+    assert setup_retry(1, 1.0, 1.5) == 0.0
+    assert setup_retry(0, -1.0, 1.0) == 0.0 && setup_retry(0, 1.0, 0.5) == 0.0
+}
+
 // We stopped a working stream on purpose. Give the host one search interval
 // to finish teardown. A later failure or wake uses the usual retry schedule.
 @export("bm_after_reduction")

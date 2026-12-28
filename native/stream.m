@@ -32,7 +32,9 @@
 @property (copy) void (^completion)(int result);
 @property double lastRefresh;
 @property bloodmoon_PlaybackClock playback;
+- (double)playbackStart;
 - (void)finish:(int)result;
+- (void)recordSetupFailure;
 @end
 
 // Only the main thread changes the active player. Retain the target before
@@ -54,8 +56,11 @@ static void terminated(int error) {
         if (error) fprintf(stderr, "Sunshine disconnected (%d).\n", error);
         switch (error) {
             case ML_ERROR_GRACEFUL_TERMINATION:
-                if (!player.playback.first) player.failureMessage = @"Sunshine closed the stream before video started.";
-                [player finish:player.playback.first ? 0 : 1];
+                if (player.playbackStart) [player finish:0];
+                else {
+                    player.failureMessage = @"Sunshine closed the stream before video started.";
+                    [player finish:1];
+                }
                 return;
             case ML_ERROR_PROTECTED_CONTENT:
                 player.failureMessage = @"Sunshine can’t capture protected content. Close the protected window and try again.";
@@ -89,7 +94,11 @@ static void stage_failed(int stage, int error) {
     NSString *message = [NSString stringWithFormat:@"Couldn’t complete %@ (%d). Check Sunshine and the network.",
                                                     @(name), error];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (player == currentPlayer && !player.stopping) player.failureMessage = message;
+        if (!player || player != currentPlayer) return;
+        // The user may have already closed the window. Remember which
+        // stage stopped before cleanup releases the session URL.
+        if (stage == STAGE_RTSP_HANDSHAKE) [player recordSetupFailure];
+        if (!player.stopping) player.failureMessage = message;
     });
 }
 
@@ -136,6 +145,12 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     SERVER_INFORMATION _server;
     STREAM_CONFIGURATION _config;
 }
+
+- (void)recordSetupFailure {
+    const char *url = _server.rtspSessionUrl;
+    _failedEncryptedSetup = url && !strncmp(url, "rtspenc://", 10);
+}
+
 - (void)openWindow {
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 540)
                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -191,10 +206,18 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [self updateRefreshRate];
 }
 
+// A terminal callback can beat the first refresh or timer tick. Count a
+// submitted, displayable picture without starting input during teardown.
+- (double)playbackStart {
+    if (_playback.first) return _playback.first;
+    double submitted = _connected ? bm_video_first_submission() : 0;
+    return submitted && _layer.readyForDisplay ? submitted : 0;
+}
+
 // The first frame can become visible between 100 ms timer ticks. Use the
 // same startup path on a refresh or a click, keeping the timer as fallback.
 - (void)startIfReady {
-    if (!_playback.first && _connected && !_stopping && bm_video_frames() && _layer.readyForDisplay)
+    if (!_playback.first && !_stopping && self.playbackStart)
         [self tick:nil];
 }
 
@@ -446,7 +469,8 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     if (_connected) [self sampleNetwork:CACurrentMediaTime()];
     _stopping = YES;
     [self updateActivity:NO];
-    _playedSeconds = _playback.first ? CACurrentMediaTime() - _playback.first : 0;
+    double first = self.playbackStart;
+    _playedSeconds = first ? CACurrentMediaTime() - first : 0;
     [_input releaseControl];
     _result = result;
     [_timer invalidate];

@@ -147,6 +147,9 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMHost *_request;
     BMPlayer *_player;
     BMApp *_sessionApp;
+    NSString *_interruptedPairing;
+    int _interruptedApp;
+    double _interruptedAt;
     NSTimer *_retryTimer;
     int _attempt, _sessionKbps, _reductions;
     double _lostAt, _answeredAt, _timeoutAt; // System uptime.
@@ -1011,13 +1014,17 @@ static int setting(NSDictionary *settings, NSString *name) {
         title = [NSString stringWithFormat:@"Resuming at %dp · %g Mbps in %g s…", video.height, video.kbps / 1000.0, plan.delay];
     }
     [self progress:title pin:nil];
+    [self resumeAfter:plan.delay];
+}
+
+- (void)resumeAfter:(double)delay {
     __weak BMLibrary *weakSelf = self;
-    _retryTimer = [NSTimer scheduledTimerWithTimeInterval:plan.delay repeats:NO block:^(NSTimer *timer) {
+    _retryTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *timer) {
         BMLibrary *library = weakSelf;
         if (!library || library->_retryTimer != timer) return;
         library->_retryTimer = nil;
         if (library->_sessionApp && !library->_quitting && !library->_asleep) {
-            [library connectSession:YES];
+            [library connectSession:YES recovering:YES];
         }
     }];
 }
@@ -1028,10 +1035,10 @@ static int setting(NSDictionary *settings, NSString *name) {
     BMSessionAction action = bm_session_action(_runningID, app.identifier, NO);
     if (action == BMHostBusy) return;
     _sessionApp = app;
-    [self connectSession:action == BMResume];
+    [self connectSession:action == BMResume recovering:NO];
 }
 
-- (void)connectSession:(BOOL)resumeOnly {
+- (void)connectSession:(BOOL)resumeOnly recovering:(BOOL)recovering {
     BMPlayer *player = [BMPlayer new];
     BMVideoProfile video = self.sessionVideo;
     player.adaptBitrate = _adapt.state == NSControlStateValueOn;
@@ -1043,8 +1050,10 @@ static int setting(NSDictionary *settings, NSString *name) {
     BMApp *app = _sessionApp;
     BMHost *request = _request = [BMHost new];
     request.expectedCredential = _credential;
-    request.recovering = _attempt > 0;
-    request.lostAt = _lostAt;
+    // A delayed resume must never send startup mouse moves. The retry
+    // after a cancelled setup deliberately has no outage attempt number.
+    request.recovering = recovering;
+    request.lostAt = _attempt ? _lostAt : NSProcessInfo.processInfo.systemUptime;
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
     player.relativeMouse = _relative.state == NSControlStateValueOn;
@@ -1096,6 +1105,24 @@ static int setting(NSDictionary *settings, NSString *name) {
     [_window standardWindowButton:NSWindowCloseButton].enabled = !disconnecting;
 }
 
+// A close never schedules a connection. Remember the interrupted setup
+// only for the next Play of this running app on the same pairing. The
+// first try is immediate, even on hosts that have shorter timeouts.
+- (double)setupDelay:(BMPlayer *)player result:(int)result {
+    BOOL same = [_interruptedPairing isEqual:_credential] && _interruptedApp == _sessionApp.identifier;
+    _interruptedPairing = nil;
+    if (!player.failedEncryptedSetup || _resumeOnWake || !_sessionApp) return 0;
+    if (!result) {
+        _interruptedPairing = _credential;
+        _interruptedApp = _sessionApp.identifier;
+        _interruptedAt = _answeredAt;
+        return 0;
+    }
+    if (!same || _runningID != _sessionApp.identifier) return 0;
+    return bm_setup_retry(_attempt, _answeredAt - _interruptedAt,
+                          NSProcessInfo.processInfo.systemUptime - _interruptedAt);
+}
+
 - (void)sessionEnded:(int)result {
     BMPlayer *player = _player;
     _player = nil;
@@ -1121,8 +1148,14 @@ static int setting(NSDictionary *settings, NSString *name) {
         _sessionKbps = nextKbps;
         _reductions++;
     }
+    double delay = [self setupDelay:player result:result];
     if (_resumeOnWake) {
         [self recoverAfterSleep];
+    } else if (delay > 0) {
+        // Use the same cancellable timer, without starting another retry
+        // sequence if this final attempt fails before playback.
+        [self progress:@"Waiting for Sunshine to clear the previous connection…" pin:nil];
+        [self resumeAfter:delay];
     } else if (nextKbps) {
         [self recover:bm_after_reduction(player.playedSeconds) reason:nil];
     } else if (result) {

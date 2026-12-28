@@ -401,6 +401,9 @@ def run(state, server, plain):
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     assert gui("restored") == library + library
+    for mode in ("setup-cancel", "setup-ordinary", "setup-late", "setup-changed", "setup-other", "setup-expired"):
+        assert gui(mode, 42) == library * 2
+    assert gui("setup-retry", 42) == library + validated + ["/resume"]
     assert gui("adapt-cancel", 42) == library
     assert gui("adapt-close", 42) == library + library
     assert gui("adapt-sleep-close", 42) == library + library

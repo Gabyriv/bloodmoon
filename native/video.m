@@ -152,6 +152,7 @@ void bm_video_attach(AVSampleBufferDisplayLayer *layer, BMUpscaler *scaler) {
 }
 
 uint64_t bm_video_frames(void) { return submitted; }
+double bm_video_first_submission(void) { return submitted ? firstSubmission : 0; }
 BMPacingStats bm_video_pacing(void) {
     BMPacingStats stats = pacing;
     stats.surfaceDrops = atomic_load(&surfaceDrops);

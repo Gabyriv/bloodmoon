@@ -282,11 +282,22 @@ early only after 15 seconds of playback, so an address that keeps coming and
 going can't cause one reconnect after another. The terminal commands don't
 reconnect, so they always wait.
 
-The host never got a goodbye and may still hold the old session. Sunshine up to
-0.23.1 then refuses another. Until 12 seconds after the last picture, when the
-stream would have timed out by itself, no failure ends the recovery or uses up an
-attempt, unless the new stream already showed a picture. The search for the host and the limit below also count from then, so an
-early start never gives up sooner than a late one.
+The host may still hold the old session because it missed the disconnect.
+Sunshine through 0.23.1 can then refuse another session. Until 12 seconds
+after the last picture, a failed start costs no retry attempt. The first
+picture from the new stream ends that grace period. If no picture arrives,
+the normal search and retry limits count from the original timeout.
+
+If the user closes the window during an encrypted RTSP handshake, Sunshine
+can hold the unfinished setup for its ping timeout. Bloodmoon closes the
+window immediately and remembers the pairing reference, app ID and time
+in memory. A new Play tries immediately. If the same app is running on
+the same pairing and the encrypted handshake fails again within 10 seconds,
+Bloodmoon offers a cancellable wait until just past Sunshine’s default
+timeout. It rechecks the pairing, title and running app before one resume,
+without the mouse movements that wake the display on a manual start.
+A custom host timeout can outlast this wait. Closing a window by itself
+never starts this retry.
 
 Moonlight gets the numeric address of the HTTPS peer that answered the
 authenticated launch or resume. This avoids probing a different address

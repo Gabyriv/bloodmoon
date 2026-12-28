@@ -1,8 +1,8 @@
 // Stand in for DNS after a wake: a name that fails at once, or a lookup that
 // hangs. tests/library.m sets the mode. The reserved name studio.test is this
 // computer and never leaves it. Also count this process's IPv4 connections,
-// since a port that refuses them keeps no record. One of them can be refused by
-// its number, or dropped if the number is negative.
+// since a port that refuses them keeps no record. A loss targets /applist
+// (1) or /serverinfo (2). A negative number drops instead of refusing.
 #include <curl/curl.h>
 #include <errno.h>
 #include <netdb.h>
@@ -38,20 +38,39 @@ static CURLMcode cleanup(CURLM *multi) {
     return curl_multi_cleanup(multi);
 }
 
+// curl can connect the two reads in either order. Mark the socket of
+// the chosen request before connect, once per simulated outage.
+static _Atomic int target = -1;
+static int mark(void *unused, curl_socket_t file, curlsocktype purpose) {
+    (void)unused;
+    if (purpose == CURLSOCKTYPE_IPCXN && bm_test_lose) target = file;
+    return CURL_SOCKOPT_OK;
+}
+
 // A launch may take two minutes to answer. Don't wait that long for a stalled one.
 static CURLMcode hurry(CURLM *multi, CURL *curl) {
     if (bm_test_hurry && curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 3000L) != CURLE_OK) return CURLM_INTERNAL_ERROR;
+    int loss = bm_test_lose;
+    if (loss) {
+        char *url = NULL;
+        if (curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url) != CURLE_OK || !url) return CURLM_INTERNAL_ERROR;
+        const char *path = loss == 1 || loss == -1 ? "/applist?" : "/serverinfo?";
+        if (strstr(url, path) && curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, mark) != CURLE_OK)
+            return CURLM_INTERNAL_ERROR;
+    }
     return curl_multi_add_handle(multi, curl);
 }
 
 static int counted(int file, const struct sockaddr *address, socklen_t length) {
     static const struct sockaddr_in nowhere = {.sin_len = sizeof(nowhere), .sin_family = AF_INET, .sin_addr.s_addr = 0x010200c0};
-    const int count = address->sa_family == AF_INET ? ++bm_test_connects : 0;
-    if (count && count == bm_test_lose) {
+    if (address->sa_family == AF_INET) bm_test_connects++;
+    if (file == target) {
+        target = -1;
+        if (atomic_exchange(&bm_test_lose, 0) < 0)
+            return reach(file, (const struct sockaddr *)&nowhere, sizeof(nowhere));
         errno = ECONNREFUSED;
         return -1;
     }
-    if (count && count == -bm_test_lose) return reach(file, (const struct sockaddr *)&nowhere, sizeof(nowhere));
     return reach(file, address, length);
 }
 
