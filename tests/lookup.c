@@ -1,8 +1,10 @@
 // Stand in for DNS after a wake: a name that fails at once, or a lookup that
 // hangs. tests/library.m sets the mode. The reserved name studio.test is this
 // computer and never leaves it. Also count this process's IPv4 connections,
-// since a port that refuses them keeps no record.
+// since a port that refuses them keeps no record. One of them can be refused by
+// its number, or dropped if the number is negative.
 #include <curl/curl.h>
+#include <errno.h>
 #include <netdb.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -10,7 +12,7 @@
 #include <unistd.h>
 #include "addresses.h"
 
-_Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting, bm_test_hurry;
+_Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting, bm_test_hurry, bm_test_lose;
 
 static int lookup(const char *name, const char *service, const struct addrinfo *hints, struct addrinfo **result) {
     const char *test = name && strspn(name, "46xl-") ? strstr(name, ".test") : NULL;
@@ -43,7 +45,13 @@ static CURLMcode hurry(CURLM *multi, CURL *curl) {
 }
 
 static int counted(int file, const struct sockaddr *address, socklen_t length) {
-    if (address->sa_family == AF_INET) bm_test_connects++;
+    static const struct sockaddr_in nowhere = {.sin_len = sizeof(nowhere), .sin_family = AF_INET, .sin_addr.s_addr = 0x010200c0};
+    const int count = address->sa_family == AF_INET ? ++bm_test_connects : 0;
+    if (count && count == bm_test_lose) {
+        errno = ECONNREFUSED;
+        return -1;
+    }
+    if (count && count == -bm_test_lose) return reach(file, (const struct sockaddr *)&nowhere, sizeof(nowhere));
     return reach(file, address, length);
 }
 

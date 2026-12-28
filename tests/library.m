@@ -677,7 +677,7 @@ static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableVie
     assert([settings isEqual:[library valueForKey:@"settings"]]);
 }
 
-extern _Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting;
+extern _Atomic int bm_test_lookup, bm_test_connects, bm_test_waiting, bm_test_lose;
 static int launches;
 
 static double uptime(void) { return NSProcessInfo.processInfo.systemUptime; }
@@ -724,6 +724,9 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     waitFor(@"Waiting for wake…");
     launches = bm_test_connects = 0;
     tell("down");
+    // Lose only one of the two reads that overlap. The library starts /applist first.
+    const BOOL one = [@[@"refuse", @"drop"] containsObject:act] && [@[@"applist", @"serverinfo"] containsObject:phase];
+    if (one) bm_test_lose = ([phase isEqual:@"applist"] ? 1 : 2) * ([act isEqual:@"drop"] ? -1 : 1);
     if ([phase isEqual:@"name"]) bm_test_lookup = 1;
     if ([phase isEqual:@"lookup"]) bm_test_lookup = 2;
     [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
@@ -732,7 +735,7 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
     double skip = [act isEqual:@"late"] ? (silent ? 30 : 29.5) : [act isEqual:@"over"] ? 77.8 : 0;
     if (skip) [library setValue:@(uptime() - skip) forKey:@"lostAt"];
     // The first attempt can end between two looks at the screen in these.
-    BOOL brief = [@[@"lose", @"over"] containsObject:act] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"]);
+    BOOL brief = one || [@[@"lose", @"over", @"lag"] containsObject:act] || ([act isEqual:@"refuse"] && [phase isEqual:@"resume"]);
     if (!brief) waitFor(@"Reconnecting…");
     NSButton *cancel = find(root, @"Cancel");
     assert(cancel.enabled);
@@ -775,14 +778,14 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         // The search is over. Each later attempt makes one try after its delay.
         waitUntil(@"Reconnecting in 2 s…", 40);
         int searched = bm_test_connects;
-        assert(launches == 1 && searched <= (silent ? 7 : 63));
+        assert(launches == 1 && searched <= 2 * (silent ? 7 : 63));
         if ([phase isEqual:@"wake"]) {
             [workspace postNotificationName:NSWorkspaceWillSleepNotification object:nil];
             [workspace postNotificationName:NSWorkspaceDidWakeNotification object:nil];
             waitFor(@"Reconnecting in 1 s…");
             waitFor(@"Reconnecting…");
             run(1.3);
-            assert(find(root, @"Reconnecting…") && launches == 2 && bm_test_connects > searched + !silent);
+            assert(find(root, @"Reconnecting…") && launches == 2 && bm_test_connects > searched + 2 * !silent);
             tell("answer");
         } else {
             int missed = 3;
@@ -794,9 +797,10 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
             }
             waitUntil(@"Connection failed", 40);
             BOOL found = [act isEqual:@"late"];
-            assert(launches == 1 + missed + found && bm_test_connects == searched + missed + 3 * found);
+            assert(launches == 1 + missed + found && bm_test_connects == searched + 2 * missed + 3 * found);
         }
-    } else if (![act isEqual:@"never"] && ![act isEqual:@"over"] && ![act isEqual:@"slow"] && ![act isEqual:@"lose"]) {
+    } else if (!one && ![act isEqual:@"never"] && ![act isEqual:@"over"] && ![act isEqual:@"slow"] && ![act isEqual:@"lose"] &&
+               ![act isEqual:@"lag"]) {
         run(1.3);
         // One steady message, with the same button, however many tries fail.
         assert(find(root, @"Reconnecting…") && find(root, @"Cancel") == cancel && launches == 1);
@@ -814,15 +818,18 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         if ([phase isEqual:@"idle"]) end = @"No app is running. Refresh the app list to launch it.";
         if ([phase isEqual:@"other"]) end = @"Another app is active. Resume it or quit it in Sunshine before switching apps.";
     }
+    // The host changed apps after it sent its state, while the app list was late.
+    if ([act isEqual:@"lag"]) end = @"Another app is active. Resume it or quit it in Sunshine before switching apps.";
     if ([act isEqual:@"never"] || [act isEqual:@"over"]) end = silent ?
         @"The request timed out. Check Sunshine and try again." :
         @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
     waitUntil(@"Connection failed", 30);
     waitFor(end);
+    if (one) assert(launches == 1); // It looked again at once.
     double waited = uptime() - [[library valueForKey:@"lostAt"] doubleValue];
     if ([act isEqual:@"never"]) assert(waited > (silent ? 64 : 45) && waited < (silent ? 67 : 48));
     // The limit is over for every attempt. No backoff follows.
-    if ([act isEqual:@"over"]) assert(launches == 1 && bm_test_connects == 1 && waited < (silent ? 85 : 80));
+    if ([act isEqual:@"over"]) assert(launches == 1 && bm_test_connects == 2 && waited < (silent ? 85 : 80));
 }
 
 // Load, play and reconnect with a name that has several addresses. Before each
@@ -878,16 +885,20 @@ static void testAddresses(NSString *mode) {
             int status = [request launch:endpoint selection:@"Desktop" appID:42 resumeOnly:again hostAudio:NO
                                   config:&config server:&server];
             if (drop || stall) {
-                assert(status && request.retryable && bm_test_silent == silent);
+                assert(status && request.retryable && bm_test_silent == 2 * silent);
+                continue;
+            }
+            if (again && [mode hasPrefix:@"address-lost"]) {
+                assert(status && request.retryable); // A recovery leaves this to its schedule.
                 continue;
             }
             assert(!status);
             printf("peer %s\n", server.address);
             bm_host_cleanup();
             if ([mode hasPrefix:@"address-late"] || [mode hasPrefix:@"address-lost"]) continue;
-            // Only the first read may wait for a silent address, and IPv6
+            // Only the two reads may wait for a silent address, and IPv6
             // keeps libcurl's full head start there.
-            assert(bm_test_silent <= silent && (!silent || bm_test_silent));
+            assert(bm_test_silent <= 2 * silent && (!silent || bm_test_silent));
             if ([endpoint.name hasPrefix:@"6x-4"]) assert(bm_test_gap >= 150);
             if (again && [mode isEqual:@"address-reuse"]) {
                 // The same object must look the name up again for its next job.
@@ -918,6 +929,25 @@ int main(int argc, const char **argv) {
             } else {
                 assert(!apps && request.errorMessage);
             }
+            return 0;
+        }
+        if ([mode hasPrefix:@"play-"]) {
+            // The same reads before a launch. Each failure keeps its message and stops there.
+            STREAM_CONFIGURATION config;
+            LiInitializeStreamConfiguration(&config);
+            config.width = 1920;
+            config.height = 1080;
+            config.fps = 60;
+            config.supportedVideoFormats = VIDEO_FORMAT_H264;
+            SERVER_INFORMATION server;
+            BMHost *request = [BMHost new];
+            assert([request launch:endpoint selection:@"Desktop" appID:42 resumeOnly:NO hostAudio:NO
+                            config:&config server:&server]);
+            NSString *message = [mode hasSuffix:@"-both"] ? @"Sunshine request failed (XML status 503)." :
+                [mode hasSuffix:@"-revoked"] ? @"Sunshine does not recognize this client." :
+                @"Couldn’t reach Sunshine. Check the address, local network access and host status.";
+            assert([request.errorMessage isEqual:message]);
+            assert(request.retryable == [mode hasSuffix:@"-disconnect"]);
             return 0;
         }
         if ([mode isEqual:@"peer"]) {
