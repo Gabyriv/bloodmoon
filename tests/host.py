@@ -18,6 +18,21 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 
+READS = ["/applist", "/serverinfo"]
+
+
+def ordered(seen):
+    """The two reads of a load or an attempt overlap and arrive in either order. List each pair as in READS."""
+    end = len(seen)
+    while end > 1:
+        pair = sorted(seen[end - 2:end], key=lambda request: request[0])
+        if [path for path, _ in pair] == READS:
+            seen[end - 2:end] = pair
+            end -= 1
+        end -= 1
+    return seen
+
+
 class Sunshine(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Never record launch keys or the client certificate.
@@ -32,7 +47,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         self.server.seen.append((url.path, parse_qs(url.query)))
         mode = getattr(self.server, "library", None)
-        if isinstance(mode, str) and mode.startswith("read-"):
+        if isinstance(mode, str) and mode.startswith("read-") and url.path in READS:
             # Both authenticated reads must arrive before either can finish.
             self.server.readers.wait(timeout=4)
             if mode in ("read-disconnect", "read-apps-http", "read-info-http"):
@@ -68,8 +83,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
             xml = f"<{tag}>1</{tag}><sessionUrl0>rtsp://unused.invalid:48010</sessionUrl0>"
         elif url.path == "/serverinfo":
             game = self.server.running
-            # The two library reads can arrive in either order. Only the
-            # status check during resume should see the session end.
+            # Only the status check during resume should see the session end.
             if (mode in ("stale", "wake-idle")
                     and sum(path == "/serverinfo" for path, _ in self.server.seen) > 1):
                 game = 0
@@ -95,6 +109,8 @@ class Returning(Sunshine):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in READS and (self.server.hold in READS or self.server.lose in READS):
+            self.server.readers.wait(timeout=4)  # Lose one read while the other has arrived too.
         if path in (self.server.hold, self.server.lose):
             self.server.seen.append((path, None))
             self.close_connection = True
@@ -105,8 +121,16 @@ class Returning(Sunshine):
                 self.connection.settimeout(20)
                 self.rfile.read(1)
             return
-        time.sleep(self.server.delay)
+        if path in READS:
+            self.server.reading.append(path)
+        elif self.server.reading:
+            self.server.early = True  # No launch or resume may overlap a read.
+        time.sleep(self.server.delay if self.server.slow in (None, path) else 0)
+        if path in READS:
+            self.server.reading.remove(path)
         super().do_GET()
+        if path == "/serverinfo" and self.server.switch:
+            self.server.running = self.server.switch  # Another client changes apps.
 
 
 class Gate:
@@ -202,12 +226,15 @@ def run(state, server, plain):
             env={**os.environ, "BLOODMOON_STATE_DIR": str(state)},
             capture_output=True, text=True, timeout=15)
         assert (result.returncode == 0) == success, f"{command}: unexpected exit {result.returncode}"
+        ordered(server.seen)
         return result
 
-    def gui(mode, running=0, name="127.0.0.1", loads=1):
+    def gui(mode, running=0, name="127.0.0.1"):
         server.seen, plain.seen = [], []
         server.library, server.running = mode, running
-        if mode.startswith("read-"):
+        if mode.startswith("play-"):  # The same faults, before a launch.
+            server.library = mode.removeprefix("play-")
+        if server.library.startswith("read-"):
             server.readers = threading.Barrier(2)
             server.aborted = threading.Event()
         plain.wait_for_pin = mode == "cancel"
@@ -217,19 +244,12 @@ def run(state, server, plain):
             capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, f"{mode}: {result.stderr}"
         assert "pairing PIN:" not in result.stderr
-        if mode in ("read-apps-http", "read-info-http"):
-            assert "HTTP 503" in result.stderr
-        if mode in ("read-disconnect", "read-apps-http", "read-info-http"):
+        if mode.endswith("-http"):
+            assert f"{READS['-info-' in mode]} failed (HTTP 503" in result.stderr
+        if mode.endswith(("read-disconnect", "-http")):
             assert server.aborted.wait(timeout=2)
         plain.wait_for_pin = server.library = False
-        paths = [path for path, _ in server.seen]
-        # Accept either completion order for each initial library load.
-        # Subsequent launch and resume validation must stay in order.
-        if paths and mode != "peer":
-            for index in range(0, loads * 2, 2):
-                assert sorted(paths[index:index + 2]) == ["/applist", "/serverinfo"]
-                paths[index:index + 2] = ["/serverinfo", "/applist"]
-        return paths
+        return [path for path, _ in ordered(server.seen)]
 
     key, cert = state / "client.key", state / "client.crt"
     openssl("req", "-x509", "-newkey", "rsa:4096", "-nodes", "-subj", "/CN=Test Client",
@@ -294,7 +314,7 @@ def run(state, server, plain):
         profile.write_bytes(locator)
     server.library = True
     assert "Ambiguous" in cli("stream", "42").stderr
-    assert [path for path, _ in server.seen] == ["/applist"]
+    assert [path for path, _ in server.seen] == READS
     server.library = False
     server.running = 0
     for invalid in ("BUSY", "UNKNOWN"):
@@ -343,8 +363,8 @@ def run(state, server, plain):
     else:  # Macs without hardware AV1 decode or an HDR display reject this locally.
         assert "hardware" in result.stderr or "HDR needs" in result.stderr
     server.codecs = 1
-    library = ["/serverinfo", "/applist"]
-    validated = library + ["/applist", "/serverinfo"]
+    library = READS
+    validated = library + READS
     # Cancel during DNS on first use, then with both library reads in flight.
     # Only the fresh retry following the second cancel may reach the host.
     dns_profile = gui_state / f"studio.test-{http_port}.plist"
@@ -363,6 +383,7 @@ def run(state, server, plain):
     for mode in ("read-both", "read-disconnect", "read-apps-http", "read-info-http", "read-revoked"):
         assert gui(mode) == library and not plain.seen
         assert len({query["uuid"][0] for _, query in server.seen}) == 2
+        assert gui("play-" + mode) == READS + ["/launch"] * (mode == "read-both") and not plain.seen
     assert set(plistlib.loads(gui_profile.read_bytes())) == {"version", "credential"}
     for order, value in [("quit-stop-first", 1), ("quit-save-first", 0)]:
         assert gui(order) == library
@@ -370,22 +391,22 @@ def run(state, server, plain):
         assert options["relative"] == options["hostAudio"] == value
     assert gui("closing-quit", 42) == library
     # Each of the nine streams refreshes the app list only after its teardown.
-    assert gui("closing", 42, loads=10) == library * 10
+    assert gui("closing", 42) == library * 10
     assert not gui("changed-pairing") and not plain.seen
     assert gui("stale", 42) == validated
-    assert gui("replaced") == library + ["/applist"]
+    assert gui("replaced") == validated
     assert gui("wake-cancel", 42) == library
     assert gui("wake-idle", 42) == validated
-    assert gui("wake-retry", 42) == library + ["/applist", "/serverinfo", "/resume"] * 2
+    assert gui("wake-retry", 42) == library + (READS + ["/resume"]) * 2
     assert gui("quality") == validated + ["/launch"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
-    assert gui("restored", loads=2) == library + library
+    assert gui("restored") == library + library
     assert gui("adapt-cancel", 42) == library
-    assert gui("adapt-close", 42, loads=2) == library + library
-    assert gui("adapt-sleep-close", 42, loads=2) == library + library
+    assert gui("adapt-close", 42) == library + library
+    assert gui("adapt-sleep-close", 42) == library + library
     assert gui("adapt-sleep", 42) == validated + ["/resume"]
     assert gui("adapt-sleep-early-wake", 42) == validated + ["/resume"]
-    assert gui("adapt-replaced", 42) == library + ["/applist"]
+    assert gui("adapt-replaced", 42) == validated
     assert gui("adapt-resume", 42) == validated + ["/resume"]
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     saved = plistlib.loads(gui_profile.read_bytes())
@@ -439,18 +460,19 @@ def run(state, server, plain):
 
 # What the host must see after a wake, by mode. The names say what happens to
 # the connection, or which action interrupts it, and when.
-READS = ["/applist", "/serverinfo"]
 RESUME = READS + ["/resume"]
-PHASES = {"refuse": [], "ignore": [], "lookup": [], "tls": [], "applist": READS[:1], "serverinfo": READS, "resume": RESUME}
+PHASES = {"refuse": [], "ignore": [], "lookup": [], "tls": [], "applist": READS, "serverinfo": READS, "resume": RESUME}
 RETURNS = {
     "back-never-refuse": [], "back-never-ignore": [], "back-over-refuse": [], "back-over-ignore": [],
     **{f"back-late-{how}-{when}": RESUME for how in ("ignore", "refuse") for when in ("8", "4", "2", "last", "wake")},
     "back-refuse": RESUME, "back-ignore": RESUME, "back-refuse-name": RESUME,
     "back-refuse-pairing": [], "back-refuse-key": [], "back-refuse-other": READS, "back-refuse-idle": READS,
-    "back-refuse-serverinfo": READS[:1] + RESUME, "back-refuse-resume": READS + RESUME,
+    "back-refuse-applist": RESUME, "back-refuse-serverinfo": RESUME, "back-refuse-resume": READS + RESUME,
+    "back-drop-applist": READS[1:] + RESUME, "back-drop-serverinfo": READS[:1] + RESUME,
     "back-slow-tls": RESUME, "back-slow-reply": RESUME,
-    "back-stall-tls": RESUME, "back-stall-applist": READS[:1] + RESUME,
-    "back-lose-applist": READS[:1] + RESUME, "back-lose-resume": RESUME * 2,
+    "back-lag-other": ["/serverinfo"] + READS,
+    "back-stall-tls": RESUME, "back-stall-applist": READS + RESUME,
+    "back-lose-applist": READS + RESUME, "back-lose-resume": RESUME * 2,
     **{f"back-{act}-{phase}": seen + (RESUME if act == "sleep" else [])
        for act in ("cancel", "quit", "sleep") for phase, seen in PHASES.items()},
 }
@@ -470,6 +492,8 @@ def reconnect(state, mode, expected, record, contexts):
         host.daemon_threads, host.handle_error = True, lambda *args: None
         host.library, host.running, host.seen = True, 42, []
         host.hold, host.lose, host.delay, host.reached = None, None, 0, threading.Event()
+        host.slow, host.reading, host.early, host.readers = None, [], False, threading.Barrier(2)
+        host.switch = None
         hosts.append(host)
     host, impostor = hosts
     with serving(host), serving(impostor):
@@ -483,11 +507,14 @@ def reconnect(state, mode, expected, record, contexts):
             host.seen, gate.accepted, quiet[:] = [], [], []
             if act == "slow":
                 gate.delay, host.delay = (2.5, 0) if phase == "tls" else (0, 2.5)
+            elif act == "lag":
+                host.slow, host.delay, host.switch = "/applist", 0.6, 99
             elif act == "lose":
                 host.lose = "/" + phase
-            elif act == "refuse" and phase in ("serverinfo", "resume"):
-                # Refuse this request's connection, after the ones before it.
-                gate.closing = RESUME.index("/" + phase)
+            elif act in ("refuse", "drop") and phase in ("applist", "serverinfo"):
+                pass  # The library loses this one connection itself.
+            elif act == "refuse" and phase == "resume":
+                gate.closing = 2  # Refuse its connection after both reads.
             elif phase == "tls":
                 gate.delay = 20
             elif phase in ("applist", "serverinfo", "resume"):
@@ -537,12 +564,13 @@ def reconnect(state, mode, expected, record, contexts):
         if profile.exists():  # A failure must not strand the fixture credentials.
             subprocess.run([command[0], "forget", command[2]], env=env, capture_output=True, timeout=15)
         assert code == 0 and launches is not None, f"{mode}: {text}"
-        seen = [path for path, _ in host.seen]
-        assert seen == expected and not impostor.seen, f"{mode}: the host saw {seen}"
+        seen = [path for path, _ in ordered(host.seen)]
+        assert seen == expected and not host.early and not impostor.seen, f"{mode}: the host saw {seen}"
         # Every /resume follows its own fresh reads, and no attempt sends two.
         resumes = [i for i, path in enumerate(seen) if path == "/resume"]
         assert all(seen[i - 2:i] == READS for i in resumes) and len(resumes) <= launches, f"{mode}: {seen}"
-        if seen and act not in ("cancel", "quit", "sleep", "stall"):
+        one = act == "refuse" and phase in ("applist", "serverinfo")  # Its failure abandons the other read.
+        if seen and not one and act not in ("cancel", "quit", "sleep", "stall"):
             # No try is abandoned while its connection makes progress.
             assert len(gate.accepted) == len(seen), f"{mode}: {len(gate.accepted)} connections"
         if act == "late" or phase in ("refuse", "ignore", "name", "other", "idle") and act in ("refuse", "ignore"):
@@ -565,6 +593,8 @@ ADDRESSES = {
     "address-lost": ("6x-4-6", "466"), "address-lost-silent": ("6x-4-6", "466"),
     "address-drop": ("6x-4-6", "444"), "address-stall": ("6x-4-6", "444"), "address-reuse": ("6x-4", "444"),
     "address-none": ("6x-4x-6x-4x", ""), "address-none-late": ("6xl-4x", ""), "address-key": ("6-4", "6"),
+    "address-slow-applist": ("4", "444"), "address-slow-serverinfo": ("4", "444"), "address-single": ("4", "444"),
+    "address-single-slow": ("4", "444"),
 }
 
 
@@ -580,9 +610,15 @@ def addresses(state, mode, record, contexts):
     for plan in plans:
         gates = {}
         for family, address in (("4", "127.0.0.1"), ("6", "::1")):
-            host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Returning)
+            server, handler = http.server.ThreadingHTTPServer, Returning
+            if mode.startswith("address-single"):  # It serves one connection until the client closes it.
+                server, handler = http.server.HTTPServer, type("Kept", (Returning,), {"protocol_version": "HTTP/1.1"})
+            host = server(("127.0.0.1", 0), handler)
             host.hold = host.lose = None
-            host.delay, host.reached = 0, threading.Event()
+            host.slow = "/" + mode.split("-")[-1] if "-slow-" in mode else None
+            host.delay, host.reached, host.reading, host.early = 0.3 if host.slow else 0, threading.Event(), [], False
+            if mode == "address-single-slow":  # Both replies together take longer than one may.
+                host.delay = 2.6
             # The preferred address can belong to another machine.
             context = contexts[mode == "address-key" and family == "6"]
             host.socket = context.wrap_socket(host.socket, server_side=True)
@@ -619,7 +655,7 @@ def addresses(state, mode, record, contexts):
                     setattr(gate.host, "lose" if mode == "address-drop" else "hold", f"/{step}")
                 if mode.startswith("address-lost") and step != "library" and family == "4":
                     gate.answer()
-                    gate.closing = len(gate.accepted) + 1  # It answers the first read, then goes away.
+                    gate.closing = len(gate.accepted) + 2  # It answers both reads, then goes away.
                     gate.then = gate.ignore if mode == "address-lost-silent" else gate.refuse
                 elif family != serving and mode in ("address-refused", "address-moves"):
                     gate.refuse()
@@ -634,19 +670,22 @@ def addresses(state, mode, record, contexts):
             subprocess.run([command[0], "address-forget", command[2]], env=env, capture_output=True, timeout=15)
         assert code == 0, f"{mode}: {errors.read()}"
     answered = [] if mode in ("address-drop", "address-stall") else [family for _, step, family in steps if step != "library"]
+    if mode.startswith("address-lost"):
+        answered.pop()  # A recovery doesn't look for another address before /resume.
     assert peers == [{"4": "127.0.0.1", "6": "::1"}[family] for family in answered], f"{mode}: {peers}"
     for _, gates, _ in computers:
         for family, gate in gates.items():
             gate.refuse()
             gate.host.shutdown()
-            seen = [path for path, _ in gate.host.seen]
-            seen[:2] = sorted(seen[:2])  # The library's two reads overlap.
+            seen = [path for path, _ in ordered(gate.host.seen)]
+            assert not gate.host.early, f"{mode}: a request overlapped a read"
             expected = sum((paths[step] for g, step, at in steps if g is gates and at == family), [])
-            if mode.startswith("address-lost"):  # Play goes on at the next address. A reconnect starts over there.
-                expected = READS + ["/applist"] * 2 if family == "4" else ["/launch", "/serverinfo"] + RESUME
+            if mode.startswith("address-lost"):  # Only Play goes on at the next address.
+                expected = READS * 3 if family == "4" else ["/launch"]
+            if mode == "address-slow-applist" and family == "4":  # Its state is old by /resume, so it's read again.
+                expected[-3:-3] = ["/serverinfo"]
             if mode == "address-reuse" and family == "4":
                 expected += READS
-                seen[-2:] = sorted(seen[-2:])
             if mode == "address-key":  # Neither machine may see a request, nor the right one a connection.
                 assert not seen and bool(gate.accepted) == (family == "6"), f"{mode}: {family} saw {seen}"
             else:  # One request for each connection. A lost race never becomes one.

@@ -239,12 +239,21 @@ a version 2 reference. A failed write attempts to remove the new item.
 Settings updates check the UUID under the same lock, so a delayed write
 cannot recreate a forgotten pairing or overwrite a replacement’s settings.
 
-For a library refresh, the worker reads `/serverinfo` and `/applist`
-together. Both HTTPS requests use the same client certificate and server
-pin, with separate response buffers and request IDs. The library waits for
-both valid responses and a recognized pairing. Cancelling wakes the worker
-for both requests. Launch and resume still validate the selected app first
-and then read the current host state before making a change.
+For a library refresh, a launch or a resume, the worker reads `/serverinfo`
+and `/applist` together. Both HTTPS requests use the same client certificate
+and server pin, with separate response buffers and request IDs. The first
+one to fail ends both. Sunshine answers them in turn, so the app list starts
+first and the second reply has 5 seconds from the first. The library waits for both valid responses and a
+recognized pairing. Cancelling wakes the worker for both requests. Launch and
+resume always read again. Only after both responses arrive, and the selected
+app, the host state and the codecs pass their checks, do they send the one
+request that changes anything. That request never overlaps another.
+
+Sunshine refuses `/launch` while any app runs, but `/resume` ignores the app ID
+and joins whichever one is running. If the app list arrives more than 0.1
+seconds after the state, another client could have changed apps meanwhile, so
+the worker reads the state again before `/resume`. All of an attempt's reads
+still share 10 seconds, as they would one after another.
 
 ## Interrupted streams
 
@@ -264,22 +273,22 @@ The peer address is never saved for the next attempt.
 
 Sunshine listens on IPv4 only by default. If its name also has an IPv6 address
 and a firewall drops those packets, libcurl waits 200 ms before trying IPv4.
-Each request opens a new connection, so a launch would wait three times. When
-the first read had to wait like this, the rest of that attempt goes straight to
-the address that answered. The URL keeps the name, and every connection still
-checks the pin. The first read, the library and pairing always use libcurl's
-normal order. If the address goes away before the attempt ends, Play sends the
-request through a normal lookup instead, but only if there was no TCP
+Each request opens a new connection, so a launch would wait again after its
+reads. When the status read had to wait like this, `/launch` or `/resume` goes
+straight to the address that answered. The URL keeps the name, and every
+connection still checks the pin. The reads, the library and pairing always use
+libcurl's normal order. If the address goes away before the attempt ends, Play
+sends the request through a normal lookup instead, but only if there was no TCP
 connection and libcurl sent no HTTP. This happens at most once per attempt and
 adds up to 5 seconds if the address went silent. A recovery never does it, so
 its attempts keep their 20-second limit and use the retries below.
 
 After a wake or an outage the network often needs a few seconds. If
 `/applist` or `/serverinfo` never gets a TCP connection, nothing can have
-reached Sunshine, so the same attempt starts over after half a second. This
+changed on the host, so the same attempt starts over after half a second. This
 search lasts for the first 32 seconds of a recovery. It reads the pairing again
 before each look, so a host that returns still goes through every check. A
-refusing host sees at most 63 connections in that time, or 64 after a
+refusing host sees at most 63 pairs of connections in that time, or 64 after a
 bitrate reduction. When a host stays silent, each look keeps its 5-second
 timeout so a slow handshake can finish. The kernel repeats the SYN
 meanwhile. That makes at most 7 tries.

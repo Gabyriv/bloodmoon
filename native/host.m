@@ -101,6 +101,7 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
     dispatch_semaphore_t _stop;
     NSString *_streamAddress, *_peer;
     BOOL _unreached, _looking;
+    double _stateAt; // When the last overlapped /serverinfo reply arrived.
 }
 
 - (instancetype)init {
@@ -123,22 +124,28 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
 
 // A silent host can leave libcurl's progress callback asleep for a second.
 // Keep I/O on the worker. Only the wakeup comes from the main thread.
-- (CURLcode)perform:(CURL *)curl alongside:(CURL *)list response:(long *)response {
+// Two reads each get `limit` ms from the last reply, as if one followed the
+// other. Sunshine answers them in turn, so the list starts first and the state
+// is the newer of the two.
+- (CURLcode)perform:(CURL *)curl alongside:(CURL *)list limit:(long)limit
+         response:(long *)response failed:(CURL **)failed {
     CURLM *multi = curl_multi_init();
     if (!multi) return CURLE_FAILED_INIT;
-    CURLMcode status = curl_multi_add_handle(multi, curl);
+    CURLMcode status = list ? curl_multi_add_handle(multi, list) : CURLM_OK;
     if (status != CURLM_OK) {
         curl_multi_cleanup(multi);
         return CURLE_FAILED_INIT;
     }
-    if (list && curl_multi_add_handle(multi, list) != CURLM_OK) {
-        curl_multi_remove_handle(multi, curl);
+    if (curl_multi_add_handle(multi, curl) != CURLM_OK) {
+        if (list) curl_multi_remove_handle(multi, list);
         curl_multi_cleanup(multi);
         return CURLE_FAILED_INIT;
     }
     @synchronized (self) { _transfer = multi; }
     CURLcode result = CURLE_ABORTED_BY_CALLBACK;
     int remaining = list ? 2 : 1;
+    CURL *waiting = list;
+    double deadline = NSProcessInfo.processInfo.systemUptime + limit / 1000.0;
     while (!self.cancelled) {
         int running = 0;
         status = curl_multi_perform(multi, &running);
@@ -147,22 +154,33 @@ static int cancelled(void *context, curl_off_t total, curl_off_t now, curl_off_t
         CURLMsg *message;
         while ((message = curl_multi_info_read(multi, &pending))) {
             if (message->msg != CURLMSG_DONE) continue;
-            // Either failure ends a library read, even if the other
-            // request is still waiting for its first byte.
+            // Either failure ends both reads, even if the other request is
+            // still waiting for its first byte.
             CURLcode code = message->data.result;
             *response = 0;
             if (code == CURLE_OK) code = curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, response);
             if (code != CURLE_OK || *response != 200) {
                 result = code;
+                *failed = message->easy_handle;
                 goto done;
             }
             remaining--;
+            const double now = NSProcessInfo.processInfo.systemUptime;
+            if (message->easy_handle == list) waiting = curl;
+            else _stateAt = now;
+            deadline = now + limit / 1000.0;
         }
         if (!running) {
             result = remaining ? CURLE_FAILED_INIT : CURLE_OK;
             break;
         }
-        status = curl_multi_poll(multi, NULL, 0, 1000, NULL);
+        const double left = deadline - NSProcessInfo.processInfo.systemUptime;
+        if (list && left <= 0) {
+            result = CURLE_OPERATION_TIMEDOUT;
+            *failed = waiting;
+            break;
+        }
+        status = curl_multi_poll(multi, NULL, 0, list && left < 1 ? (int)(left * 1000) + 1 : 1000, NULL);
         if (status != CURLM_OK) break;
     }
 done:
@@ -267,7 +285,7 @@ done:
     NSString *url = [NSString stringWithFormat:@"%@://%@:%d%@?%@", tls ? @"https" : @"http",
                      _name, tls ? _httpsPort : _httpPort, path, query];
     NSMutableData *data = [NSMutableData data];
-    CURL *list = NULL;
+    CURL *list = NULL, *failed = curl;
     struct curl_slist *peer = NULL;
     BOOL unsent, lookup;
     long status = 0;
@@ -279,7 +297,7 @@ done:
     SET(FOLLOWLOCATION, 0L);
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT_MS, 5000L);
-    SET(TIMEOUT_MS, timeout ?: 300000L);
+    SET(TIMEOUT_MS, apps ? 2 * timeout : timeout ?: 300000L);
     SET(WRITEFUNCTION, receiveBody);
     SET(WRITEDATA, (__bridge void *)data);
     // Some Sunshine versions wait for the first TLS connection to close
@@ -317,7 +335,7 @@ done:
     }
 #undef SET
     if (apps) {
-        // Only library reads can overlap. Copy the complete TLS configuration,
+        // Only these two reads can overlap. Copy the complete TLS configuration,
         // including the pin and client identity, before either connection starts.
         if (!tls || ![path isEqual:@"/serverinfo"] || !(list = curl_easy_duphandle(curl))) {
             result = CURLE_FAILED_INIT;
@@ -333,14 +351,14 @@ done:
         result = curl_easy_perform(curl);
         if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     } else {
-        result = [self perform:curl alongside:list response:&status];
+        result = [self perform:curl alongside:list limit:timeout response:&status failed:&failed];
     }
     if (result == CURLE_OK && status == 200 && tls && ([path isEqual:@"/launch"] || [path isEqual:@"/resume"])) {
         _streamAddress = streamAddress(curl);
     }
     // If an address stayed silent for 200 ms before this one answered, the
-    // rest of the attempt would wait for it again on every connection.
-    if (result == CURLE_OK && status == 200 && tls && [path isEqual:@"/applist"]) {
+    // launch or resume after these reads would wait for it again.
+    if (result == CURLE_OK && status == 200 && apps) {
         curl_off_t found = 0, connected = 0;
         curl_easy_getinfo(curl, CURLINFO_NAMELOOKUP_TIME_T, &found);
         curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected);
@@ -348,11 +366,12 @@ done:
     }
 done:
     // Only a read that never got a TCP connection may be tried again at once.
+    // If two overlap, that is the one that failed, whatever the other did.
     // Anything else could have reached a server, and /resume is never a read.
     unsent = NO;
     if (result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_OPERATION_TIMEDOUT) {
         curl_off_t connected = 0;
-        unsent = curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected;
+        unsent = curl_easy_getinfo(failed, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected;
     }
     _unreached = unsent && ([path isEqual:@"/applist"] || [path isEqual:@"/serverinfo"]);
     // The address went away during this attempt. If there was no TCP connection
@@ -364,6 +383,7 @@ done:
         long sent = -1;
         lookup = curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &sent) == CURLE_OK && sent == 0;
     }
+    if (failed != curl) path = @"/applist";
     if (list) curl_easy_cleanup(list);
     curl_easy_cleanup(curl);
     curl_slist_free_all(peer);
@@ -379,7 +399,7 @@ done:
             result == CURLE_COULDNT_RESOLVE_HOST || result == CURLE_RECV_ERROR || result == CURLE_SEND_ERROR ||
             result == CURLE_GOT_NOTHING || result == CURLE_PARTIAL_FILE;
         if (!_looking || !_unreached) {
-            fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", apps ? "library" : path.UTF8String, status,
+            fprintf(stderr, "Bloodmoon: %s failed (HTTP %ld, %s).\n", path.UTF8String, status,
                     curl_easy_strerror(result));
         }
         if (!_errorMessage) _errorMessage = result == CURLE_OPERATION_TIMEDOUT ?
@@ -487,11 +507,16 @@ done:
     return BMForgetHost(endpoint, &error) ? 0 : [self fail:error];
 }
 
+// Read the status, and the app list if there is one, together. Neither changes anything on the host.
+- (NSData *)statusWithAppList:(NSMutableData *)list timeout:(long)timeout {
+    NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@", _clientID, token()];
+    return [self request:@"/serverinfo" query:query tls:YES timeout:timeout appList:list];
+}
+
 - (NSArray<BMApp *> *)library:(BMEndpoint *)endpoint {
     if (![self prepare:endpoint pairing:NO]) return nil;
     NSMutableData *list = [NSMutableData data];
-    NSString *query = [NSString stringWithFormat:@"uniqueid=%@&uuid=%@", _clientID, token()];
-    NSData *response = [self request:@"/serverinfo" query:query tls:YES timeout:5000 appList:list];
+    NSData *response = [self statusWithAppList:list timeout:5000];
     if (![self validatedInfo:[self responseRoot:response]]) return nil;
     return [self appsFromRoot:[self responseRoot:list]];
 }
@@ -528,7 +553,11 @@ done:
     }
     if (!config || !server || active.address) return [self fail:@"Invalid or already active stream."];
     if (![self prepare:endpoint pairing:NO]) return -1;
-    NSArray *apps = [self appsFromRoot:[self get:@"/applist" arguments:@""]];
+    NSMutableData *list = [NSMutableData data];
+    const double begin = NSProcessInfo.processInfo.systemUptime;
+    NSData *response = [self statusWithAppList:list timeout:5000];
+    if (!response) return -1;
+    NSArray *apps = [self appsFromRoot:[self responseRoot:list]];
     if (!apps) return -1;
     int numeric = number(selection);
     int chosen = 0;
@@ -537,7 +566,15 @@ done:
         if (chosen < 0) return [self fail:@"Ambiguous app name or ID."];
     }
     if (!chosen) return [self fail:@"No matching Sunshine app. Check the app list."];
-    NSXMLElement *info = [self validatedInfo:[self get:@"/serverinfo" arguments:@""]];
+    NSXMLElement *info = [self validatedInfo:[self responseRoot:response]];
+    // Sunshine ignores the app in /resume and joins whichever one is running.
+    // If the app list came well after the state, check that it's still this one.
+    // All of these reads share the 10 s that two in a row may take.
+    const double now = NSProcessInfo.processInfo.systemUptime;
+    if (info && _runningID == chosen && now - _stateAt > 0.1) {
+        long left = MAX(1, MIN(5000, (long)((begin + 10 - now) * 1000)));
+        info = [self validatedInfo:[self responseRoot:[self statusWithAppList:nil timeout:left]]];
+    }
     if (!info) return -1;
     BMSessionAction action = bm_session_action(_runningID, chosen, resumeOnly);
     if (action == BMHostBusy) return [self fail:@"Another app is active. Resume it or quit it in Sunshine before switching apps."];
