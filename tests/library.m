@@ -36,6 +36,16 @@
 - (void)disconnect { self.disconnected = YES; }
 @end
 
+@interface MovedPlayer : TestPlayer
+@property double timeoutAt;
+@end
+@implementation MovedPlayer
+@synthesize timeoutAt;
+- (BOOL)stopping { return YES; }
+- (BOOL)retryable { return YES; }
+- (double)playedSeconds { return 21; }
+@end
+
 @interface ThrottledPlayer : TestPlayer
 @property BOOL simulatedClose;
 @end
@@ -374,6 +384,68 @@ static void testDisplayAwake(void) {
     assert(failed.retryable && !displayAssertions());
 }
 
+extern struct sockaddr_storage LocalAddr, RemoteAddr;
+extern socklen_t AddrLen;
+extern uint16_t RtspPortNumber;
+
+// A stream that has played for `played` seconds and shown nothing new for the
+// last `quiet` seconds. Give a check of the host time to finish.
+static BOOL leaves(BMPlayer *player, double played, double quiet) {
+    for (int i = 0; i < 10 && !player.stopping; i++) {
+        double now = CACurrentMediaTime();
+        bloodmoon_PlaybackClock clock = player.playback;
+        clock.first = played ? now - played : 0;
+        clock.report = now;
+        clock.progress = now - quiet;
+        player.playback = clock;
+        [player tick:nil];
+        usleep(5000);
+    }
+    return player.stopping;
+}
+
+static void testLostAddress(void) {
+    // One port accepts connections and the other refuses them.
+    int sockets[2];
+    uint16_t ports[2];
+    for (int i = 0; i < 2; i++) {
+        struct sockaddr_in host = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        AddrLen = sizeof(host);
+        sockets[i] = socket(AF_INET, SOCK_STREAM, 0);
+        assert(!bind(sockets[i], (struct sockaddr *)&host, AddrLen) &&
+               !getsockname(sockets[i], (struct sockaddr *)&host, &AddrLen));
+        memcpy(&RemoteAddr, &host, AddrLen);
+        ports[i] = ntohs(host.sin_port);
+    }
+    assert(!listen(sockets[0], 4));
+    RtspPortNumber = ports[0];
+    struct sockaddr_in *local = (struct sockaddr_in *)&LocalAddr;
+    *local = (struct sockaddr_in){.sin_family = AF_INET, .sin_addr.s_addr = htonl(0xc0000201)}; // 192.0.2.1
+
+    BMPlayer *player = awakePlayer();
+    player.recovers = YES;
+    uncover(player, YES);
+    assert(!leaves(player, 0, 5)); // No first frame yet.
+    showFirstFrame(player);
+    RtspPortNumber = ports[1];
+    assert(!leaves(player, 60, 5)); // The address is gone, but nothing else reaches the host.
+    RtspPortNumber = ports[0];
+    local->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(!leaves(player, 60, 9)); // Silent, with its address in place.
+    local->sin_addr.s_addr = htonl(0xc0000201);
+    assert(!leaves(player, 60, 2.8) && !leaves(player, 10, 5)); // Too soon, or a new stream.
+    player.recovers = NO; // From the terminal nothing would reconnect it.
+    assert(!leaves(player, 60, 9));
+    player.recovers = YES;
+    assert(!player.timeoutAt && leaves(player, 60, 4));
+    double left = player.timeoutAt - NSProcessInfo.processInfo.systemUptime;
+    assert(player.retryable && left > 7.5 && left <= 8);
+    waitForEnd(1);
+    memset(&LocalAddr, 0, sizeof(LocalAddr));
+    close(sockets[0]);
+    close(sockets[1]);
+}
+
 static void testSidebar(BMLibrary *library) {
     NSString *none = @"Paired computers appear here.", *searching = @"Searching the local network…";
     NSStackView *hosts = [library valueForKey:@"hosts"];
@@ -637,7 +709,7 @@ static BMPlayer *startStream(BMLibrary *library) {
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
     while (![library valueForKey:@"player"] && end.timeIntervalSinceNow > 0) settle();
     BMPlayer *player = [library valueForKey:@"player"];
-    assert(player && [[player valueForKey:@"window"] isVisible]);
+    assert(player && player.recovers && [[player valueForKey:@"window"] isVisible]);
     return player;
 }
 
@@ -717,6 +789,27 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
             return launch(host, name, a, b, c, d, e, f, g);
         }));
 
+    if ([act isEqual:@"early"]) {
+        // The stream left a lost address and this host refuses every /resume.
+        // That may end the recovery only once the stream would have timed out.
+        waitFor(@"apps");
+        tell("down");
+        MovedPlayer *player = [MovedPlayer new];
+        player.timeoutAt = uptime() + 2.6;
+        [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
+        [library setValue:@(uptime()) forKey:@"answeredAt"];
+        [library setValue:player forKey:@"player"];
+        [library setValue:@YES forKey:@"disconnecting"]; // Keep the library's window off the desktop.
+        [library sessionEnded:1];
+        while (!find(root, @"Connection failed") && uptime() < player.timeoutAt + 3) {
+            assert([[library valueForKey:@"lostAt"] doubleValue] == player.timeoutAt);
+            assert([[library valueForKey:@"attempt"] intValue] == 1);
+            run(0.02);
+        }
+        waitFor(@"Sunshine request failed (XML status 503).");
+        assert(uptime() > player.timeoutAt && launches == 3 && ![[library valueForKey:@"timeoutAt"] doubleValue]);
+        return;
+    }
     NSTableView *apps = waitFor(@"apps");
     NSButton *start = find([apps viewAtColumn:0 row:0 makeIfNecessary:YES], @"Resume");
     [start sendAction:start.action to:start.target];
@@ -979,6 +1072,7 @@ int main(int argc, const char **argv) {
             testSidebar(library);
             testStoppedPlayer();
             testDisplayAwake();
+            testLostAddress();
             return 0;
         }
         if ([mode isEqual:@"rows"]) {

@@ -472,6 +472,7 @@ RETURNS = {
     "back-slow-tls": RESUME, "back-slow-reply": RESUME,
     "back-lag-other": ["/serverinfo"] + READS,
     "back-stall-tls": RESUME, "back-stall-applist": READS + RESUME,
+    "back-early-refused": RESUME * 3,
     "back-lose-applist": READS + RESUME, "back-lose-resume": RESUME * 2,
     **{f"back-{act}-{phase}": seen + (RESUME if act == "sleep" else [])
        for act in ("cancel", "quit", "sleep") for phase, seen in PHASES.items()},
@@ -505,7 +506,9 @@ def reconnect(state, mode, expected, record, contexts):
 
         def down():
             host.seen, gate.accepted, quiet[:] = [], [], []
-            if act == "slow":
+            if act == "early":
+                pass  # It answers, and like any host here refuses /resume.
+            elif act == "slow":
                 gate.delay, host.delay = (2.5, 0) if phase == "tls" else (0, 2.5)
             elif act == "lag":
                 host.slow, host.delay, host.switch = "/applist", 0.6, 99

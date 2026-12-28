@@ -23,6 +23,7 @@ extern int bm_socket_poll(struct pollfd *, nfds_t, int);
 extern int bm_rtsp_handshake(PSERVER_INFORMATION);
 extern void bm_rtsp_retry_wait(uint32_t);
 extern SOCKET bm_rtsp_connect(struct sockaddr_storage *, SOCKADDR_LEN, unsigned short, int);
+extern bool bm_address_held(const struct ifaddrs *, const struct sockaddr_storage *);
 extern uint32_t bm_local_mtu(const struct ifaddrs *, const struct sockaddr_storage *);
 STREAM_CONFIGURATION StreamConfig;
 struct sockaddr_storage LocalAddr;
@@ -71,6 +72,85 @@ static void checkInterface(void) {
     v6.sin6_scope_id--;
     list[4].ifa_data = NULL;
     assert(!bm_local_mtu(list, &local) && !bm_local_mtu(NULL, &local));
+}
+
+static struct sockaddr_storage address(const char *text, unsigned scope) {
+    struct sockaddr_storage result = {0};
+    struct sockaddr_in *v4 = (struct sockaddr_in *)&result;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&result;
+    if (inet_pton(AF_INET, text, &v4->sin_addr) == 1) v4->sin_family = AF_INET;
+    else {
+        assert(inet_pton(AF_INET6, text, &v6->sin6_addr) == 1);
+        v6->sin6_family = AF_INET6;
+        v6->sin6_scope_id = scope;
+    }
+    return result;
+}
+
+static bool held(const struct ifaddrs *list, const char *text, unsigned scope) {
+    struct sockaddr_storage local = address(text, scope);
+    return bm_address_held(list, &local);
+}
+
+static void checkAddress(void) {
+    struct sockaddr link = {.sa_family = AF_LINK};
+    struct sockaddr_storage lan = address("10.0.0.8", 0), v6 = address("2001:db8::8", 0), local = address("fe80::3", 7);
+    struct ifaddrs list[] = {
+        {.ifa_name = "net", .ifa_addr = &link}, {.ifa_name = "none"},
+        {.ifa_name = "net", .ifa_addr = (struct sockaddr *)&lan},
+        {.ifa_name = "net", .ifa_addr = (struct sockaddr *)&v6},
+        {.ifa_name = "net", .ifa_addr = (struct sockaddr *)&local},
+    };
+    for (unsigned i = 0; i + 1 < sizeof(list) / sizeof(*list); i++) list[i].ifa_next = &list[i + 1];
+    assert(held(list, "10.0.0.8", 0) && !held(list, "10.0.0.9", 0) && !held(NULL, "10.0.0.8", 0));
+    assert(held(list, "::ffff:10.0.0.8", 0) && !held(list, "::ffff:10.0.0.9", 0));
+    // A new temporary address doesn't matter until macOS removes the old one.
+    assert(held(list, "2001:db8::8", 0) && !held(list, "2001:db8::9", 0));
+    assert(held(list, "fe80::3", 7) && held(list, "fe80::3", 0) && held(list, "fe80::3", 8) && !held(list, "fe80::4", 7));
+    // Without a known local address there is nothing to lose.
+    assert(held(list, "0.0.0.0", 0) && held(list, "::", 0) && held(list, "::ffff:0.0.0.0", 0));
+    assert(bm_address_held(NULL, &(struct sockaddr_storage){0}));
+    // The scope macOS itself reports for a link-local socket.
+    struct sockaddr_storage scoped = address("fe80::1", if_nametoindex("lo0"));
+    int s = socket(AF_INET6, SOCK_DGRAM, 0);
+    struct ifaddrs *real;
+    if (!bind(s, (struct sockaddr *)&scoped, sizeof(struct sockaddr_in6))) {
+        socklen_t size = sizeof(scoped);
+        assert(!getsockname(s, (struct sockaddr *)&scoped, &size) && !getifaddrs(&real));
+        assert(bm_address_held(real, &scoped));
+        freeifaddrs(real);
+    }
+    close(s);
+}
+
+static bool moved(int looks) {
+    while (looks-- && !bm_host_moved(true)) usleep(10000);
+    return bm_host_moved(true);
+}
+
+// 192.0.2.1 is reserved for documentation, so no Mac has it.
+static void checkMove(void) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in host = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t size = sizeof(host);
+    assert(!bind(listener, (struct sockaddr *)&host, size) && !getsockname(listener, (struct sockaddr *)&host, &size));
+    memcpy(&RemoteAddr, &host, sizeof(host));
+    AddrLen = sizeof(host);
+    RtspPortNumber = ntohs(host.sin_port);
+    LocalAddr = address("192.0.2.1", 0);
+    int before = dup(listener);
+    close(before);
+    assert(!moved(5)); // Bound but not listening, like a host out of reach.
+    assert(!listen(listener, 4) && !bm_host_moved(false));
+    assert(moved(20));
+    LocalAddr = address("127.0.0.1", 0); // It came back.
+    assert(!moved(5));
+    LocalAddr = address("192.0.2.1", 0);
+    assert(!bm_host_moved(true) && moved(20)); // An old answer doesn't count again.
+    assert(!bm_host_moved(false));
+    int after = dup(listener);
+    assert(after == before && !close(after)); // Nothing left open.
+    close(listener);
 }
 
 static void *interrupt(void *unused) {
@@ -395,6 +475,8 @@ int main(void) {
     alarm(30);
     checkInterface();
     checkConnections();
+    checkAddress();
+    checkMove();
     checkHandshake();
     checkThread("VideoRecv", QOS_CLASS_USER_INTERACTIVE);
     checkThread("VideoDec", QOS_CLASS_USER_INTERACTIVE);
@@ -439,6 +521,6 @@ int main(void) {
     assert(snapshot.delivery.host_ms == 2);
     bm_network_reset(60);
     assert(!bm_network_snapshot().poor && !bm_network_snapshot().delivery.frames && !bm_network_snapshot().loss.missing);
-    puts("PASS: RTSP cancellation, connections opened ahead, Sunshine readiness, thread QoS, video queue forwarding, packet gaps, timing and session reset");
+    puts("PASS: lost local addresses, RTSP cancellation, connections opened ahead, Sunshine readiness, thread QoS, video queue forwarding, packet gaps, timing and session reset");
     return 0;
 }

@@ -15,3 +15,5 @@ void bm_network_reset(int fps);
 void bm_network_status(int status);
 void bm_network_frame(const DECODE_UNIT *unit);
 BMNetwork bm_network_snapshot(void);
+// True once the stream's own address is gone and the host answers from another.
+bool bm_host_moved(bool look);

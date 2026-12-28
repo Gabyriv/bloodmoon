@@ -21,6 +21,10 @@ int bm_hardware_formats(void);
 @property (readonly) int resumeKbps;
 @property (readonly) BOOL stopping, retryable, closedByUser;
 @property (readonly) double playedSeconds;
+// Set by an owner that reconnects. The stream may then leave a lost address
+// early and reports the system uptime at which it would have timed out.
+@property BOOL recovers;
+@property (readonly) double timeoutAt;
 @property (readonly) NSString *failureMessage;
 // On the main thread, before preparing a connection. Returns nil on success.
 - (NSString *)configureVideo:(BMVideoProfile)profile screen:(NSScreen *)screen;

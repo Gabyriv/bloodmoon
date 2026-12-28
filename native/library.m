@@ -149,7 +149,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     BMApp *_sessionApp;
     NSTimer *_retryTimer;
     int _attempt, _sessionKbps, _reductions;
-    double _lostAt, _answeredAt; // System uptime.
+    double _lostAt, _answeredAt, _timeoutAt; // System uptime.
     BOOL _asleep, _resumeOnWake;
     BOOL _quitting, _disconnecting;
 }
@@ -942,6 +942,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     _retryTimer = nil;
     _resumeOnWake = NO;
     _attempt = _sessionKbps = _reductions = 0;
+    _timeoutAt = 0;
     _sessionApp = nil;
 }
 
@@ -987,6 +988,12 @@ static int setting(NSDictionary *settings, NSString *name) {
     return video;
 }
 
+- (void)recoverAfter:(double)played retryable:(BOOL)retryable reason:(NSString *)reason {
+    bloodmoon_Reconnect plan = bm_early_retry(_timeoutAt - NSProcessInfo.processInfo.systemUptime);
+    if (!plan.attempt) plan = bm_reconnect(_attempt, played, self.waited, retryable, NO);
+    [self recover:plan reason:reason];
+}
+
 - (void)recover:(bloodmoon_Reconnect)plan reason:(NSString *)reason {
     if (!plan.attempt) {
         [self clearSession];
@@ -994,7 +1001,8 @@ static int setting(NSDictionary *settings, NSString *name) {
         return;
     }
     _attempt = plan.attempt;
-    if (_attempt == 1) _lostAt = NSProcessInfo.processInfo.systemUptime;
+    // An early start must not end the search for the host any sooner.
+    if (_attempt == 1) _lostAt = MAX(NSProcessInfo.processInfo.systemUptime, _timeoutAt);
     NSString *title = _sessionKbps ?
         [NSString stringWithFormat:@"Resuming at %g Mbps in %g s…", _sessionKbps / 1000.0, plan.delay] :
         [NSString stringWithFormat:@"Reconnecting in %g s…", plan.delay];
@@ -1028,6 +1036,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     BMVideoProfile video = self.sessionVideo;
     player.adaptBitrate = _adapt.state == NSControlStateValueOn;
     player.reductions = _reductions;
+    player.recovers = YES;
     NSString *error = [player configureVideo:video screen:_window.screen ?: NSScreen.mainScreen];
     if (error) { [self clearSession]; [self error:error]; return; }
     BMEndpoint *host = _selected;
@@ -1062,7 +1071,7 @@ static int setting(NSDictionary *settings, NSString *name) {
             }
             if (![self finished:request]) return;
             if (!ready) {
-                [self recover:bm_reconnect(self->_attempt, 0, self.waited, request.retryable, NO) reason:request.errorMessage];
+                [self recoverAfter:0 retryable:request.retryable reason:request.errorMessage];
                 return;
             }
             self->_player = player;
@@ -1115,8 +1124,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     } else if (nextKbps) {
         [self recover:bm_after_reduction(player.playedSeconds) reason:nil];
     } else if (result) {
-        [self recover:bm_reconnect(_attempt, player.playedSeconds, self.waited, player.retryable, NO)
-               reason:player.failureMessage];
+        if (player.timeoutAt) _timeoutAt = player.timeoutAt;
+        [self recoverAfter:player.playedSeconds retryable:player.retryable reason:player.failureMessage];
     } else {
         [self clearSession];
         [self loadApps];

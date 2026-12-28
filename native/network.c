@@ -1,5 +1,9 @@
 #include "network.h"
 #include "video.h"
+#include <Limelight-internal.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <poll.h>
 #include <RtpVideoQueue.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -114,4 +118,68 @@ int bm_name_thread(const char *name) {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
     return pthread_setname_np(name);
+}
+
+// Whether the Mac still has the local address that Moonlight chose at connect.
+// Any doubt counts as yes, including a different scope or an interface that is
+// down. macOS lists an IPv4-mapped address as plain IPv4.
+bool bm_address_held(const struct ifaddrs *list, const struct sockaddr_storage *local) {
+    const struct in6_addr *v6 = &((const struct sockaddr_in6 *)local)->sin6_addr;
+    struct in_addr v4 = ((const struct sockaddr_in *)local)->sin_addr;
+    int family = local->ss_family;
+    if (family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(v6)) {
+        memcpy(&v4, v6->s6_addr + 12, sizeof(v4));
+        family = AF_INET;
+    }
+    if (family == AF_INET ? !v4.s_addr : family != AF_INET6 || IN6_IS_ADDR_UNSPECIFIED(v6)) return true;
+    for (const struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != family) continue;
+        if (family == AF_INET ? ((const struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr == v4.s_addr :
+            IN6_ARE_ADDR_EQUAL(&((const struct sockaddr_in6 *)it->ifa_addr)->sin6_addr, v6)) return true;
+    }
+    return false;
+}
+
+// Call on the main thread while a stream runs. If its address is gone, see
+// whether the host's RTSP port accepts a connection from the one macOS picks
+// now. A route alone proves little: a default route also claims to reach a VPN
+// that just closed. Nothing is sent, and Sunshine closes such a connection.
+// Without `look`, only end a check in progress.
+bool bm_host_moved(bool look) {
+    static SOCKET probe = INVALID_SOCKET;
+    static uint64_t deadline;
+    static bool answered;
+    struct ifaddrs *list;
+    bool lost = false;
+    if (look && !getifaddrs(&list)) {
+        lost = !bm_address_held(list, &LocalAddr);
+        freeifaddrs(list);
+    }
+    if (!lost) answered = false;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (probe != INVALID_SOCKET) {
+        struct pollfd fd = {.fd = probe, .events = POLLOUT};
+        const bool done = lost && poll(&fd, 1, 0) > 0;
+        int error = 0;
+        socklen_t size = sizeof(error);
+        if (done) answered = !getsockopt(probe, SOL_SOCKET, SO_ERROR, &error, &size) && !error;
+        // A better route can appear while an attempt still uses the old one.
+        if (done || !lost || now >= deadline) {
+            closeSocket(probe);
+            probe = INVALID_SOCKET;
+        }
+    }
+    if (lost && !answered && probe == INVALID_SOCKET) {
+        LC_SOCKADDR host;
+        memcpy(&host, &RemoteAddr, sizeof(host));
+        SET_PORT(&host, RtspPortNumber);
+        probe = socket(RemoteAddr.ss_family, SOCK_STREAM, IPPROTO_TCP);
+        deadline = now + 1000000000;
+        if (probe != INVALID_SOCKET && (fcntl(probe, F_SETFL, O_NONBLOCK) ||
+            (connect(probe, (struct sockaddr *)&host, AddrLen) && errno != EINPROGRESS))) {
+            closeSocket(probe);
+            probe = INVALID_SOCKET;
+        }
+    }
+    return answered;
 }

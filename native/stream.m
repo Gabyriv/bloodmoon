@@ -425,6 +425,20 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     } else if (event == bloodmoon_PlaybackEvent_Done) {
         [self finish:0];
     }
+    if (_recovers && !_stopping) [self checkAddress:now];
+}
+
+// Does nothing while pictures arrive.
+- (void)checkAddress:(double)now {
+    double quiet = now - _playback.progress;
+    double left = bm_host_moved(_playback.first && bm_look_elsewhere(now - _playback.first, quiet)) ?
+        bm_leave_address(quiet) : 0;
+    if (left <= 0) return;
+    _timeoutAt = NSProcessInfo.processInfo.systemUptime + left;
+    _failureMessage = @"This Mac’s network address changed. Check the network and try again.";
+    _retryable = YES;
+    fprintf(stderr, "This Mac's network address changed. Reconnecting.\n");
+    [self finish:1];
 }
 
 - (void)finish:(int)result {
@@ -436,6 +450,7 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
     [_input releaseControl];
     _result = result;
     [_timer invalidate];
+    bm_host_moved(false);
     [_displayLink invalidate];
     bm_video_cancel_wait();
     _displayLink = nil;

@@ -190,6 +190,8 @@ pub struct PlaybackClock {
     reported: u64 = 0
 }
 
+const picture_timeout: f64 = 12.0
+
 @repr(C, i32) @derive(Copy, Eq)
 pub enum PlaybackEvent { Wait, Start, Rate, Timeout, Done }
 
@@ -213,9 +215,9 @@ pub fn tick(mut clock: PlaybackClock, now: f64, frames: u64, decoded: u64, secon
             return .Start
         }
         if minimized != 0 { clock.report = now }
-        if now - clock.report > 12.0 { return .Timeout }
+        if now - clock.report > picture_timeout { return .Timeout }
     }
-    if now - clock.progress > 12.0 { return .Timeout }
+    if now - clock.progress > picture_timeout { return .Timeout }
     if clock.first == 0.0 { return .Wait }
     if seconds > 0 && now - clock.first >= seconds.to_f64() { return .Done }
     let elapsed = now - clock.report
