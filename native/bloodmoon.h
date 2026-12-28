@@ -453,6 +453,7 @@ extern int32_t bm_select_app(int32_t chosen, int32_t id, int32_t same_title, int
 extern uint32_t bm_sequence_gap(uint32_t previous, uint32_t current);
 extern bloodmoon_ServiceAction bm_service_action(int32_t added, int32_t known, uint64_t count);
 extern int32_t bm_session_action(int32_t running, int32_t selected, int32_t resume_only);
+extern double bm_setup_retry(int32_t attempt, double gap, double elapsed);
 extern bloodmoon_Endpoint bm_srv_endpoint(const uint8_t *target_ptr, size_t target_len, int32_t port);
 extern int16_t bm_stick(float value);
 extern int32_t bm_submit(const uint8_t *data_ptr, size_t data_len, int32_t idr, int32_t format, int32_t hdr);

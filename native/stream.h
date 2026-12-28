@@ -20,6 +20,7 @@ int bm_hardware_formats(void);
 @property int reductions;
 @property (readonly) int resumeKbps;
 @property (readonly) BOOL stopping, retryable, closedByUser;
+@property (readonly) BOOL failedEncryptedSetup;
 @property (readonly) double playedSeconds;
 // Set by an owner that reconnects. The stream may then leave a lost address
 // early and reports the system uptime at which it would have timed out.

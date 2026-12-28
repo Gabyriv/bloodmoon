@@ -22,6 +22,8 @@ void bm_video_cancel_wait(void);
 // image and spends GPU time only on the ones bm_video_present can show.
 void bm_video_set_hidden(bool hidden);
 uint64_t bm_video_frames(void);
+// Main thread. Zero until the display layer accepts a picture this session.
+double bm_video_first_submission(void);
 bool bm_video_hdr(void);
 bool bm_video_processed(void);
 double bm_video_average_fps(void);
