@@ -9,7 +9,7 @@ The pinned Moonlight core owns the wire protocol.
 | --- | --- | --- |
 | Stream setup | Presets, which formats the Mac and Sunshine share, app selection, launch versus resume and validation of the negotiated mode | VideoToolbox capability queries, the display and the Moonlight configuration |
 | Computers | Address validation, saved record names, Bonjour targets and limits, selection and pairing steps | DNS-SD handles, localized sorting, Keychain access, file permissions, key pairs and certificates, HTTP and XML |
-| Recovery | Which attempts qualify for a retry, backoff delays, the pause between looks for a host, the limit on a recovery and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
+| Recovery | When to leave a lost address, which attempts qualify for a retry, backoff delays, the pause between looks for a host, the limit on a recovery and the reset interval | Sleep and wake notifications, cancellation, session teardown and revalidation of the original pairing |
 | Delivery | Link budget, media rate, sender-relative jitter, sequence and repair gaps, congestion backoff | Moonlight queue observations, RTP byte counters, connection state, RTT and the statistics overlay |
 | Video | H.264, HEVC and AV1 framing, refresh range, burst timing, frame submission decisions, timers and stall detection | VideoToolbox, pixel buffers, HDR tags, Core Image, Metal, MetalFX, frame handoff, display link and renderer |
 | Audio | Whole-packet admission, ring offsets, startup, recovery, trimming and underrun accounting | Opus, interleaved PCM storage, acquire/release cursor publication, device copies and silence |
@@ -264,6 +264,29 @@ app list and running app on each attempt. Every retry uses `/resume`.
 After an intentional bitrate reduction the first check starts half a second
 after teardown. A network loss or wake still waits a full second, including
 a wake during a reduction. Further retries use the same schedule in both cases.
+
+Moonlight binds each stream socket to the local address it chose at connect. If
+the Mac loses that address, for example with an unplugged dock while Wi-Fi stays
+up, the stream freezes until Moonlight gives up after 10 seconds. From the second
+second without a new picture, the player checks whether macOS still
+[lists the address](../native/network.c). If not, it tries a TCP connection to the
+host's RTSP port from whichever address macOS picks now. A route alone isn't
+enough, since a default route also claims to reach a VPN that just closed. After
+[3 seconds](../src/recovery.blood) the player leaves a lost address if the host
+answered. Without an answer it keeps waiting as before. A silent stream whose
+address is still there never leaves early.
+
+An address that returns within the 3 seconds leaves the stream untouched. One
+that returns just after costs about a second more than waiting. A stream leaves
+early only after 15 seconds of playback, so an address that keeps coming and
+going can't cause one reconnect after another. The terminal commands don't
+reconnect, so they always wait.
+
+The host never got a goodbye and may still hold the old session. Sunshine up to
+0.23.1 then refuses another. Until 12 seconds after the last picture, when the
+stream would have timed out by itself, no failure ends the recovery or uses up an
+attempt, unless the new stream already showed a picture. The search for the host and the limit below also count from then, so an
+early start never gives up sooner than a late one.
 
 Moonlight gets the numeric address of the HTTPS peer that answered the
 authenticated launch or resume. This avoids probing a different address

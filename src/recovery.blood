@@ -22,6 +22,7 @@ const slowest_try: f64 = 20.0
 // 31 s, or 30.5 s after lowering the bitrate, with time for a slow Mac.
 const search_window: f64 = 32.0
 const search_interval: f64 = 0.5
+const stable_playback: f64 = 15.0
 
 fn fits(start: f64) -> bool { start + slowest_try <= recovery_limit }
 
@@ -31,7 +32,7 @@ pub fn reconnect(attempt: i32, played: f64, waited: f64, retryable: i32, woke: i
     if retryable == 0 || (attempt == 0 && played <= 0.0) { return Reconnect {} }
     // A few frames followed by another failure must not create an
     // unbounded loop. Restore the retry budget after stable playback.
-    let prior = if played >= 15.0 { 0 } else { attempt }
+    let prior = if played >= stable_playback { 0 } else { attempt }
     let delay: f64 = match prior {
         0 => 1.0, 1 => 2.0, 2 => 4.0, 3 => 8.0,
         _ => return Reconnect {},
@@ -56,6 +57,72 @@ pub fn after_reduction(played: f64) -> Reconnect {
 pub fn look_again(waited: f64, tried: f64) -> f64 {
     let pause = if tried < search_interval { search_interval - tried } else { 0.0 }
     if waited + pause <= search_window { pause } else { -1.0 }
+}
+
+// Moonlight binds each stream socket to one local address. If the Mac loses
+// it, for example with an unplugged dock, the stream is dead until the same
+// address returns, which revives it at once. Leaving takes about 3 s more:
+// Moonlight waits 2 s for a reply to its goodbye, then comes the first delay.
+// An address that returns meanwhile ends the goodbye, so leaving too early
+// costs about a second and the control of the mouse. By the time this wait
+// and those 3 s are over, most hosts have dropped the old session, so two
+// streams rarely share a slow link. See docs/architecture.md.
+const address_wait: f64 = 3.0
+
+// Look for the host from another address in the last second of that wait.
+// After leaving, a stream must first play for a while, so an address that
+// keeps coming and going can't cause one reconnect after another.
+@export("bm_look_elsewhere")
+pub fn look_elsewhere(played: f64, quiet: f64) -> i32 {
+    if played - quiet >= stable_playback && quiet >= address_wait - 1.0 { 1 } else { 0 }
+}
+
+// The address is gone and the host answered from another. Return how long
+// the stream would still have waited for a picture, or 0 to keep it for now.
+@export("bm_leave_address")
+pub fn leave_address(quiet: f64) -> f64 {
+    if quiet >= address_wait && quiet < picture_timeout { picture_timeout - quiet } else { 0.0 }
+}
+
+// Sunshine may still hold the session that never got a goodbye, and versions
+// up to 0.23.1 then refuse another. Until the old stream would have timed out,
+// no failure is final or uses up an attempt. The usual schedule follows.
+@export("bm_early_retry")
+pub fn early_retry(left: f64) -> Reconnect {
+    if left > 0.0 { Reconnect { attempt: 1, delay: 1.0 } } else { Reconnect {} }
+}
+
+test "a stream leaves its address only after the wait and stable playback" {
+    assert look_elsewhere(100.0, 1.9) == 0 && look_elsewhere(100.0, 2.0) == 1
+    assert look_elsewhere(16.9, 2.0) == 0 && look_elsewhere(17.0, 2.0) == 1
+    assert look_elsewhere(0.0, 11.0) == 0 && look_elsewhere(25.9, 11.0) == 0
+    assert leave_address(2.9) == 0.0 && leave_address(3.0) == 9.0
+    assert leave_address(11.5) == 0.5 && leave_address(12.0) == 0.0
+}
+
+test "an early recovery outlasts the one that a timeout would have started" {
+    // Every try is refused at once. The host drops the old session 10 s after
+    // the loss and Moonlight's own timeout would begin a recovery about then.
+    let now: f64 = 5.0
+    let timeout: f64 = 3.0 + leave_address(3.0)
+    let plan = early_retry(timeout - now)
+    let tries: i32 = 0
+    while early_retry(timeout - now).attempt != 0 {
+        plan = early_retry(timeout - now)
+        assert plan.attempt == 1 && plan.delay == 1.0
+        now += plan.delay
+        tries += 1
+    }
+    assert tries == 7 && now == 12.0
+    // The budget is still whole, and it counts from the timeout.
+    let attempt = plan.attempt
+    while true {
+        let next = reconnect(attempt, 0.0, now - timeout, 1, 0)
+        if next.attempt == 0 { break }
+        attempt = next.attempt
+        now += next.delay
+    }
+    assert attempt == 4 && now == 26.0
 }
 
 test "only interrupted playback or a wake can start a resume sequence" {

@@ -74,7 +74,9 @@ Bloodmoon remembers video quality, **View only**, **Relative mouse** and
 before changing these options. Relative mouse takes effect when you click
 to take control. You can also change it with **⌘G** while playing.
 
-After a network interruption, the Mac app tries to resume the same app after
+If the Mac loses the network address a stream uses, such as when you unplug a dock,
+and can still reach the computer another way, the app reconnects after about 3
+seconds. After any network interruption, it tries to resume the same app after
 a second. If it can’t reach the computer, it looks again twice a second during
 the first 32 seconds. After that, or if the computer answers but the stream
 doesn’t start, it tries again after 2, 4 and 8 seconds. Stable playback for 15
