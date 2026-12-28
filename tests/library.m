@@ -46,6 +46,16 @@
 - (double)playedSeconds { return 21; }
 @end
 
+// It showed a picture, then ended for good.
+@interface EndedPlayer : TestPlayer
+@end
+@implementation EndedPlayer
+- (BOOL)stopping { return YES; }
+- (BOOL)retryable { return NO; }
+- (double)playedSeconds { return 1; }
+- (NSString *)failureMessage { return @"Sunshine ended the stream."; }
+@end
+
 @interface ThrottledPlayer : TestPlayer
 @property BOOL simulatedClose;
 @end
@@ -808,6 +818,20 @@ static void testReturn(BMLibrary *library, NSString *mode, BMEndpoint *endpoint)
         }
         waitFor(@"Sunshine request failed (XML status 503).");
         assert(uptime() > player.timeoutAt && launches == 3 && ![[library valueForKey:@"timeoutAt"] doubleValue]);
+        // A stream that resumed in time and then ended is not retried until then.
+        for (int ended = 0; ended < 2; ended++) {
+            player = [MovedPlayer new];
+            player.timeoutAt = uptime() + 5;
+            [library setValue:[[library valueForKey:@"apps"] firstObject] forKey:@"sessionApp"];
+            [library setValue:@(uptime()) forKey:@"answeredAt"];
+            [library setValue:ended ? [EndedPlayer new] : player forKey:@"player"];
+            [library setValue:@YES forKey:@"disconnecting"];
+            [library sessionEnded:1];
+            assert(([[library valueForKey:@"attempt"] intValue] == 1) == !ended);
+        }
+        waitFor(@"Sunshine ended the stream.");
+        run(1.2);
+        assert(launches == 3 && ![[library valueForKey:@"timeoutAt"] doubleValue]);
         return;
     }
     NSTableView *apps = waitFor(@"apps");

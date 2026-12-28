@@ -285,7 +285,7 @@ reconnect, so they always wait.
 The host never got a goodbye and may still hold the old session. Sunshine up to
 0.23.1 then refuses another. Until 12 seconds after the last picture, when the
 stream would have timed out by itself, no failure ends the recovery or uses up an
-attempt. The search for the host and the limit below also count from then, so an
+attempt, unless the new stream already showed a picture. The search for the host and the limit below also count from then, so an
 early start never gives up sooner than a late one.
 
 Moonlight gets the numeric address of the HTTPS peer that answered the

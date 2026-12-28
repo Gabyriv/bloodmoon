@@ -1101,6 +1101,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     _player = nil;
     // The host had answered, so this time doesn't count as waiting for it.
     _lostAt += NSProcessInfo.processInfo.systemUptime - _answeredAt;
+    // Once it showed a picture, the old session can't be why it failed.
+    if (player.playedSeconds > 0) _timeoutAt = 0;
     if (_quitting) {
         [self finishQuitIfReady];
         return;
