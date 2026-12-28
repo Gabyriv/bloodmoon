@@ -54,7 +54,7 @@ before updating moonlight-common-c.
 
 The [playout callback](../src/audio.blood) normally starts with a device
 pull plus 10 ms of audio. On Sunshine, if the first nonempty pull sees
-at least 20 ms but less than 40 ms in one batch, the callback can wait
+20 to 40 ms in one batch, the callback can wait
 up to 25 ms for the next write. This avoids playing a fragment followed
 by silence on links that deliver 40 ms of sound at a time. It allows a
 60 ms backlog plus 20 ms of headroom so two 40 ms batches can fit.
@@ -330,16 +330,18 @@ handshake succeeds, the [RTP hooks](../native/rtp.c) send the audio ping at
 once. Both streams then ping every 100 ms, ten times in all, before returning
 to 500 ms. The audio receiver discards what reached the socket before it
 started, plus any burst still arriving, until 3 ms pass without a packet or
-500 ms are up. It then reports one receive timeout. The core takes that as
-proof that nothing older is queued and stops its own discard.
+500 ms are up. A [forced include](../native/audio_stream.h) for `AudioStream.c`
+passes the hook the core’s own drop count, and the hook clears it. The last
+packet of the backlog still goes to the core’s queue. That skips the rest of
+its FEC block and plays the next block whole.
 
 This applies only if the version from `/serverinfo` ends in a negative number,
 which is how the core recognizes Sunshine. GFE and Sunshine releases that still
 report GFE’s version keep the core’s pings and its 500 ms discard. Each
 handshake clears the state first, so a failed or cancelled connection leaves
-nothing behind. When updating Moonlight, check that a timeout after the first
-packet still ends the discard, and that both ping loops still call
-`PltSleepMsInterruptible`. `probe.sh` only checks that the hooks are linked.
+nothing behind. When updating Moonlight, check that both ping loops still call
+`PltSleepMsInterruptible`. `probe.sh` only checks that the hooks are linked, but
+[audio-start.c](../tests/audio-start.c) runs the core’s real audio receiver.
 
 When the stream stops, the [RTP hooks](../native/rtp.c) wake the interrupted
 audio and video workers. On macOS, read shutdown needs a connected socket.

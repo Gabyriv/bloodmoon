@@ -114,10 +114,9 @@ pub fn audio_pull(mut state: Playout, read: u64, write: u64, frames: u32) -> Aud
     }
     let request = frames.to_u64()
     // A short first batch can run out before the next burst arrives.
-    // If the first pull sees at least 20 ms but less than 40 ms,
-    // wait up to 25 ms. Any further write ends the wait.
+    // If the first pull sees 20 to 40 ms, wait up to 25 ms. Any further write ends the wait.
     if state.priming > 0 && available > 0 {
-        if state.last_write == 0 && available >= 960 && available < 1920 &&
+        if state.last_write == 0 && available >= 960 && available <= 1920 &&
             frames <= state.priming {
             // Room for two 40 ms batches including the usual 20 ms
             // of headroom. Catch up after two seconds without a gap.
@@ -296,8 +295,18 @@ test "a first batch waits only for the next write or the startup limit" {
     assert more.priming == 0
 
     let full = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
-    assert audio_pull(mut full, 0, 1920, 240).count == 240
+    assert audio_pull(mut full, 0, 2160, 240).count == 240
     assert full.hold == 0 && full.priming == 0
+
+    // Eight 5 ms packets every 40 ms. Without the wait, the fourth pull
+    // comes before the second batch and runs dry.
+    let whole = Playout { capacity: 16384, max_packet: 960, priming: 1200 }
+    for _ in 0..2 { assert audio_pull(mut whole, 0, 1920, 512).count == 0 }
+    for i in 0u64..64 {
+        let write = 1920 * (1 + (i + 2) * 512 / 1920)
+        assert audio_pull(mut whole, i * 512, write, 512).count == 512
+    }
+    assert whole.underruns == 0 && whole.trimmed == 0
 }
 
 test "real-time decisions do not allocate or copy owned buffers" {

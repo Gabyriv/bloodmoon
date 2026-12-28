@@ -13,7 +13,7 @@ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 // GFE needs a ping before PLAY and does send a backlog. It is never ready
 // here, which leaves the core's own ping interval and discard in place.
 static bool ready;
-static enum { AudioLive, AudioWaiting, AudioDiscarded } audioStart; // Receiver only.
+static bool discarding; // Receiver only.
 
 void bm_rtp_ready(bool value) {
     pthread_mutex_lock(&lock);
@@ -29,11 +29,13 @@ bool bm_audio_early_start(void) {
     return early;
 }
 
-int bm_audio_timeout(SOCKET s, int ms) {
+int bm_audio_timeout(SOCKET s, int ms, uint32_t *packetsToDrop) {
     atomic_store(&audioSocket, s);
     pthread_mutex_lock(&lock);
-    audioStart = ready ? AudioWaiting : AudioLive;
+    discarding = ready;
     pthread_mutex_unlock(&lock);
+    // bm_audio_receive replaces the core's fixed 500 ms.
+    if (discarding) *packetsToDrop = 0;
     return setNonFatalRecvTimeoutMs(s, ms);
 }
 
@@ -59,18 +61,14 @@ static void interruptReceive(SOCKET s) {
     if (!connect(s, (struct sockaddr *)&addr, size)) shutdown(s, SHUT_RD);
 }
 
-// The core discards the first 500 ms of audio. With Sunshine, discard only
-// what arrived before the receiver started or is still arriving in a burst.
-// Live packets are at least 5 ms apart, so a 3 ms gap ends it. Then report
-// one timeout, which the core takes as proof that nothing older is queued.
+// With Sunshine, discard only what arrived before the receiver started or is
+// still arriving in a burst. Live packets are at least 5 ms apart, so a 3 ms
+// gap ends it. Hand over the last one. The core's queue never plays the FEC
+// block it starts in, but needs a packet from it to play the next one whole.
 int bm_audio_receive(SOCKET s, char *data, int size, bool useSelect,
                      struct sockaddr_storage *from, SOCKADDR_LEN *fromSize) {
-    if (audioStart == AudioDiscarded) {
-        audioStart = AudioLive;
-        return 0;
-    }
     int length = recvUdpSocket(s, data, size, useSelect, from, fromSize);
-    if (audioStart != AudioWaiting || length <= 0) return length;
+    if (!discarding || length <= 0) return length;
     struct pollfd fd = {.fd = s, .events = POLLIN};
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 500000000;
     while (poll(&fd, 1, 3) > 0 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline) {
@@ -78,7 +76,7 @@ int bm_audio_receive(SOCKET s, char *data, int size, bool useSelect,
         if (next <= 0) break; // Stopped, or an error the next read reports.
         length = (int)next;
     }
-    if (length >= (int)sizeof(RTP_PACKET)) audioStart = AudioDiscarded;
+    if (length >= (int)sizeof(RTP_PACKET)) discarding = false;
     return length;
 }
 

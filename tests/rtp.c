@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-extern int bm_audio_timeout(SOCKET, int);
+extern int bm_audio_timeout(SOCKET, int, uint32_t *);
 extern int bm_video_timeout(SOCKET, int);
 extern void bm_audio_join(PLT_THREAD *);
 extern void bm_video_join(PLT_THREAD *);
@@ -18,12 +18,13 @@ static SOCKET late = INVALID_SOCKET;
 static unsigned joins, wakes, waits;
 static uint64_t now, tick;
 static bool pinging, handshakeEnds;
+static uint32_t dropping;
 
 bool PltIsThreadInterrupted(PLT_THREAD *thread) { return atomic_load(&thread->cancelled); }
 void PltJoinThread(PLT_THREAD *thread) {
     assert(thread == &worker && PltIsThreadInterrupted(thread));
     joins++;
-    if (late != INVALID_SOCKET) assert(!bm_audio_timeout(late, 100));
+    if (late != INVALID_SOCKET) assert(!bm_audio_timeout(late, 100, &dropping));
 }
 int setNonFatalRecvTimeoutMs(SOCKET s, int ms) {
     assert(ms == 100);
@@ -172,7 +173,8 @@ static int audioSocket(void) {
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
     peer = pair[1];
-    assert(!bm_audio_timeout(pair[0], 100));
+    dropping = 100;
+    assert(!bm_audio_timeout(pair[0], 100, &dropping));
     return pair[0];
 }
 static void closeSockets(int s) { assert(!close(s) && !close(peer)); }
@@ -180,6 +182,7 @@ static void closeSockets(int s) { assert(!close(s) && !close(peer)); }
 static void checkDiscard(void) {
     // Leave a host other than Sunshine to the core's fixed discard.
     int s = audioSocket();
+    assert(dropping == 100);
     sendPackets(1, 3, 32);
     for (int i = 1; i <= 3; i++) assert(receive(s) == i);
     assert(receive(s) == 0 && !gaps);
@@ -188,17 +191,17 @@ static void checkDiscard(void) {
     for (int session = 0; session < 2; session++) {
         bm_rtp_ready(true);
         s = audioSocket();
+        assert(dropping == 0);
         assert(receive(s) == 0 && !gaps); // Silence keeps the discard armed.
         sendPackets(1, 1, 4); // So does a runt.
         assert(receive(s) == 1);
         // A slow audio device leaves packets waiting, and more can arrive in
-        // a burst. Drop all of them and report one timeout, only once.
+        // a burst. Drop all but the last, only once.
         sendPackets(1, 20, 32);
         event = Burst;
         assert(receive(s) == 110);
         gaps = 0;
         sendPackets(1, 9, 32);
-        assert(receive(s) == 0);
         for (int i = 1; i <= 9; i++) assert(receive(s) == i);
         assert(receive(s) == 0 && !gaps);
         closeSockets(s);
@@ -210,7 +213,7 @@ static void checkDiscard(void) {
     s = audioSocket();
     sendPackets(1, 20, 32);
     tick = 100000000;
-    assert(receive(s) == 5 && receive(s) == 0 && receive(s) == 6);
+    assert(receive(s) == 5 && receive(s) == 6);
     tick = 0;
     closeSockets(s);
 
@@ -220,7 +223,7 @@ static void checkDiscard(void) {
     struct sockaddr_in to;
     socklen_t size = sizeof(to);
     assert(!getsockname(s, (struct sockaddr *)&to, &size) && !connect(peer, (struct sockaddr *)&to, size));
-    assert(!bm_audio_timeout(s, 100));
+    assert(!bm_audio_timeout(s, 100, &dropping));
     sendPackets(1, 5, 32);
     event = Stop;
     assert(receive(s) == 1);
@@ -230,7 +233,7 @@ static void checkDiscard(void) {
     s = audioSocket();
     sendPackets(1, 5, 32);
     event = Fail;
-    assert(receive(s) == 1 && receive(s) == 0);
+    assert(receive(s) == 1);
     assert(receive(s) == -1 && errno == EBADF && !close(peer));
     bm_rtp_ready(false);
 }
@@ -244,7 +247,7 @@ int main(void) {
     joins = wakes = 0;
 
     int a = localSocket(AF_INET), v = localSocket(AF_INET6);
-    assert(!bm_audio_timeout(a, 100) && !bm_video_timeout(v, 100));
+    assert(!bm_audio_timeout(a, 100, &dropping) && !bm_video_timeout(v, 100));
     checkReceiver(a, false);
     checkReceiver(v, false);
     bm_audio_join(&worker);

@@ -132,15 +132,23 @@ xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/state.m native/state.m .buil
     -DSecItemAdd=testItemAdd -DSecItemCopyMatching=testItemCopy -DSecItemDelete=testItemDelete \
     .build/input-test.dylib .build/libbm-crypto.dylib -Wl,-rpath,@loader_path \
     -framework Foundation -framework Security -o .build/state-test
+# Everything the app links, apart from its main function.
+app_libs=(.build/libbridge.a
+    .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a
+    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat
+    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal
+    -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox
+    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -framework IOKit)
 # tests/host.py drives this off-screen window against its loopback fixture.
 xcrun clang "${flags[@]}" -dynamiclib tests/lookup.c .build/libbm-curl.dylib \
     -install_name @rpath/lookup.dylib -o .build/lookup.dylib
-xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib .build/libbridge.a \
-    .build/input-test.dylib -Wl,-rpath,@loader_path .build/moonlight-build/libmoonlight-common-c.a \
-    .build/moonlight-build/enet/libenet.a .build/libbm-{curl,ssl,crypto,opus,dav1d}.dylib -lexpat \
-    -framework Security -framework AppKit -framework CoreGraphics -framework GameController -framework Metal \
-    -framework VideoToolbox -framework CoreVideo -framework AVFoundation -framework AudioToolbox \
-    -framework CoreMedia -framework QuartzCore -framework MetalFX -framework CoreImage -framework IOKit -o .build/library-test
+xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib "${app_libs[@]}" -o .build/library-test
+# The first packet heard depends on the core's receiver as well as its hooks.
+xcrun clang "${flags[@]}" -I"$core/enet/include" tests/audio-start.c "${app_libs[@]}" -o .build/audio-start-test
+if ! .build/audio-start-test 2>.build/audio-start-test.log; then
+    cat .build/audio-start-test.log >&2
+    exit 1
+fi
 "$blood" build --release -o .build/bloodmoon
 
 # Finder and the command line share the same executable and host records.
