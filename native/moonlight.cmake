@@ -11,8 +11,9 @@ set_property(SOURCE src/Connection.c APPEND PROPERTY COMPILE_DEFINITIONS
 set_property(SOURCE src/PlatformSockets.c APPEND PROPERTY COMPILE_DEFINITIONS
     poll=bm_socket_poll)
 # After a refused connection, the RTSP worker sleeps before trying again.
+# Open the connection for its next request while the current one is in flight.
 set_property(SOURCE src/RtspConnection.c APPEND PROPERTY COMPILE_DEFINITIONS
-    PltSleepMs=bm_rtsp_retry_wait)
+    PltSleepMs=bm_rtsp_retry_wait connectTcpSocket=bm_rtsp_connect)
 
 # Observe accepted video blocks after authentication and queue processing.
 # The queue and control-stream feedback paths run unchanged.

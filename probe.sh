@@ -45,7 +45,7 @@ done
 symbols=$(xcrun nm -ju .build/moonlight-build/libmoonlight-common-c.a)
 for hook in _bm_wake_mouse _bm_input_wait _bm_send_input _bm_name_thread \
             _bm_queue_video_packet _bm_init_video_queue _bm_offer_video_unit \
-            _bm_rtsp_handshake _bm_socket_poll _bm_rtsp_retry_wait \
+            _bm_rtsp_handshake _bm_socket_poll _bm_rtsp_retry_wait _bm_rtsp_connect \
             _bm_audio_timeout _bm_video_timeout _bm_audio_join _bm_video_join _bm_ping_wait \
             _bm_audio_receive; do
     if ! grep -Fx "$hook" <<<"$symbols" >/dev/null; then
@@ -88,7 +88,7 @@ if ! cmp native/bloodmoon.h .build/bloodmoon.h; then
     echo "Blood exports changed. Review .build/bloodmoon.h and update native/bloodmoon.h." >&2
     exit 1
 fi
-xcrun clang "${flags[@]}" tests/network.c .build/{network,rtsp}.o \
+xcrun clang "${flags[@]}" -I"$core/enet/include" tests/network.c .build/{network,rtsp}.o \
     .build/input-test.dylib -Wl,-rpath,@loader_path -o .build/network-test
 .build/network-test
 xcrun clang "${flags[@]}" -I"$core/enet/include" -Dclock_gettime_nsec_np=test_clock -Dpthread_cond_broadcast=test_wake \

@@ -682,7 +682,9 @@ def addresses(state, mode, record, contexts):
             expected = sum((paths[step] for g, step, at in steps if g is gates and at == family), [])
             if mode.startswith("address-lost"):  # Only Play goes on at the next address.
                 expected = READS * 3 if family == "4" else ["/launch"]
-            if mode == "address-slow-applist" and family == "4":  # Its state is old by /resume, so it's read again.
+            # A state that is old by /resume is read again. A host with one connection takes either read first.
+            if family == "4" and (mode == "address-slow-applist" or
+                                  mode == "address-single-slow" and seen[-4] == "/serverinfo"):
                 expected[-3:-3] = ["/serverinfo"]
             if mode == "address-reuse" and family == "4":
                 expected += READS

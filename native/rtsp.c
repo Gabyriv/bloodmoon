@@ -11,6 +11,63 @@
 static _Thread_local bool handshaking;
 void bm_rtp_ready(bool);
 
+// Each handshake request uses its own connection. The one for the next request
+// opens while the current request is in flight.
+enum { Requests = 7, SpareAgeMs = 1000 };
+static SOCKET spare = INVALID_SOCKET;
+static uint64_t spareStart;
+static int connections;
+
+static void closeSpare(void) {
+    if (spare != INVALID_SOCKET) closeSocket(spare);
+    spare = INVALID_SOCKET;
+}
+
+// The first half of the core's connectTcpSocket, which would wait.
+static void openSpare(struct sockaddr_storage *host, SOCKADDR_LEN length, unsigned short port) {
+    // createSocket ignores a failure to make it nonblocking, which would
+    // hold up the current request here.
+    spare = createSocket(host->ss_family, SOCK_STREAM, IPPROTO_TCP, false);
+    if (spare == INVALID_SOCKET) return;
+    if (setSocketNonBlocking(spare, true)) {
+        closeSpare();
+        return;
+    }
+    int on = 1;
+    setsockopt(spare, IPPROTO_TCP, TCP_NOOPT, &on, sizeof(on));
+    LC_SOCKADDR address;
+    memcpy(&address, host, length);
+    SET_PORT(&address, port);
+    spareStart = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (connect(spare, (struct sockaddr *)&address, length) && errno != EINPROGRESS) closeSpare();
+}
+
+// Nothing has been sent on a spare, so any doubt about it only costs the
+// connection the core would have made. One the host closed is readable. Wolf
+// hangs up after 2.5 idle seconds, so never use one that is close to that.
+static SOCKET takeSpare(void) {
+    struct pollfd fd = {.fd = spare, .events = POLLIN | POLLOUT};
+    int error = 0;
+    socklen_t size = sizeof(error);
+    if (spare == INVALID_SOCKET || poll(&fd, 1, 0) != 1 || fd.revents != POLLOUT ||
+        getsockopt(spare, SOL_SOCKET, SO_ERROR, &error, &size) || error ||
+        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - spareStart > SpareAgeMs * 1000000ull ||
+        setSocketNonBlocking(spare, false)) {
+        closeSpare();
+        return INVALID_SOCKET;
+    }
+    SOCKET ready = spare;
+    spare = INVALID_SOCKET;
+    return ready;
+}
+
+SOCKET bm_rtsp_connect(struct sockaddr_storage *host, SOCKADDR_LEN length, unsigned short port, int timeoutSec) {
+    SOCKET s = takeSpare();
+    if (s == INVALID_SOCKET) s = connectTcpSocket(host, length, port, timeoutSec);
+    if (s != INVALID_SOCKET && IS_SUNSHINE() && ++connections < Requests) openSpare(host, length, port);
+    return s;
+}
+
 // Match the source selected by Moonlight's UDP route lookup. A tunnel
 // on a different interface must not change the size used for LAN traffic.
 uint32_t bm_local_mtu(const struct ifaddrs *list, const struct sockaddr_storage *local) {
@@ -50,7 +107,9 @@ int bm_rtsp_handshake(PSERVER_INFORMATION server) {
     }
     bm_rtp_ready(false);
     handshaking = true;
+    connections = 0;
     int result = performRtspHandshake(server);
+    closeSpare();
     handshaking = false;
     if (!result && IS_SUNSHINE()) bm_rtp_ready(true);
     return result;
