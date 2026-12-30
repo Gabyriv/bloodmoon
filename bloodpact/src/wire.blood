@@ -1,0 +1,111 @@
+namespace bloodpact
+
+// Every workload uses the same eight-byte prefix. No media, wall-clock time,
+// device names or actual input cross this interface.
+const version: u8 = 1
+const ping: u8 = 1
+const echo: u8 = 2
+const media: u8 = 3
+const done: u8 = 4
+
+@derive(Copy)
+struct Profile {
+    id: u8
+    hz: u64
+    fragments: u64
+    bytes: u64
+}
+
+fn profile(id: u8) -> Option<Profile> {
+    match id {
+        1 => .Some(Profile { id, hz: native_fps, fragments: 8, bytes: fragment_bytes }),
+        2 => .Some(Profile { id, hz: native_fps, fragments: 1, bytes: 600 }),
+        3 => .Some(Profile { id, hz: 10, fragments: 1, bytes: 360 }),
+        _ => .None,
+    }
+}
+
+fn name(p: Profile) -> str {
+    match p.id { 1 => "link10", 2 => "plane", _ => "dialup" }
+}
+
+@derive(Copy)
+struct Trial {
+    p: Profile
+    seconds: u8
+}
+
+fn ticks(t: Trial) -> u64 { t.p.hz * t.seconds.to_u64() }
+
+// Schedule from the original epoch. A late wake sends only the current group.
+fn slot(t: Trial, elapsed: u64) -> u64 {
+    std.num.min(elapsed, t.seconds.to_u64() * 1000000) * t.p.hz / 1000000
+}
+
+fn due(t: Trial, i: u64) -> u64 {
+    (i * 1000000 + t.p.hz - 1) / t.p.hz
+}
+
+fn packet(t: Trial, kind: u8, index: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(t.p.bytes + 8)
+    b.push_byte(version)
+    b.push_byte(kind)
+    b.push_byte(t.p.id)
+    b.push_byte(t.seconds)
+    b.push_u32_be(index.to_u32())
+    if kind == media {
+        for _ in 0..t.p.bytes { b.push_byte(0) }
+    }
+    b
+}
+
+@derive(Copy)
+struct Message {
+    trial: Trial
+    kind: u8
+    index: u64
+}
+
+fn parse(bytes: [u8]) -> Option<Message> {
+    if bytes.len() < 8 || bytes[0] != version || bytes[3] == 0 || bytes[3] > 60 { return .None }
+    let .Some(p) = profile(bytes[2]) else { return .None }
+    let t = Trial { p, seconds: bytes[3] }
+    let reader = std.bytes.Reader.new(bytes[4..8])
+    let .Some(raw) = reader.u32_be() else { return .None }
+    let i = raw.to_u64()
+    let kind = bytes[1]
+    let valid = if kind == ping || kind == echo { bytes.len() == 8 && i < ticks(t) }
+        else if kind == media { bytes.len() == 8 + p.bytes && i < ticks(t) * p.fragments }
+        else { kind == done && bytes.len() == 8 && i <= ticks(t) * p.fragments }
+    if !valid { return .None }
+    .Some(Message { trial: t, kind: bytes[1], index: i })
+}
+
+test "datagram layout and bounded claims" {
+    let .Some(p) = profile(1) else { assert false; return }
+    let t = Trial { p, seconds: 60 }
+    let b = packet(t, media, 57599)
+    assert b.len() == 920
+    let .Some(m) = parse(b) else { assert false; return }
+    assert m.index == 57599 && m.kind == media
+    assert parse(b.view_of()[0..919]).is_none()
+    assert parse(packet(t, media, 57600)).is_none()
+    assert parse(packet(t, ping, 7200)).is_none()
+    assert parse(packet(t, done, 57600)).is_some()
+    b.set(3, 61)
+    assert parse(b).is_none()
+    b.set(3, 1)
+    b.set(2, 127)
+    assert parse(b).is_none()
+}
+
+test "absolute pacing skips stale ticks and never rounds a wake earlier" {
+    let .Some(p) = profile(1) else { assert false; return }
+    let t = Trial { p, seconds: 10 }
+    for i in 1..1201 {
+        assert slot(t, due(t, i)) == i
+        assert slot(t, due(t, i) - 1) == i - 1
+    }
+    assert slot(t, 2400000) == 288
+    assert slot(t, 95000000) == ticks(t)
+}

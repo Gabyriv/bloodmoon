@@ -1,0 +1,148 @@
+namespace bloodpact
+
+// All timestamps come from the receiver's monotonic clock, in microseconds.
+// A lost reply is never turned into a fast RTT sample.
+struct Samples {
+    sent_at: Vec<Option<u64>>
+    rtts: Vec<u64>
+    masks: Vec<u64>
+    pings: u64 = 0
+    received: u64 = 0
+    sent: Option<u64> = .None
+    complete: u64 = 0
+    newest: u64 = 0
+    transit: Vec<i64>
+    last_us: u64 = 0
+    gap_us: u64 = 0
+}
+
+fn samples(t: Trial) -> Samples {
+    Samples { sent_at: Vec.filled(ticks(t), .None), rtts: [], transit: [], masks: Vec.filled(ticks(t), 0) }
+}
+
+fn observe(mut s: Samples, msg: Message, us: u64) {
+    let i = msg.index
+    if msg.kind == echo {
+        let .Some(start) = s.sent_at[i] else { return }
+        if us >= start {
+            s.rtts.push(us - start)
+            s.sent_at[i] = .None
+        }
+    } else if msg.kind == done {
+        s.sent = .Some(i)
+    } else if msg.kind == media {
+        let parts = msg.trial.p.fragments
+        let seq = i / parts
+        let bit = 1u64 << (i % parts)
+        if s.masks[seq] & bit != 0 { return }
+        s.masks[seq] |= bit
+        s.received += 1
+        if s.masks[seq] != (1u64 << parts) - 1 { return }
+        s.complete += 1
+        // A reordered old frame does not end a freeze.
+        if !s.transit.is_empty() && seq <= s.newest { return }
+        s.gap_us = std.num.max(s.gap_us, us - s.last_us)
+        s.last_us = us
+        s.newest = seq
+        // Only differences in transit are meaningful across two clocks.
+        // Include sender scheduling delay. A late burst can still be ordered.
+        s.transit.push(us.to_i64() - due(msg.trial, seq).to_i64())
+    }
+}
+
+fn percentile(sorted: Vec<u64>, percent: u64) -> Option<u64> {
+    if sorted.is_empty() { return .None }
+    .Some(sorted[(sorted.len() * percent - 1) / 100])
+}
+
+@derive(std.Json)
+struct Report {
+    path: str
+    profile: str
+    seconds: u8
+    status: str
+    scheduled_groups: u64
+    scheduled_packets: u64
+    sent_packets: Option<u64>
+    received_packets: u64
+    payload_bytes: u64
+    complete_groups: u64
+    advancing_groups: u64
+    late_groups: u64
+    max_gap_us: Option<u64>
+    pings: u64
+    echoes: u64
+    rtt_p50_us: Option<u64>
+    rtt_p95_us: Option<u64>
+    rtt_p99_us: Option<u64>
+    rtt_max_us: Option<u64>
+}
+
+fn report(label: str, t: Trial, mut s: Samples, status: str) -> Report {
+    s.rtts.sort()
+    let end = due(t, ticks(t))
+    let best = 9223372036854775807i64
+    for offset in s.transit { best = std.num.min(best, offset) }
+    let late = 0u64
+    for offset in s.transit {
+        if offset - best >= 50000 { late += 1 }
+    }
+    let measured = status == "ok" || status == "no_delivery" || status == "no_receipt"
+    let tail = end - std.num.min(end, s.last_us)
+    Report {
+        path: label.clone(), profile: name(t.p), seconds: t.seconds, status: status.clone(),
+        scheduled_groups: ticks(t), scheduled_packets: ticks(t) * t.p.fragments,
+        sent_packets: s.sent, received_packets: s.received, payload_bytes: s.received * t.p.bytes,
+        complete_groups: s.complete, advancing_groups: s.transit.len(), late_groups: late,
+        max_gap_us: if measured { .Some(std.num.max(s.gap_us, tail)) } else { .None },
+        pings: s.pings, echoes: s.rtts.len(),
+        rtt_p50_us: percentile(s.rtts, 50), rtt_p95_us: percentile(s.rtts, 95),
+        rtt_p99_us: percentile(s.rtts, 99), rtt_max_us: percentile(s.rtts, 100),
+    }
+}
+
+test "one copy of every fragment completes a group and only forward progress ends a stall" {
+    let .Some(p) = profile(1) else { assert false; return }
+    let t = Trial { p, seconds: 1 }
+    let s = samples(t)
+    for i in 0..7 {
+        let m = Message { trial: t, kind: media, index: i }
+        observe(mut s, m, 500)
+        observe(mut s, m, 700)
+    }
+    assert s.complete == 0 && s.received == 7
+    for i in 8..16 { observe(mut s, Message { trial: t, kind: media, index: i }, 30000) }
+    observe(mut s, Message { trial: t, kind: media, index: 7 }, 910000)
+    let r = report("test", t, mut s, "no_receipt")
+    assert r.complete_groups == 2 && r.advancing_groups == 1 && r.received_packets == 16
+    assert r.max_gap_us == .Some(970000) && r.sent_packets.is_none() && r.rtt_max_us.is_none()
+}
+
+test "RTT uses sent probes once and retains the slow tail" {
+    let .Some(p) = profile(2) else { assert false; return }
+    let t = Trial { p, seconds: 1 }
+    let s = samples(t)
+    for i in 0..100 {
+        s.sent_at[i] = .Some(5)
+        let m = Message { trial: t, kind: echo, index: i }
+        observe(mut s, m, 105 - i)
+        observe(mut s, m, 200)
+    }
+    observe(mut s, Message { trial: t, kind: echo, index: 105 }, 500)
+    let r = report("test", t, mut s, "no_receipt")
+    assert r.echoes == 100 && r.rtt_p50_us == .Some(50) && r.rtt_p95_us == .Some(95)
+    assert r.rtt_p99_us == .Some(99) && r.rtt_max_us == .Some(100)
+    assert r.max_gap_us == .Some(1000000)
+}
+
+test "an ordered backlog is visible and a failed handshake has no measured gap" {
+    let .Some(p) = profile(2) else { assert false; return }
+    let t = Trial { p, seconds: 1 }
+    let s = samples(t)
+    assert report("test", t, mut s, "handshake_failed").max_gap_us.is_none()
+    observe(mut s, Message { trial: t, kind: media, index: 0 }, 250000)
+    observe(mut s, Message { trial: t, kind: media, index: 1 }, 251000)
+    observe(mut s, Message { trial: t, kind: media, index: 36 }, 310000)
+    let r = report("test", t, mut s, "ok")
+    assert r.advancing_groups == 3 && r.late_groups == 2
+}

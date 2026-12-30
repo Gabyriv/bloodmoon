@@ -9,6 +9,15 @@ at a lower resolution and upscale to 4K on the Mac.
 
 ![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
+## Bloodpact · Phase 10
+
+[Bloodpact](bloodpact/README.md) is a separate Blood command-line experiment.
+It compares direct UDP and Tailscale under the same synthetic load and checks
+whether a native 4K120 clip fits a given link. The goal is 120 distinct
+3840 × 2160 frames per second even on unreliable in-flight Wi-Fi, with dial-up
+as an extreme stress test. The Mac player still uses Sunshine. Bloodpact
+does not change saved hosts or playback settings.
+
 ## Install
 
 For a standalone build, open the Bloodmoon disk image, drag **Bloodmoon**

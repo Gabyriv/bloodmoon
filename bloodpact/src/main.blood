@@ -1,0 +1,160 @@
+namespace bloodpact
+
+const usage: str = "Usage\n  bloodpact budget < frames.csv\n  bloodpact serve KEY LOCAL_IP:PORT [OTHER_LOCAL_IP:PORT]\n  bloodpact probe KEY IP:PORT [--profile link10|plane|dialup] [--seconds 1-60]\n  bloodpact compare KEY DIRECT_IP:PORT TAILSCALE_IP:PORT [--reverse] [--profile link10|plane|dialup] [--seconds 1-60]\n\nUse numeric IPv4 addresses and a private 32-byte binary key file. Default: link10 for 10 seconds per path. Path labels are supplied by the caller.\n"
+
+@derive(Copy, Eq)
+struct Endpoint { ip: u32, port: u16 }
+
+fn number(s: str, limit: u32) -> Option<u32> {
+    if s.is_empty() || (s.len() > 1 && s.starts_with("0")) { return .None }
+    let value = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        value = value * 10 + b.to_u32() - 48
+        if value > limit { return .None }
+    }
+    .Some(value)
+}
+
+fn address(s: str) -> Option<Endpoint> {
+    let pair = s.split(":")
+    if pair.len() != 2 { return .None }
+    let .Some(port) = number(pair[1], 65535) else { return .None }
+    let octets = pair[0].split(".")
+    if port == 0 || octets.len() != 4 { return .None }
+    let ip = 0u32
+    for part in octets {
+        let .Some(n) = number(part, 255) else { return .None }
+        ip = (ip << 8) | n
+    }
+    if ip >> 24 == 0 || ip >> 24 >= 224 { return .None }
+    .Some(Endpoint { ip, port: port.to_u16() })
+}
+
+@derive(Copy)
+struct Request {
+    listen: bool
+    first: Endpoint
+    second: Option<Endpoint>
+    trial: Trial
+    reverse: bool
+}
+
+fn request(args: Vec<str>) -> Option<Request> {
+    if args.len() < 3 || args[1].is_empty() { return .None }
+    let listen = args[0] == "serve"
+    let compare = args[0] == "compare"
+    if !listen && !compare && args[0] != "probe" { return .None }
+    let .Some(first) = address(args[2]) else { return .None }
+    let second: Option<Endpoint> = .None
+    let i = 3u64
+    if compare || (listen && args.len() == 4) {
+        if args.len() < 4 { return .None }
+        let .Some(other) = address(args[3]) else { return .None }
+        if first == other { return .None }
+        second = .Some(other)
+        i += 1
+    }
+    let mode = 0u8
+    let duration = 0u8
+    let reverse = false
+    if listen && args.len() != i { return .None }
+    while i < args.len() {
+        match args[i] {
+            "--profile" if mode == 0 && i + 1 < args.len() => {
+                i += 1
+                mode = match args[i] {
+                    "link10" => 1, "plane" => 2, "dialup" => 3,
+                    _ => return .None,
+                }
+            },
+            "--seconds" if duration == 0 && i + 1 < args.len() => {
+                i += 1
+                let .Some(n) = number(args[i], 60) else { return .None }
+                if n == 0 { return .None }
+                duration = n.to_u8()
+            },
+            "--reverse" if compare && !reverse => reverse = true,
+            _ => return .None,
+        }
+        i += 1
+    }
+    let .Some(p) = profile(if mode == 0 { 1 } else { mode }) else { return .None }
+    let trial = Trial { p, seconds: if duration == 0 { 10 } else { duration } }
+    .Some(Request { listen, first, second, trial, reverse })
+}
+
+fn listen(r: Request, key: std.ffi.CStr) -> bool needs { DTLS, std.sys.Clock, std.sys.Stdio } {
+    let .Some(a) = DTLS.open(r.first.ip, r.first.port, 1, key) else { return false }
+    defer DTLS.close(a)
+    let b: Option<std.ffi.MutPtr<u8>> = if r.second is .Some(e) { DTLS.open(e.ip, e.port, 1, key) } else { .None }
+    if r.second.is_some() && b.is_none() { return false }
+    defer { if b is .Some(handle) { DTLS.close(handle) } }
+    std.sys.Stdio.eprintln("Bloodpact ready. Waiting up to 90 seconds for the first peer.")
+    let ready = DTLS.ready(a, b, 90000000)
+    if ready <= 0 { return false }
+    let .Some(second) = b else { return serve(a) }
+    let ok = serve(if ready == 1 { a } else { second })
+    let other = if ready == 1 { second } else { a }
+    DTLS.ready(other, .None, 15000000) == 1 && serve(other) && ok
+}
+
+fn run_path(addr: Endpoint, key: std.ffi.CStr, t: Trial, mut s: Samples) -> str needs { DTLS, std.sys.Clock } {
+    let .Some(p) = DTLS.open(addr.ip, addr.port, 0, key) else { return "open_failed" }
+    defer DTLS.close(p)
+    if !handshake(p) { return "handshake_failed" }
+    measure(p, t, mut s)
+}
+
+fn probe(label: str, addr: Endpoint, key: std.ffi.CStr, t: Trial) -> bool
+        needs { DTLS, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let s = samples(t)
+    let status = run_path(addr, key, t, mut s)
+    let row = report(label, t, mut s, status)
+    std.sys.Stdio.write_out(std.json.encode(row))?
+    std.sys.Stdio.write_out("\n")?
+    status == "ok"
+}
+
+fn execute(r: Request, key: std.ffi.CStr) -> bool
+        needs { DTLS, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if r.listen { return listen(r, key) }
+    let .Some(other) = r.second else { return probe("single", r.first, key, r.trial)? }
+    // One workload at a time. Always try the other leg even if the first failed.
+    let first = if r.reverse { other } else { r.first }
+    let second = if r.reverse { r.first } else { other }
+    let a = probe(if r.reverse { "tailscale" } else { "direct" }, first, key, r.trial)?
+    let b = probe(if r.reverse { "direct" } else { "tailscale" }, second, key, r.trial)?
+    a && b
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "budget" { return check_budget()? }
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(usage)?
+        return 0
+    }
+    let .Some(r) = request(args) else {
+        std.sys.Stdio.eprintln(usage)
+        return 2
+    }
+    provide { DTLS, std.mem.Arena } {
+        let key = try { std.ffi.CStr.from_str(args[1])? } catch { std.Malformed { .. } => return 2 }
+        if execute(r, key)? { return 0 }
+    }
+    std.sys.Stdio.eprintln("Trial incomplete. Check addresses, key, reachability and peer output.")
+    1
+}
+
+test "explicit endpoints, bounded duration and unambiguous path order" {
+    assert request(["serve", "key", "0.0.0.0:8000"]).is_none()
+    assert request(["serve", "key", "224.0.0.1:8000"]).is_none()
+    assert request(["serve", "key", "1.2.3.4:65536"]).is_none()
+    assert request(["probe", "key", "127.0.0.1:80", "--seconds", "0"]).is_none()
+    assert request(["compare", "key", "127.0.0.1:8", "127.0.0.1:8"]).is_none()
+    let .Some(r) = request(["compare", "key", "127.0.0.1:90", "100.98.0.1:90",
+        "--seconds", "60", "--profile", "dialup", "--reverse"]) else { assert false; return }
+    assert r.reverse && r.first.ip == 0x7f000001 && r.first.port == 90 && ticks(r.trial) == 600
+}

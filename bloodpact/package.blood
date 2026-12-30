@@ -1,0 +1,17 @@
+Package {
+    name: "bloodpact"
+    entry: "bloodpact.main"
+    toolchain: "0.0.22"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["bp_open", "bp_ready", "bp_handshake", "bp_send", "bp_receive", "bp_close"]
+        macos: Link { lib_dirs: [".build"], libs: ["bp", "bp-ssl", "bp-crypto"] }
+        linux: Link { c_sources: ["dtls.c"], libs: ["ssl", "crypto"] }
+        windows: Link {
+            c_sources: ["dtls.c"]
+            include_dirs: [".build/openssl/include"]
+            lib_dirs: [".build/openssl/lib"]
+            libs: ["libssl", "libcrypto", "ws2_32"]
+        }
+    }
+}

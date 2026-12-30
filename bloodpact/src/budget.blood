@@ -1,0 +1,102 @@
+namespace bloodpact
+
+// An optimistic serialization bound for native 4K120, independent of the
+// diagnostic ping rate. No audio, parity, tunnel, feedback or propagation time.
+const native_fps: u64 = 120
+const fragment_bytes: u64 = 912
+// IPv4, UDP, DTLS 1.2 record header and ChaCha20-Poly1305 tag, Bloodpact.
+const overhead: u64 = 20 + 8 + 13 + 16 + 8
+
+@derive(Copy, std.Json)
+struct Budget {
+    link_bps: u64
+    frames: u64
+    encoded_bps: u64
+    required_bps: u64
+    missed_intervals: u64
+    fits_average: bool
+}
+
+fn budget(sizes: Vec<u64>, bps: u64) -> Budget {
+    let encoded = 0u64
+    let wire = 0u64
+    let missed = 0u64
+    // Express the queue in bits times 120, so a frame interval drains
+    // exactly bps units even for rates that don't divide evenly by 120.
+    let queue = 0u64
+    for size in sizes {
+        encoded += size
+        let packets = (size + fragment_bytes - 1) / fragment_bytes
+        let bytes = size + packets * overhead
+        wire += bytes
+        queue += bytes * 8 * native_fps
+        if queue > bps { missed += 1 }
+        queue -= std.num.min(queue, bps)
+    }
+    let scale = 8 * native_fps
+    let required = (wire * scale + sizes.len() - 1) / sizes.len()
+    Budget { link_bps: bps, frames: sizes.len(), encoded_bps: encoded * scale / sizes.len(),
+        required_bps: required, missed_intervals: missed, fits_average: required <= bps }
+}
+
+// Read only the selected ffprobe CSV fields, at most one minute. An ffprobe
+// packet must represent exactly one frame. Reject partial and mixed traces.
+fn trace(csv: str) -> Option<Vec<u64>> {
+    let sizes: Vec<u64> = []
+    let checked = false
+    for raw in csv.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if checked { return .None }
+        let fields = line.split(",")
+        if fields.len() == 2 && fields[0] == "packet" {
+            let .Some(n) = number(fields[1], 67108864) else { return .None }
+            if n == 0 || sizes.len() >= 7200 { return .None }
+            sizes.push(n.to_u64())
+        } else if fields.len() == 5 && fields[0] == "stream" && fields[1] == "3840" &&
+                  fields[2] == "2160" && fields[3] == "120/1" && !sizes.is_empty() {
+            if number(fields[4], 7200) != .Some(sizes.len().to_u32()) { return .None }
+            checked = true
+        } else { return .None }
+    }
+    if checked { .Some(sizes) } else { .None }
+}
+
+fn check_budget() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut data)? > 0 {
+        if data.len() > 131072 {
+            std.sys.Stdio.eprintln("Trace exceeds 128 KiB.")
+            return 2
+        }
+    }
+    let csv = data.to_str() ?? ""
+    let .Some(sizes) = trace(csv) else {
+        std.sys.Stdio.eprintln("Expected ffprobe packet sizes and one 3840x2160 120/1 stream, up to 7200 frames.")
+        return 2
+    }
+    for rate in [10000000u64, 1000000, 56000] {
+        std.sys.Stdio.write_out(std.json.encode(budget(sizes, rate)))?
+        std.sys.Stdio.write_out("\n")?
+    }
+    0
+}
+
+test "a single byte per frame exceeds V.90 with independent authenticated records" {
+    let b = budget([1, 1], 56000)
+    assert !b.fits_average && b.required_bps == 63360 && b.missed_intervals == 2
+}
+
+test "packet boundaries and intra-frame bursts count even when the average fits" {
+    let b = budget([913, 1], 960000)
+    assert b.required_bps == (914 + 3 * overhead) * 480 && b.fits_average && b.missed_intervals == 1
+    assert budget([912], 977 * 960).missed_intervals == 0
+}
+
+test "reject other source formats, missing frames and unbounded sizes" {
+    assert trace("packet,10\nstream,3840,2160,120/1,1\n").is_some()
+    assert trace("packet,1\nstream,1920,1080,120/1,1").is_none()
+    assert trace("packet,1\nstream,3840,2160,60/1,1").is_none()
+    assert trace("packet,1\nstream,3840,2160,120/1,2").is_none()
+    assert trace("packet,999999999999\nstream,3840,2160,120/1,1").is_none()
+}
