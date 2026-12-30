@@ -8,7 +8,8 @@ try {
     blood lint
     blood test
     & .\.build\bloodsun.exe --help
-    clang -std=c11 -O2 -Wall -Wextra -Werror -I.build/include tests/windows.c native/convert.c d3d11.lib dxgi.lib dxguid.lib user32.lib -o .build/windows-test.exe
+    # Use -l so the linker searches the SDK paths in the VS developer shell.
+    clang -std=c11 -O2 -Wall -Wextra -Werror -I.build/include tests/windows.c native/convert.c -ld3d11 -ldxgi -ldxguid -luser32 -o .build/windows-test.exe
     & .\.build\windows-test.exe --warp
 
     # Link a second executable with the real Blood entry point and only
@@ -17,7 +18,7 @@ try {
     try {
         blood build --release --emit ir -o $ir
         $units = (Get-ChildItem $ir -Filter *.ll).FullName
-        clang -O2 -Wno-override-module @units tests/fixture.c -o .build/fixture.exe user32.lib ws2_32.lib bcrypt.lib advapi32.lib shell32.lib dbghelp.lib synchronization.lib
+        clang -O2 -Wno-override-module @units tests/fixture.c -o .build/fixture.exe -luser32 -lws2_32 -lbcrypt -ladvapi32 -lshell32 -ldbghelp -lsynchronization
         python -B tests/check.py .build/fixture.exe
     } finally {
         if (Test-Path $ir) { Remove-Item -LiteralPath $ir -Recurse -Force }
