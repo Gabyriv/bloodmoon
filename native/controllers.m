@@ -26,10 +26,19 @@ static uint32_t buttons(GCExtendedGamepad *pad, bool supported) {
     return flags;
 }
 
-static uint8_t controllerType(GCExtendedGamepad *pad) {
+static uint8_t controllerType(GCController *device) {
+    GCExtendedGamepad *pad = device.extendedGamepad;
     if ([pad isKindOfClass:GCXboxGamepad.class]) return LI_CTYPE_XBOX;
     if ([pad isKindOfClass:GCDualShockGamepad.class] || [pad isKindOfClass:GCDualSenseGamepad.class])
         return LI_CTYPE_PS;
+    // Apple exposes these as extended gamepads without a Nintendo subclass.
+    // Match the driver category, not a user-editable Bluetooth name.
+    NSString *category = device.productCategory;
+    if ([category isEqualToString:@"Switch Pro Controller"] ||
+        [category isEqualToString:@"Nintendo Switch Pro Controller"] ||
+        [category isEqualToString:@"Nintendo Switch Joy-Con (L)"] ||
+        [category isEqualToString:@"Nintendo Switch Joy-Con (R)"] ||
+        [category isEqualToString:@"Nintendo Switch Joy-Con (L/R)"]) return LI_CTYPE_NINTENDO;
     return LI_CTYPE_UNKNOWN;
 }
 
@@ -55,8 +64,10 @@ enum { Slots = 16 };
     GCExtendedGamepad *pad = _devices[slot].extendedGamepad;
     if (!pad) return YES;
     if (_joining & bit) {
-        if (LiSendControllerArrivalEvent(slot, _mask | bit, controllerType(pad), buttons(pad, true),
-                                         LI_CCAP_ANALOG_TRIGGERS)) return NO;
+        uint8_t type = controllerType(_devices[slot]);
+        // Switch ZL/ZR report a digital press, even through the trigger API.
+        uint16_t capabilities = type == LI_CTYPE_NINTENDO ? 0 : LI_CCAP_ANALOG_TRIGGERS;
+        if (LiSendControllerArrivalEvent(slot, _mask | bit, type, buttons(pad, true), capabilities)) return NO;
         _joining &= ~bit;
         _mask |= bit;
     }
@@ -100,9 +111,11 @@ enum { Slots = 16 };
     _devices[slot].extendedGamepad.valueChangedHandler = nil;
     _devices[slot] = nil;
     uint16_t bit = 1u << slot;
+    // A join rejected by a full queue never reached the host. Keep any
+    // pending removal for the previous occupant of this slot.
+    _pending |= _mask & bit;
     _mask &= ~bit;
     _joining &= ~bit;
-    _pending |= bit;
     [self sendSlot:slot];
 }
 

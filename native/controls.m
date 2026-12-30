@@ -21,13 +21,14 @@
     bloodmoon_Motion _movement, _scroll;
 }
 
-- (instancetype)initWithWindow:(NSWindow *)window width:(short)width height:(short)height {
+- (instancetype)initWithWindow:(NSWindow *)window width:(short)width height:(short)height gamepads:(BOOL)gamepads {
     self = [super init];
     if (self) {
         _window = window;
         _width = width;
         _height = height;
         _lastPoint.x = -1;
+        if (gamepads) _controllers = [BMControllers new];
     }
     return self;
 }
@@ -255,7 +256,6 @@
         _controlling = YES;
         [self syncModifiers:event.modifierFlags changedKey:-1];
         _window.acceptsMouseMovedEvents = YES;
-        if (!_controllers) _controllers = [BMControllers new];
         [_controllers start];
         return YES; // The first click only takes control.
     }

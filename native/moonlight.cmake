@@ -42,7 +42,18 @@ set_property(SOURCE src/VideoDepacketizer.c APPEND PROPERTY COMPILE_DEFINITIONS
 set_property(SOURCE src/Platform.c APPEND PROPERTY COMPILE_DEFINITIONS
     pthread_setname_np=bm_name_thread)
 
+# The two gamepad decisions are inside the core's private input queue.
+# Patch only a build copy. A failed patch must not leave a usable output.
+set(bm_input "${CMAKE_CURRENT_BINARY_DIR}/InputStream.c")
+set(bm_patch "${CMAKE_CURRENT_LIST_DIR}/gamepad.patch")
+add_custom_command(OUTPUT "${bm_input}"
+    COMMAND /usr/bin/patch -s -f -F0 -i "${bm_patch}" -o "${bm_input}.tmp" "${CMAKE_CURRENT_SOURCE_DIR}/src/InputStream.c"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${bm_input}.tmp" "${bm_input}"
+    DEPENDS src/InputStream.c "${bm_patch}" VERBATIM)
+set_source_files_properties(src/InputStream.c PROPERTIES HEADER_FILE_ONLY ON)
+cmake_language(DEFER CALL target_sources moonlight-common-c PRIVATE "${bm_input}")
+
 # Let an accepted button or key end the sender's pending motion wait.
-set_property(SOURCE src/InputStream.c APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE "${bm_input}" APPEND PROPERTY COMPILE_DEFINITIONS
     PltSleepMs=bm_input_wait
     sendInputPacketOnControlStream=bm_send_input)

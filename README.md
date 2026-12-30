@@ -20,7 +20,7 @@ and runs on Apple Silicon with macOS 15 or later. See the
 
 Use macOS 15 or newer, the macOS SDK and Apple Clang. Put the arm64
 [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) compiler on
-your PATH, keeping its adjacent standard library. Install CMake, Opus, dav1d, OpenSSL 3 and
+your PATH, keeping its adjacent standard library. Install CMake 3.19 or newer, Opus, dav1d, OpenSSL 3 and
 a libcurl build with the OpenSSL backend. The macOS system curl uses a different
 TLS backend.
 
@@ -69,10 +69,15 @@ and CLI share pairings. Opening the library does not contact saved computers.
 5. Click the video to take control. Use **⌘I** to release it. Close the stream
    with **⌘W** to return to the library and leave the host app running.
 
-Bloodmoon remembers video quality, **View only**, **Relative mouse** and
-**Audio on host** separately for each paired computer. Select a computer
+Bloodmoon remembers video quality, **View only**, **Relative mouse**,
+**Forward gamepads** and **Audio on host** separately for each paired computer. Select a computer
 before changing these options. Relative mouse takes effect when you click
 to take control. You can also change it with **⌘G** while playing.
+
+**Forward gamepads** is on by default. If connecting a controller causes
+input problems, return to the library, turn it off for that computer and
+resume the stream. You can keep using the keyboard and mouse while the
+controller stays connected to your Mac. **View only** disables all three.
 
 After a network interruption, Bloodmoon waits one second after the stream
 stops before trying to resume the same app. If the Mac loses the address
@@ -295,7 +300,7 @@ automatic reconnects suppress both.
 | Mouse or trackpad | Points within the video, with five mouse buttons and two-axis scrolling. |
 | **⌘G** | Toggles relative mouse motion for games while controlling. The Mac pointer hides until you toggle back or release control. |
 | **⇧⌘G** | In relative mode, toggles **Raw Mouse Motion** for this stream. Use it for consistent aiming across slow and fast swipes. Bloodmoon uses the unaccelerated deltas when macOS supplies them and falls back to ordinary motion otherwise. |
-| Extended gamepads | Connect or disconnect while playing. Buttons, D-pad, sticks and analog triggers are forwarded through Apple's GameController framework. |
+| Extended gamepads | Connect or disconnect while playing. Bloodmoon forwards buttons, D-pad, sticks and triggers. Switch Pro controllers and Joy-Con report digital triggers. |
 
 Left Command takes priority when both Command keys are down. If macOS can't
 identify which Command key was held when you took control, shortcuts stay local.

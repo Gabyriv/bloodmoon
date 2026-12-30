@@ -756,7 +756,7 @@ static void assertDisconnecting(BMLibrary *library, BMPlayer *player, NSTableVie
     assert(find(root, @"Disconnecting…") && [library valueForKey:@"player"] == player);
     assert(![[player valueForKey:@"window"] isVisible]);
     assert(!find(root, @"Cancel") && !find(root, @"apps"));
-    for (NSString *name in @[@"Add Computer", @"quality", @"View only", @"Relative mouse", @"Audio on host",
+    for (NSString *name in @[@"Add Computer", @"quality", @"View only", @"Relative mouse", @"Forward gamepads", @"Audio on host",
                              [[library valueForKey:@"selected"] address]]) {
         NSButton *control = nil;
         for (NSView *view in [[library valueForKey:@"hosts"] arrangedSubviews]) {
@@ -1312,7 +1312,13 @@ int main(int argc, const char **argv) {
                                     @"background", @"full-screen"]) {
                 apps = waitFor(@"apps");
                 shown = 0;
+                // Carry the host's setting through a real player setup,
+                // including the automatic resume after wake.
+                BOOL ignorePads = [way isEqual:@"asleep"];
+                NSButton *gamepads = waitFor(@"Forward gamepads");
+                if (gamepads.state == ignorePads) click(@"Forward gamepads");
                 BMPlayer *player = startStream(library);
+                assert(!player.viewOnly && player.disableGamepads == ignorePads);
                 TestWindow *stream = [player valueForKey:@"window"];
                 BOOL prompt = YES;
                 if ([way isEqual:@"escape"]) escape(player);
@@ -1353,7 +1359,7 @@ int main(int argc, const char **argv) {
                     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:4];
                     while (![library valueForKey:@"player"] && end.timeIntervalSinceNow > 0) settle();
                     player = [library valueForKey:@"player"];
-                    assert(player && shown == 1);
+                    assert(player && shown == 1 && player.disableGamepads);
                     escape(player);
                     dispatch_resume([player valueForKey:@"worker"]);
                     shown--;
@@ -1474,7 +1480,9 @@ int main(int argc, const char **argv) {
         NSButton *audio = waitFor(@"Audio on host");
         NSButton *input = waitFor(@"View only");
         NSButton *relative = waitFor(@"Relative mouse");
+        NSButton *gamepads = waitFor(@"Forward gamepads");
         if ([mode isEqual:@"restored"]) {
+            assert(!gamepads.state && !gamepads.enabled);
             assert([(NSButton *)[library valueForKey:@"sharpen"] state]);
             assert(audio.state && input.state && relative.state && !relative.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"4K · 120 fps"]);
@@ -1484,19 +1492,31 @@ int main(int argc, const char **argv) {
             assert(![(NSButton *)[library valueForKey:@"sharpen"] state]);
             assert(![(NSButton *)[library valueForKey:@"adapt"] state]);
             assert(!audio.state && !input.state && !relative.state && relative.enabled);
+            assert(gamepads.state && gamepads.enabled);
             assert([[(NSButton *)waitFor(@"quality") title] isEqual:@"1080p · 60 fps"]);
             click(address);
             waitFor(@"apps");
             assert(audio.state && input.state && relative.state && !relative.enabled);
+            assert(!gamepads.state && !gamepads.enabled);
             return 0;
         }
         if ([mode isEqual:@"idle"]) assert(input.state && !relative.enabled);
         if (!audio.state) click(@"Audio on host");
         if (quality) {
             if (input.state) click(@"View only");
+            assert(gamepads.state && gamepads.enabled);
+            [library.window setContentSize:library.window.contentMinSize];
+            [root layoutSubtreeIfNeeded];
+            for (NSButton *option in @[input, relative, gamepads, audio]) {
+                assert(NSContainsRect(root.bounds, [option convertRect:option.bounds toView:root]));
+                assert(NSWidth(option.bounds) >= floor(option.intrinsicContentSize.width));
+            }
+            click(@"Forward gamepads");
             click(@"Relative mouse");
         }
         if (!input.state) click(@"View only");
+        assert(!gamepads.enabled);
+        if (quality) assert(!gamepads.state);
         if ([mode isEqual:@"auto"]) {
             NSPopUpButton *menu = [library valueForKey:@"resolution"];
             NSPopUpButton *link = [library valueForKey:@"bandwidth"];

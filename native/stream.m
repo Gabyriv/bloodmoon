@@ -429,7 +429,10 @@ static int start_session(SERVER_INFORMATION *server, STREAM_CONFIGURATION *confi
         [self updateActivity:visible];
         [_spinner stopAnimation:nil];
         [_spinner removeFromSuperview];
-        if (!_viewOnly) _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height];
+        if (!_viewOnly) {
+            _input = [[BMInput alloc] initWithWindow:_window width:_config.width height:_config.height
+                                            gamepads:!_disableGamepads];
+        }
         [self updateTitle];
         [self updateStatistics];
         fprintf(stderr, "Playing %s. Requested %dx%d at %d fps and %g Mbps. Command-W disconnects.\n",

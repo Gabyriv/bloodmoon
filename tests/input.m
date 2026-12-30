@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <GameController/GameController.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
+#import <objc/runtime.h>
 #include "callback.h"
 #include <assert.h>
 
@@ -181,7 +182,12 @@ int main(void) {
         [TestApplication sharedApplication];
         TestWindow *window = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 720)
             styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
-        TestInput *input = [[TestInput alloc] initWithWindow:window width:3840 height:2160];
+        // Limit this process to synthetic controllers, including on capture.
+        GCController *attached = [GCController controllerWithExtendedGamepad];
+        __block NSArray *devices = @[];
+        method_setImplementation(class_getClassMethod(GCController.class, @selector(controllers)),
+            imp_implementationWithBlock(^NSArray *(id owner) { (void)owner; return devices; }));
+        __block TestInput *input = [[TestInput alloc] initWithWindow:window width:3840 height:2160 gamepads:YES];
         __block NSUInteger clickFlags = 0;
         BOOL (^mouse)(NSEventType, double, double) = ^BOOL(NSEventType type, double px, double py) {
             return [input handleEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(px, py)
@@ -582,6 +588,25 @@ int main(void) {
         assert(!mouse(NSEventTypeMouseMoved, 1410, 355) && x == 3839);
 
         checkControllerRetries(input);
+        // Ignoring gamepads covers both a connected device and a later
+        // Bluetooth arrival, including across release and recapture.
+        devices = @[attached];
+        input = [[TestInput alloc] initWithWindow:window width:3840 height:2160 gamepads:NO];
+        GCController *hotplug = [GCController controllerWithExtendedGamepad];
+        int joins = arrivals, updates = reports;
+        clickFlags = 0;
+        for (int i = 0; i < 2; i++) {
+            int oldKeys = keyEvents, oldPositions = positions;
+            assert(mouse(NSEventTypeLeftMouseDown, 480, 360) && input.controlling);
+            [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidConnectNotification object:hotplug];
+            assert(!attached.extendedGamepad.valueChangedHandler && !hotplug.extendedGamepad.valueChangedHandler);
+            assert(mouse(NSEventTypeMouseMoved, 540, 360) && positions == oldPositions + 1);
+            assert(key(NSEventTypeKeyDown, kVK_ANSI_A, 0) && key(NSEventTypeKeyUp, kVK_ANSI_A, 0));
+            assert(keyEvents == oldKeys + 2);
+            [input releaseControl];
+            [input retryReleases];
+            assert(arrivals == joins && reports == updates);
+        }
         puts("PASS: capture, drag, scroll, relative mouse, held modifiers, gamepad hotplug and focus release");
     }
 }
