@@ -31,8 +31,11 @@ def check_report(report, codec, byte_count, width, height, fps, count):
     for key, value in expected.items():
         if report.get(key) != value:
             raise ValueError(f"report {key} is {report.get(key)!r}, expected {value!r}")
-    if report.get("elapsed_us") != count * 1_000_000 // fps:
-        raise ValueError("report duration does not match the requested cadence")
+    # The host charges at least the scheduled duration. Saving the last
+    # packet can extend it after the final bitstream was already ready.
+    elapsed = report.get("elapsed_us")
+    if not isinstance(elapsed, int) or elapsed * fps < count * 1_000_000:
+        raise ValueError("expected a duration covering the full recording interval")
 
 
 def verify(clip, width, height, fps, count, report):

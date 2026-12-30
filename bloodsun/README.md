@@ -85,6 +85,7 @@ or an incompatible trace mode.
 | Field | Meaning |
 | --- | --- |
 | `display_millihz` | Refresh rate reported by Windows in thousandths of a hertz, or null for a pattern or unknown rate. |
+| `elapsed_us` | At least the scheduled duration. The final file write can extend it after the last frame met its deadline. |
 | `slots`, `encoded`, `skipped_slots` | Scheduled opportunities, compressed frames and unused slots. A static desktop can leave many slots empty. |
 | `late_slots` | Frames ready after the end of their acquisition slot. A slow encode can also cost later slots. |
 | `over_budget_frames` | Frames with more than one interval from source timestamp to bitstream. This includes the age of a desktop update at acquisition. |

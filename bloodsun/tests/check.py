@@ -47,6 +47,13 @@ lines = trace.stdout.splitlines()
 assert len(lines) == 7201 and lines[0] == b"packet,24000" and lines[-1] == b"stream,3840,2160,120/1,7200"
 
 short = ("pattern", "4k", "--seconds", "1")
+saved = json.loads(run(*short, "--frames", fault=5).stdout)
+assert saved["frames"][-1]["ready_us"] < 1_000_000 < saved["elapsed_us"] == 1_000_137
+short_mode = ("hevc", 24000 + 119 * 3530, 3840, 2160, 120, 120)
+check_report(saved, *short_mode)
+reject(check_report, {**saved, "late_slots": 1}, *short_mode)
+for elapsed in (999_999, None, "1000137"):
+    reject(check_report, {**saved, "elapsed_us": elapsed}, *short_mode)
 slow = json.loads(run(*short, fault=1).stdout)
 assert slow["skipped_slots"] == 3 and slow["late_slots"] == 2 and slow["over_budget_frames"] == 1
 assert not run(*short, "--trace", fault=1, code=1).stdout

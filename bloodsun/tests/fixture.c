@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 struct Sun { uint64_t now; uint32_t warmup; int fault; };
-enum { STALL = 1, POINTERS, LOST, FLUSH };
+enum { STALL = 1, POINTERS, LOST, FLUSH, FINAL_WRITE };
 
 int32_t sun_list(void) {
     // Give the Python decoder the actual marker cells from the C generator.
@@ -50,6 +50,8 @@ Frame sun_frame(Sun *s, uint32_t tick, uint64_t instant, uint64_t end) {
         s->now += 22000;
     } else s->now += s->fault == STALL && tick == 7 ? 40500 : 1500;
     f.ready_us = s->now;
+    // The final file write runs after the timestamp used for the deadline.
+    if (s->fault == FINAL_WRITE && end - instant <= 8334) s->now = end + 137;
     return f;
 }
 int32_t sun_finish(Sun *s) { return s->fault != FLUSH; }
