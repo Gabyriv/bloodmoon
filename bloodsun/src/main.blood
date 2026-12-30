@@ -1,0 +1,105 @@
+namespace bloodsun
+
+@repr(C) @derive(Copy)
+struct Mode { width: u32, height: u32, refresh_num: u32 = 0, refresh_den: u32 = 0 }
+
+@repr(C) @derive(Copy)
+struct Frame {
+    kind: i32
+    accumulated: u32 = 0
+    source_us: u64 = 0
+    acquired_us: u64 = 0
+    ready_us: u64 = 0
+    bytes: u32 = 0
+    idr: u32 = 0
+}
+
+extern service Host {
+    fn list() -> i32 = "sun_list";
+    fn open(settings: Settings) -> Option<std.ffi.MutPtr<u8>> = "sun_open";
+    fn mode(h: std.ffi.MutPtr<u8>) -> Mode = "sun_mode";
+    fn now(h: std.ffi.MutPtr<u8>) -> u64 = "sun_time";
+    fn wait(h: std.ffi.MutPtr<u8>, until: u64) -> i32 = "sun_wait";
+    fn frame(h: std.ffi.MutPtr<u8>, tick: u32, instant: u64, end: u64) -> Frame = "sun_frame";
+    fn finish(h: std.ffi.MutPtr<u8>) -> i32 = "sun_finish";
+    fn close(h: std.ffi.MutPtr<u8>) = "sun_close";
+}
+
+const usage: str = "Usage\n  bloodsun list\n  bloodsun pattern 1080p|4k [OPTIONS]\n  bloodsun desktop DISPLAY_NUMBER [OPTIONS]\n\n  --seconds 1-60   --fps 60|120   --mbps 1-150   --codec hevc|h264\n  --warmup   Prime the encoder with eight unrecorded pattern frames.\n  --save     Create bloodsun.hevc or bloodsun.h264 in the current directory.\n  --frames   Include a timing record for every encoded frame in the JSON report.\n  --trace    Emit sizes for Bloodpact only for a complete native 4K120 run.\n\nDefaults to five seconds of HEVC at 120 fps and 7 Mbps. No file or network output by default.\n"
+
+fn run(t: Trial) -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(h) = Host.open(t.settings) else { return 1 }
+    defer Host.close(h)
+    let m = Host.mode(h)
+    if t.trace && (m.width != 3840 || m.height != 2160) {
+        std.sys.Stdio.eprintln("A Bloodpact trace needs a native 3840 x 2160 source.")
+        return 2
+    }
+    let fps = t.settings.fps.to_u64()
+    let count = t.seconds.to_u64() * fps
+    let sample = new_samples(count, t.frames)
+    for i in 0..t.settings.warmup {
+        let instant = Host.now(h)
+        let f = Host.frame(h, i, instant, instant + 1000000)
+        if f.kind != 3 { return 1 }
+    }
+    let start = Host.now(h)
+    let end = start + due(count, fps)
+    let next = 0u64
+    while next < count {
+        let instant = Host.now(h)
+        if instant >= end { break }
+        let current = tick(instant - start, fps)
+        if current < next {
+            if Host.wait(h, start + due(next, fps)) == 0 { return 1 }
+            continue
+        }
+        let f = Host.frame(h, current.to_u32(), instant, end)
+        if !observe(mut sample, f, start, fps) {
+            if f.kind == 3 {
+                std.sys.Stdio.eprintln("Rejected empty or non-monotonic frame at slot $current. Source ${f.source_us}, acquired ${f.acquired_us}, ready ${f.ready_us} us.")
+            }
+            return 1
+        }
+        if f.kind == 3 {
+            // Acquisition can span multiple slots on a quiet desktop. Admit
+            // the newest update once. Never chase a backlog of old ticks.
+            next = tick(f.acquired_us - start, fps) + 1
+        }
+    }
+    let stopped = Host.now(h)
+    let summary = result(t, m, sample, start, stopped)
+    if t.trace && sample.sizes.len() != count {
+        // Leave a failed recording uncommitted for Host.close to discard.
+        std.sys.Stdio.eprintln(std.json.encode(summary))
+        std.sys.Stdio.eprintln("Missing source slots. Refusing to label a partial trace as 120 fps.")
+        return 1
+    }
+    if Host.finish(h) == 0 { return 1 }
+    if t.trace {
+        std.sys.Stdio.eprintln(std.json.encode(summary))
+        std.sys.Stdio.write_out(csv(sample.sizes))?
+    } else {
+        std.sys.Stdio.write_out(std.json.encode(summary))?
+        std.sys.Stdio.write_out("\n")?
+    }
+    if sample.sizes.is_empty() { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(usage)?
+        return 0
+    }
+    provide { Host } {
+        if args.len() == 1 && args[0] == "list" {
+            return if Host.list() == 1 { 0 } else { 1 }
+        }
+        let .Some(t) = parse(args) else {
+            std.sys.Stdio.eprintln(usage)
+            return 2
+        }
+        run(t)?
+    }
+}
