@@ -1,0 +1,38 @@
+name: Bloodsun
+
+on:
+  pull_request:
+    paths:
+      - 'bloodsun/**'
+      - '.github/workflows/bloodsun.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: bloodsun
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Blood toolchain
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP blood.zip
+          $tools = Join-Path $env:RUNNER_TEMP blood
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") {
+            throw "Unexpected Blood archive"
+          }
+          Expand-Archive $zip -DestinationPath $tools
+          Join-Path $tools bin >> $env:GITHUB_PATH
+      - name: Build x64 host and test without a desktop or NVIDIA adapter
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./check.ps1

@@ -1,0 +1,207 @@
+namespace bloodsun
+
+fn due(i: u64, fps: u64) -> u64 { (i * 1000000 + fps - 1) / fps }
+fn tick(us: u64, fps: u64) -> u64 { us * fps / 1000000 }
+
+@derive(Copy, std.Json)
+struct Receipt {
+    slot: u64
+    present_us: i64
+    acquired_us: u64
+    ready_us: u64
+    bytes: u32
+    idr: bool
+    accumulated: u32
+}
+
+struct Samples {
+    detailed: bool
+    frames: Vec<Receipt>
+    sizes: Vec<u64>
+    age: Vec<u64>
+    processing: Vec<u64>
+    total: Vec<u64>
+    bytes: u64 = 0
+    peak: u64 = 0
+    idrs: u64 = 0
+    cursor: u64 = 0
+    stale: u64 = 0
+    merged: u64 = 0
+    last_source: u64 = 0
+    last_ready: u64 = 0
+    longest: u64 = 0
+    late: u64 = 0
+    over_budget: u64 = 0
+}
+
+fn new_samples(count: u64, detailed: bool) -> Samples {
+    Samples { detailed, frames: Vec.with_capacity(if detailed { count } else { 0 }),
+        total: Vec.with_capacity(count), sizes: Vec.with_capacity(count), age: Vec.with_capacity(count),
+        processing: Vec.with_capacity(count) }
+}
+
+fn observe(mut s: Samples, f: Frame, start: u64, fps: u64) -> bool {
+    match f.kind {
+        0 => return true,
+        1 => { s.cursor += 1; return true },
+        2 => { s.stale += 1; return true },
+        3 => {},
+        _ => return false,
+    }
+    if f.bytes == 0 || f.source_us <= s.last_source || f.source_us > f.acquired_us ||
+       f.acquired_us < start || f.acquired_us < s.last_ready || f.ready_us < f.acquired_us {
+        return false
+    }
+    s.sizes.push(f.bytes.to_u64())
+    s.bytes += f.bytes.to_u64()
+    s.peak = std.num.max(s.peak, f.bytes.to_u64())
+    s.idrs += f.idr.to_u64()
+    if f.accumulated > 1 { s.merged += f.accumulated.to_u64() - 1 }
+    s.age.push(f.acquired_us - f.source_us)
+    s.processing.push(f.ready_us - f.acquired_us)
+    s.total.push(f.ready_us - f.source_us)
+    let slot = tick(f.acquired_us - start, fps)
+    if s.detailed {
+        // Present may precede the start of the measurement on a static desktop.
+        s.frames.push(Receipt { slot, present_us: f.source_us.to_i64() - start.to_i64(),
+            acquired_us: f.acquired_us - start, ready_us: f.ready_us - start, bytes: f.bytes,
+            idr: f.idr != 0, accumulated: f.accumulated })
+    }
+    if f.ready_us - start > due(slot + 1, fps) { s.late += 1 }
+    if (f.ready_us - f.source_us) * fps > 1000000 { s.over_budget += 1 }
+    s.longest = std.num.max(s.longest, f.ready_us - std.num.max(start, s.last_ready))
+    s.last_ready = f.ready_us
+    s.last_source = f.source_us
+    true
+}
+
+@derive(Copy, std.Json)
+struct Times {
+    p50: u64
+    p95: u64
+    p99: u64
+    max: u64
+}
+
+fn times(values: Vec<u64>) -> Option<Times> {
+    let n = values.len()
+    if n == 0 { return .None }
+    let v = values.clone()
+    v.sort()
+    .Some(Times { p50: v[(50*n-1)/100], p95: v[(95*n-1)/100],
+        p99: v[(99*n-1)/100], max: v[n-1] })
+}
+
+@derive(std.Json)
+struct Summary {
+    source: str
+    display: u32
+    codec: str
+    width: u32
+    height: u32
+    display_millihz: Option<u64>
+    requested_fps: u32
+    requested_bps: u32
+    warmup_frames: u32
+    elapsed_us: u64
+    slots: u64
+    encoded: u64
+    skipped_slots: u64
+    late_slots: u64
+    over_budget_frames: u64
+    accumulated_updates: u64
+    pointer_updates: u64
+    stale_updates: u64
+    idrs: u64
+    encoded_bytes: u64
+    largest_frame_bytes: u64
+    encoded_bps: u64
+    encoded_millifps: u64
+    max_gap_us: u64
+    present_to_acquire_us: Option<Times>
+    acquire_to_bitstream_us: Option<Times>
+    present_to_bitstream_us: Option<Times>
+    frames: Option<Vec<Receipt>>
+}
+
+fn result(t: Trial, m: Mode, s: Samples, start: u64, stopped: u64) -> Summary {
+    let c = t.settings
+    let slots = t.seconds.to_u64() * c.fps.to_u64()
+    // Always charge the full requested interval, including startup and silence.
+    let duration = std.num.max(stopped - start, t.seconds.to_u64() * 1000000)
+    let tail = start + duration - std.num.max(start, s.last_ready)
+    let rate: Option<u64> = if m.refresh_num == 0 || m.refresh_den == 0 { .None } else {
+        .Some((m.refresh_num.to_u64() * 1000 + m.refresh_den.to_u64()/2) / m.refresh_den.to_u64())
+    }
+    Summary { source: if c.display == 0 { "pattern" } else { "desktop" },
+        display: c.display, codec: if c.hevc == 1 { "hevc" } else { "h264" },
+        width: m.width, height: m.height, display_millihz: rate,
+        requested_fps: c.fps, requested_bps: c.mbps * 1000000, warmup_frames: c.warmup,
+        elapsed_us: duration, slots, encoded: s.sizes.len(), skipped_slots: slots - s.sizes.len(),
+        late_slots: s.late, over_budget_frames: s.over_budget,
+        accumulated_updates: s.merged, pointer_updates: s.cursor,
+        stale_updates: s.stale, idrs: s.idrs, encoded_bytes: s.bytes, largest_frame_bytes: s.peak,
+        encoded_bps: s.bytes * 8000000 / duration, encoded_millifps: s.sizes.len() * 1000000000 / duration,
+        max_gap_us: std.num.max(tail, s.longest),
+        present_to_acquire_us: times(s.age), acquire_to_bitstream_us: times(s.processing),
+        present_to_bitstream_us: times(s.total), frames: if s.detailed { .Some(s.frames.clone()) } else { .None } }
+}
+
+fn csv(sizes: Vec<u64>) -> str {
+    let text = ""
+    for n in sizes { text.push("packet,$n\n") }
+    text.push("stream,3840,2160,120/1,${sizes.len()}\n")
+    text
+}
+
+test "120 Hz deadlines skip expired slots without rounding drift" {
+    for hz in [120u64, 60] {
+        for i in 1..=60*hz {
+            assert tick(due(i, hz), hz) == i
+            assert tick(due(i, hz) - 1, hz) == i - 1
+        }
+    }
+    assert tick(105000, 120) == 12
+}
+
+test "pointer motion and timeouts are not desktop frames" {
+    let s = new_samples(120, false)
+    for i in 0..3 { assert observe(mut s, Frame { kind: i.to_i32() }, 0, 120) }
+    assert !observe(mut s, Frame { kind: -1 }, 0, 120)
+    let r = result(Trial { settings: Settings {}, seconds: 1 }, Mode { width: 3840, height: 2160 }, s, 0, 1000000)
+    assert r.encoded == 0 && r.skipped_slots == 120 && r.acquire_to_bitstream_us.is_none()
+    assert r.pointer_updates == 1 && r.stale_updates == 1 && r.max_gap_us == 1000000
+    assert r.display_millihz.is_none()
+    let desktop = result(Trial { settings: Settings { display: 1 }, seconds: 1 },
+        Mode { width: 3840, height: 2160, refresh_num: 60000, refresh_den: 1001 }, s, 0, 1000000)
+    assert desktop.display_millihz == .Some(59940)
+}
+
+test "burst size, delayed capture and missed deadlines are distinct" {
+    let s = new_samples(120, true)
+    let f = Frame { kind: 3, accumulated: 3, source_us: 900, acquired_us: 1000,
+        ready_us: 11000, bytes: 30000, idr: 1 }
+    assert observe(mut s, f, 1000, 120)
+    assert !observe(mut s, f, 1000, 120)
+    assert observe(mut s, Frame { kind: 3, source_us: 18000, acquired_us: 19000,
+        ready_us: 21000, bytes: 100 }, 1000, 120)
+    let r = result(Trial { settings: Settings {}, seconds: 1 }, Mode { width: 3840, height: 2160 }, s, 1000, 1001000)
+    let .Some(records) = r.frames else { assert false; return }
+    assert records.len() == 2 && records[0].present_us == -100 && records[1].slot == 2
+    assert r.idrs == 1 && r.late_slots == 1 && r.accumulated_updates == 2 && r.skipped_slots == 118
+    assert r.over_budget_frames == 1
+    assert r.max_gap_us == 980000 && r.encoded_bps == 240800 && r.largest_frame_bytes == 30000
+    let .Some(latency) = r.acquire_to_bitstream_us else { assert false; return }
+    assert latency.p50 == 2000 && latency.p99 == 10000
+    assert csv(s.sizes) == "packet,30000\npacket,100\nstream,3840,2160,120/1,2\n"
+}
+
+test "a new desktop present can cross the slot boundary within budget" {
+    let s = new_samples(120, true)
+    assert observe(mut s, Frame { kind: 3, source_us: 7000, acquired_us: 7100,
+        ready_us: 12000, bytes: 300 }, 0, 120)
+    assert s.late == 1 && s.over_budget == 0
+    assert !observe(mut s, Frame { kind: 3, source_us: 17001, acquired_us: 17000,
+        ready_us: 18000, bytes: 300 }, 0, 120)
+    assert s.sizes.len() == 1
+}

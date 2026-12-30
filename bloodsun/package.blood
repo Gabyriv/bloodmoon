@@ -1,0 +1,16 @@
+Package {
+    name: "bloodsun"
+    entry: "bloodsun.main"
+    toolchain: "0.0.22"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["sun_list", "sun_open", "sun_mode", "sun_time", "sun_wait", "sun_frame", "sun_finish", "sun_close"]
+        macos: Link { c_sources: ["native/unsupported.c"] }
+        linux: Link { c_sources: ["native/unsupported.c"] }
+        windows: Link {
+            c_sources: ["native/windows.c", "native/convert.c", "native/encoder.c"]
+            include_dirs: [".build/include"]
+            libs: ["d3d11", "dxgi", "dxguid", "user32"]
+        }
+    }
+}

@@ -1,0 +1,111 @@
+namespace bloodsun
+
+@repr(C) @derive(Copy)
+struct Settings {
+    display: u32 = 0
+    pattern_height: u32 = 0
+    fps: u32 = 120
+    mbps: u32 = 7
+    hevc: u32 = 1
+    save: u32 = 0
+    warmup: u32 = 0
+}
+
+@derive(Copy)
+struct Trial {
+    settings: Settings
+    seconds: u32 = 5
+    trace: bool = false
+    frames: bool = false
+}
+
+fn positive(n: str, limit: u32) -> Option<u32> {
+    if n.is_empty() || n.starts_with("0") { return .None }
+    let value = 0u32
+    for i in 0..n.len() {
+        let digit = n.byte(i)
+        if digit < 48 || digit > 57 { return .None }
+        value = value * 10 + digit.to_u32() - 48
+        if value > limit { return .None }
+    }
+    .Some(value)
+}
+
+// A screen is never the default, even on a PC with just one display.
+fn parse(args: Vec<str>) -> Option<Trial> {
+    if args.len() < 2 { return .None }
+    let t = Trial { settings: Settings {} }
+    if args[0] == "desktop" {
+        let .Some(id) = positive(args[1], 65535) else { return .None }
+        t.settings.display = id
+    } else if args[0] == "pattern" {
+        t.settings.pattern_height = match args[1] {
+            "1080p" => 1080, "4k" => 2160, _ => return .None,
+        }
+    } else { return .None }
+    let used: Vec<str> = []
+    let i = 2u64
+    while i < args.len() {
+        let key = args[i]
+        if used.contains(key) { return .None }
+        used.push(key.clone())
+        i += 1
+        if key == "--trace" { t.trace = true; continue }
+        if key == "--frames" { t.frames = true; continue }
+        if key == "--save" { t.settings.save = 1; continue }
+        if key == "--warmup" && t.settings.display == 0 { t.settings.warmup = 8; continue }
+        if i == args.len() { return .None }
+        let value = args[i]
+        i += 1
+        match key {
+            "--seconds" => {
+                let .Some(n) = positive(value, 60) else { return .None }
+                t.seconds = n
+            },
+            "--mbps" => {
+                let .Some(n) = positive(value, 150) else { return .None }
+                t.settings.mbps = n
+            },
+            "--fps" => {
+                t.settings.fps = match value { "60" => 60, "120" => 120, _ => return .None }
+            },
+            "--codec" => {
+                t.settings.hevc = match value { "h264" => 0, "hevc" => 1, _ => return .None }
+            },
+            _ => return .None,
+        }
+    }
+    if t.trace && (t.frames || t.settings.fps != 120 || t.settings.pattern_height == 1080) { return .None }
+    .Some(t)
+}
+
+test "screen selection and recording are always explicit" {
+    assert parse([]).is_none()
+    assert parse(["desktop"]).is_none()
+    assert parse(["desktop", "0"]).is_none()
+    assert parse(["desktop", "01"]).is_none()
+    assert parse(["pattern", "1"]).is_none()
+    assert parse(["pattern", "4k", "--display", "1"]).is_none()
+    let .Some(d) = parse(["desktop", "2"]) else { assert false; return }
+    assert d.settings.display == 2 && d.settings.pattern_height == 0 && d.settings.save == 0
+    let .Some(p) = parse(["pattern", "4k", "--save", "--warmup", "--codec", "h264", "--mbps", "25",
+        "--seconds", "10", "--fps", "120", "--trace"]) else { assert false; return }
+    assert p.settings.pattern_height == 2160 && p.settings.display == 0 && p.settings.save == 1
+    assert p.settings.hevc == 0 && p.settings.mbps == 25 && p.seconds == 10 && p.trace
+    assert p.settings.warmup == 8 && d.settings.warmup == 0
+}
+
+test "reject contradictory workloads and unbounded recording" {
+    assert parse(["desktop", "1", "--codec", "av1"]).is_none()
+    assert parse(["desktop", "1", "--warmup"]).is_none()
+    assert parse(["pattern", "4k", "--frames", "--trace"]).is_none()
+    assert parse(["desktop", "1", "--mbps", "151"]).is_none()
+    assert parse(["desktop", "1", "--mbps", "1", "--mbps", "2"]).is_none()
+    assert parse(["pattern", "4k", "--seconds", "61"]).is_none()
+    assert parse(["pattern", "4k", "--seconds", "0"]).is_none()
+    assert parse(["pattern", "4k", "--fps", "60", "--trace"]).is_none()
+    assert parse(["pattern", "1080p", "--trace"]).is_none()
+    assert parse(["pattern", "4k", "--save", "--save"]).is_none()
+    assert parse(["pattern", "4k", "--fps"]).is_none()
+    assert parse(["desktop", "9999999999999999999999999"]).is_none()
+}

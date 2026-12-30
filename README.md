@@ -9,6 +9,16 @@ at a lower resolution and upscale to 4K on the Mac.
 
 ![Bloodmoon’s computer library with two example hosts and manual address entry](docs/library.png)
 
+## Bloodsun · Phase 11
+
+[Bloodsun](bloodsun/README.md) is the experimental Windows x64 host.
+It captures one explicitly selected SDR display or generates a moving test
+pattern, then uses NVIDIA hardware to encode H.264 or HEVC. Its local
+report separates skipped updates, missed deadlines and actual bitrate.
+You can also verify the frame numbers in a saved pattern clip and run
+a complete 4K120 size trace through Bloodpact. The host sends no video
+over the network. The Mac player still connects to Sunshine.
+
 ## Bloodpact · Phase 10
 
 [Bloodpact](bloodpact/README.md) is a separate Blood command-line experiment.
