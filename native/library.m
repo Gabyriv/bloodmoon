@@ -129,7 +129,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSStackView *_hosts;
     NSArray *_listed; // What the rows in _hosts show.
     BOOL _reloadQueued;
-    NSButton *_add, *_find, *_viewOnly, *_mute, *_relative;
+    NSButton *_add, *_find, *_viewOnly, *_mute, *_relative, *_gamepads;
     NSTextField *_optionsLabel;
     NSString *_credential;
     NSUInteger _saving;
@@ -214,6 +214,9 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     _mute = [NSButton checkboxWithTitle:@"Audio on host" target:self action:@selector(changeQuality:)];
     _relative = [NSButton checkboxWithTitle:@"Relative mouse" target:self action:@selector(changeQuality:)];
     _relative.toolTip = @"Use relative motion after you click to take control (⌘G)";
+    _gamepads = [NSButton checkboxWithTitle:@"Forward gamepads" target:self action:@selector(changeQuality:)];
+    _gamepads.state = NSControlStateValueOn;
+    _gamepads.toolTip = @"Turn off to use the keyboard and mouse without sending gamepads to this computer";
     _mute.toolTip = @"Skip playback on this Mac and request audio on the computer";
     _video = sidebarButton(@"", @"slider.horizontal.3", self, @selector(showQuality:));
     _video.identifier = @"quality";
@@ -222,7 +225,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
     NSBox *divider = [NSBox new];
     divider.boxType = NSBoxSeparator;
     _optionsLabel = label(@"Stream options", 12, NSFontWeightSemibold, NSColor.secondaryLabelColor);
-    NSStackView *options = stack(@[_optionsLabel, _video, _viewOnly, _relative, _mute], YES, 9);
+    NSStackView *options = stack(@[_optionsLabel, _video, _viewOnly, _relative, _gamepads, _mute], YES, 9);
     [options setCustomSpacing:3 afterView:options.arrangedSubviews.firstObject];
     NSStackView *column = stack(@[brand, _add, _find, list, divider, options], YES, 4);
     [column setCustomSpacing:20 afterView:brand];
@@ -318,7 +321,7 @@ static NSPopUpButton *picker(NSString *name, NSArray<NSString *> *choices, id ta
              @"bandwidth": @(_bandwidth.selectedTag), @"adapt": @(_adapt.state), @"upscale": @(_upscale.state),
              @"sharpen": @(_sharpen.state),
              @"hdr": @(_hdr.state), @"viewOnly": @(_viewOnly.state), @"hostAudio": @(_mute.state),
-             @"relative": @(_relative.state)};
+             @"relative": @(_relative.state), @"gamepads": @(_gamepads.state)};
 }
 
 static int setting(NSDictionary *settings, NSString *name) {
@@ -353,6 +356,8 @@ static int setting(NSDictionary *settings, NSString *name) {
     _viewOnly.state = setting(saved, @"viewOnly") == 1;
     _mute.state = setting(saved, @"hostAudio") == 1;
     _relative.state = setting(saved, @"relative") == 1;
+    // Older profiles always forwarded gamepads.
+    _gamepads.state = setting(saved, @"gamepads") != 0;
     [self changeQuality:nil];
     [self savedStatus:YES];
 }
@@ -390,7 +395,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 }
 
 - (void)changeQuality:(id)sender {
-    _relative.enabled = !self.busy && !_viewOnly.state;
+    _relative.enabled = _gamepads.enabled = !self.busy && !_viewOnly.state;
     NSScreen *screen = _window.screen ?: NSScreen.mainScreen;
     BOOL edr = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1;
     int hardware = bm_hardware_formats();
@@ -485,7 +490,7 @@ static int setting(NSDictionary *settings, NSString *name) {
 - (void)reloadSidebar {
     _add.enabled = !self.busy;
     _video.enabled = _viewOnly.enabled = _mute.enabled = !self.busy;
-    _relative.enabled = !self.busy && !_viewOnly.state;
+    _relative.enabled = _gamepads.enabled = !self.busy && !_viewOnly.state;
     _add.contentTintColor = _selected ? nil : NSColor.systemOrangeColor;
     _find.title = _discovery.browsing ? @"Stop Searching" : @"Find Nearby";
     NSArray<BMEndpoint *> *saved = BMEndpoint.saved;
@@ -1057,6 +1062,7 @@ static int setting(NSDictionary *settings, NSString *name) {
     player.mute = _mute.state == NSControlStateValueOn;
     player.viewOnly = _viewOnly.state == NSControlStateValueOn;
     player.relativeMouse = _relative.state == NSControlStateValueOn;
+    player.disableGamepads = _gamepads.state != NSControlStateValueOn;
     __weak BMLibrary *weakSelf = self;
     player.relativeChanged = ^(BOOL relative) {
         BMLibrary *library = weakSelf;

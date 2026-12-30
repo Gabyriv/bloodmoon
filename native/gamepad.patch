@@ -1,0 +1,24 @@
+--- InputStream.c
++++ InputStream.c
+@@ -1009,5 +1009,7 @@
+         // If this new packet has different button flags, end the batch to ensure the
+         // host receives the exact axis values present at the time of the button press.
+-        if (holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
++        // A slot leaving or joining is also an edge, even with no buttons down.
++        if (holder->packet.multiController.activeGamepadMask != LE16(activeGamepadMask) ||
++            holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
+             holder->packet.multiController.buttonFlags2 != (IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0)) {
+             // Pretend there wasn't a currently queued controller packet
+@@ -1399,8 +1401,10 @@
+             freePacketHolder(holder);
+             return err;
+         }
++        // Bloodmoon sends the current state immediately after arrival. If
++        // only the arrival fits, retry that state without announcing twice.
++        return 0;
+     }
+-
+-    // Send a MC event just in case the host software doesn't support arrival events.
++    // Legacy hosts use a neutral state for arrival.
+     return LiSendMultiControllerEvent(controllerNumber, activeGamepadMask, 0, 0, 0, 0, 0, 0, 0);
+ }

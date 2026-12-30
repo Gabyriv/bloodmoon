@@ -389,6 +389,7 @@ def run(state, server, plain):
         assert gui(order) == library
         options = plistlib.loads(gui_profile.read_bytes())["settings"]
         assert options["relative"] == options["hostAudio"] == value
+        assert options["gamepads"] == 1
     assert gui("closing-quit", 42) == library
     # Each of the nine streams refreshes the app list only after its teardown.
     assert gui("closing", 42) == library * 10
@@ -414,7 +415,7 @@ def run(state, server, plain):
     assert server.seen[-1][1]["mode"] == ["3840x2160x120"]
     saved = plistlib.loads(gui_profile.read_bytes())
     assert saved["settings"] == {"height": 2160, "fps": 120, "codec": 0, "mbps": 0, "bandwidth": 10, "adapt": 1, "upscale": 0,
-                                 "sharpen": 1, "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1}
+                                 "sharpen": 1, "hdr": 0, "hostAudio": 1, "viewOnly": 1, "relative": 1, "gamepads": 0}
     # Auto follows the retry budget, including after sleep. A new session
     # starts with the saved link speed again. Input stays view-only.
     assert gui("auto", 42) == validated + ["/resume"]

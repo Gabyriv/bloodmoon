@@ -452,6 +452,20 @@ text input delays stay with Moonlight. Recheck the one-millisecond waits,
 button and key packet types and channels in `InputStream.c` on upgrade,
 especially if adding pen input, which Bloodmoon doesn't send.
 
+**Forward gamepads** is a per-computer library preference. When off, the
+input bridge skips controller enumeration and hotplug observers on every
+capture. Keyboard and mouse handling stays active. The launch request
+starts with an empty controller mask in either mode.
+
+The [gamepad patch](../native/gamepad.patch) applies to a build copy of
+`InputStream.c`. A change in the active controller mask ends a batch, so a
+neutral pad can disconnect and reconnect without losing the removal.
+Sunshine gets a typed arrival followed by the current state from
+[the bridge](../native/controllers.m). If only the arrival fits in the queue,
+the bridge retries just the state. Legacy hosts still get the core’s neutral
+arrival. When updating the core, review both changes and run the
+[queue test](../tests/controller-queue.m) with the new queue capacity.
+
 ## Phase 5D review of moonlight-common-c
 
 The review covered the entry points used at

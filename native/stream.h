@@ -9,7 +9,7 @@ int bm_hardware_formats(void);
 // Prepare on the serial host queue. Start and disconnect on the main thread.
 // The callback runs after Moonlight has stopped and released its media state.
 @interface BMPlayer : NSObject <NSApplicationDelegate, NSWindowDelegate>
-@property BOOL mute, viewOnly, relativeMouse, showStatistics;
+@property BOOL mute, viewOnly, relativeMouse, disableGamepads, showStatistics;
 @property (copy) void (^relativeChanged)(BOOL relative);
 // Runs at most once, when the user closes a windowed stream in the active app.
 // The connection is still stopping. Wait for play:'s completion to reuse it.

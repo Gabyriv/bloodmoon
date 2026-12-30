@@ -143,6 +143,10 @@ app_libs=(.build/libbridge.a
 xcrun clang "${flags[@]}" -dynamiclib tests/lookup.c .build/libbm-curl.dylib \
     -install_name @rpath/lookup.dylib -o .build/lookup.dylib
 xcrun clang "${flags[@]}" -fobjc-arc -fblocks tests/library.m .build/lookup.dylib "${app_libs[@]}" -o .build/library-test
+# Keep the real input queue and stop at the transport, before any network I/O.
+xcrun clang "${flags[@]}" -I"$core/enet/include" -fobjc-arc -fblocks -DsendInputPacketOnControlStream=observeInput \
+    tests/controller-queue.m native/batch.c "${app_libs[@]}" -o .build/controller-queue-test
+.build/controller-queue-test
 # The first packet heard depends on the core's receiver as well as its hooks.
 xcrun clang "${flags[@]}" -I"$core/enet/include" tests/audio-start.c "${app_libs[@]}" -o .build/audio-start-test
 if ! .build/audio-start-test 2>.build/audio-start-test.log; then
