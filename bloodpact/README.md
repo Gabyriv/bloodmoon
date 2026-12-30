@@ -86,7 +86,8 @@ controller, game, encoder, decoder and display delays are outside the test.
 Profiles set the offered traffic. Only the optional lab below shapes a link.
 The sender skips expired ticks and pauses media after 1.5 seconds without a
 new ping. A new ping resumes the current schedule. Traffic stays bounded even
-if the connection disappears.
+if the connection disappears. A blocked DTLS write has a single 50 ms retry
+budget. If that budget expires the trial fails.
 
 The client emits a JSON line per path. Exit 0 means each trial produced a
 receipt, at least one echo and one complete group. Exit 1 means a trial
@@ -96,8 +97,11 @@ failed. Exit 2 indicates invalid arguments or trace data.
   `rtt_p99_us` and `rtt_max_us`. Only unique replies contribute to latency.
 - Compare `scheduled_packets`, `sent_packets` and `received_packets` to separate
   sender skips from packets missing at the receiver. A missing final receipt
-  leaves the sent count unknown. The receiver drains for up to 1.5 seconds
-  beyond its schedule, or 250 ms after a receipt if sooner.
+  leaves the sent count unknown. The sender waits up to three seconds for
+  its first ping and skips ticks before that ping's sequence number. The
+  receiver allows that startup window plus 1.5 seconds beyond its schedule.
+  A receipt shortens the wait to 250 ms after the later of the receipt and
+  the scheduled end.
 - `complete_groups` needs every fragment. `advancing_groups` excludes old
   groups that finish after a newer one. `max_gap_us` includes startup after
   the handshake and silence through the nominal end. `late_groups` counts

@@ -42,9 +42,9 @@ def run(*args, status=0, data=None):
     return [json.loads(line) for line in p.stdout.splitlines()]
 
 
-def drop_group(sock, port, sizes):
-    # Drop all eight large DTLS application records in the second group.
-    # Pass through handshakes, pings and final receipts unchanged.
+def relay(sock, port, sizes, drop_pings=0):
+    # Either lose the initial pings or the second eight-packet media group.
+    drop_group = drop_pings == 0
     peer = ("127.0.0.1", port)
     client = None
     sock.settimeout(2)
@@ -56,11 +56,14 @@ def drop_group(sock, port, sizes):
         if addr == peer:
             if data[0] == 23 and len(data) > 128:
                 sizes.append(len(data))
-                if 9 <= len(sizes) <= 16:
+                if drop_group and 9 <= len(sizes) <= 16:
                     continue
             sock.sendto(data, client)
         else:
             client = addr
+            if drop_pings and data[0] == 23:
+                drop_pings -= 1
+                continue
             sock.sendto(data, peer)
 
 
@@ -87,13 +90,24 @@ def check(key, wrong):
 
     with local() as proxy, server(key) as (port,):
         sizes = []
-        worker = Thread(target=drop_group, args=(proxy, port, sizes))
+        worker = Thread(target=relay, args=(proxy, port, sizes))
         worker.start()
         row, = run("probe", key, address(proxy.getsockname()[1]), "--seconds", "1")
         worker.join(timeout=4)
         assert not worker.is_alive() and set(sizes) == {912 + 8 + 13 + 16}
         assert row["sent_packets"] == len(sizes) == row["received_packets"] + 8
         assert row["received_packets"] == 8 * row["complete_groups"]
+
+    # The first 1.8 seconds of a three-second trial disappear. A sender
+    # that starts at slot zero will overrun the client or replay stale slots.
+    with local() as proxy, server(key) as (port,):
+        worker = Thread(target=relay, args=(proxy, port, [], 18))
+        worker.start()
+        row, = run("probe", key, address(proxy.getsockname()[1]), "--profile", "dialup", "--seconds", "3")
+        worker.join(timeout=4)
+        assert not worker.is_alive() and row["status"] == "ok"
+        assert 0 < row["sent_packets"] == row["received_packets"] <= 12
+        assert row["max_gap_us"] >= 1_800_000
 
     rows = run("budget", data=b"packet,912\npacket,913\nstream,3840,2160,120/1,2\n")
     assert [r["link_bps"] for r in rows] == [10000000, 1000000, 56000]

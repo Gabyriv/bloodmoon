@@ -12,6 +12,7 @@ typedef int BPLength;
 #include <fcntl.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 typedef int BPSocket;
 typedef socklen_t BPLength;
@@ -29,6 +30,7 @@ typedef socklen_t BPLength;
 typedef struct {
     BPSocket fd;
     SSL *ssl;
+    int read_needs_write;
     unsigned char key[32];
 } Peer;
 
@@ -132,17 +134,22 @@ fail:
     return NULL;
 }
 
-// A null second handle is valid when waiting on a single leg.
-int bp_ready(Peer *a, Peer *b, uint64_t us) {
+static int wait_socket(Peer *a, Peer *b, uint64_t us, int want) {
+    if (want != SSL_ERROR_WANT_READ && want != SSL_ERROR_WANT_WRITE) return -1;
     fd_set fds;
     FD_ZERO(&fds);
     FD_SET(a->fd, &fds);
     if (b) FD_SET(b->fd, &fds);
     int last = (int)(b && b->fd > a->fd ? b->fd : a->fd);
     struct timeval wait = { (long)(us / 1000000), (long)(us % 1000000) };
-    int n = select(last + 1, &fds, NULL, NULL, &wait);
+    int n = want == SSL_ERROR_WANT_READ ? select(last + 1, &fds, NULL, NULL, &wait)
+                                        : select(last + 1, NULL, &fds, NULL, &wait);
     if (n <= 0) return n;
     return FD_ISSET(a->fd, &fds) ? 1 : 2;
+}
+
+int bp_ready(Peer *a, Peer *b, uint64_t us) {
+    return wait_socket(a, b, us, SSL_ERROR_WANT_READ);
 }
 
 static int attach(Peer *p) {
@@ -167,23 +174,51 @@ int bp_handshake(Peer *p) {
     ERR_clear_error();
     int n = SSL_do_handshake(p->ssl);
     if (n == 1) return 1;
-    if (SSL_get_error(p->ssl, n) != SSL_ERROR_WANT_READ) return -1;
-    if (bp_ready(p, NULL, 50000) < 0 || DTLSv1_handle_timeout(p->ssl) < 0) return -1;
+    int want = SSL_get_error(p->ssl, n);
+    if (wait_socket(p, NULL, 50000, want) < 0) return -1;
+    if (want == SSL_ERROR_WANT_READ && DTLSv1_handle_timeout(p->ssl) < 0) return -1;
     return 0;
 }
 
+static uint64_t monotonic_us(void) {
+#ifdef _WIN32
+    return GetTickCount64() * 1000;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+#endif
+}
+
 int bp_send(Peer *p, const uint8_t *bytes, size_t size) {
-    ERR_clear_error();
-    return size > 0 && size <= 1024 && SSL_write(p->ssl, bytes, (int)size) == (int)size;
+    if (!size || size > 1024) return 0;
+    // OpenSSL requires the identical write on retry. Keep the buffer here
+    // and give the entire record a single 50 ms backpressure budget.
+    uint64_t deadline = 0;
+    for (;;) {
+        ERR_clear_error();
+        int n = SSL_write(p->ssl, bytes, (int)size);
+        if (n > 0) return n == (int)size;
+        int want = SSL_get_error(p->ssl, n);
+        uint64_t now = monotonic_us();
+        if (!deadline) deadline = now + 50000;
+        if (now >= deadline || wait_socket(p, NULL, deadline - now, want) <= 0) return 0;
+        if (monotonic_us() >= deadline) return 0;
+    }
 }
 
 int bp_receive(Peer *p, uint8_t *bytes, size_t capacity, uint64_t us) {
-    if (!SSL_pending(p->ssl)) {
-        int ready = bp_ready(p, NULL, us);
+    // Blood re-enters with the remaining time until the next scheduled tick.
+    if (p->read_needs_write || !SSL_pending(p->ssl)) {
+        int want = p->read_needs_write ? SSL_ERROR_WANT_WRITE : SSL_ERROR_WANT_READ;
+        int ready = wait_socket(p, NULL, us, want);
         if (ready <= 0) return ready;
+        p->read_needs_write = 0;
     }
     ERR_clear_error();
     int n = SSL_read(p->ssl, bytes, (int)capacity);
     if (n > 0) return n;
-    return SSL_get_error(p->ssl, n) == SSL_ERROR_WANT_READ ? 0 : -1;
+    int want = SSL_get_error(p->ssl, n);
+    p->read_needs_write = want == SSL_ERROR_WANT_WRITE;
+    return p->read_needs_write || want == SSL_ERROR_WANT_READ ? 0 : -1;
 }

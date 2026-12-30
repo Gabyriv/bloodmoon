@@ -9,6 +9,8 @@ extern service DTLS {
     fn close(p: std.ffi.MutPtr<u8>) = "bp_close";
 }
 
+const first_ping_window: u64 = 3000000
+
 fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 }
 
 fn handshake(p: std.ffi.MutPtr<u8>) -> bool needs { DTLS, std.sys.Clock } {
@@ -29,9 +31,12 @@ fn matches(t: Trial, msg: Message) -> bool {
 fn transmit(p: std.ffi.MutPtr<u8>, first: Message) -> bool needs { DTLS, std.sys.Clock } {
     let t = first.trial
     let start = now()
+    // The first observed ping may be well into the trial. Keep its slot
+    // so the remaining workload ends on the original schedule.
+    let offset = due(t, first.index)
     let last_input = start
     let sent = 0u64
-    let next = 0u64
+    let next = first.index
     let seen = Vec.filled(ticks(t), false)
     seen[first.index] = true
     if DTLS.send(p, packet(t, echo, first.index)) == 0 { return false }
@@ -39,7 +44,7 @@ fn transmit(p: std.ffi.MutPtr<u8>, first: Message) -> bool needs { DTLS, std.sys
     let buffer: [u8; 1025] = [0; 1025]
     while true {
         let instant = now()
-        let elapsed = instant - start
+        let elapsed = instant - start + offset
         let current = slot(t, elapsed)
         if current == ticks(t) { break }
         if current >= next {
@@ -78,7 +83,7 @@ fn transmit(p: std.ffi.MutPtr<u8>, first: Message) -> bool needs { DTLS, std.sys
 
 fn serve(p: std.ffi.MutPtr<u8>) -> bool needs { DTLS, std.sys.Clock } {
     if !handshake(p) { return false }
-    let until = now() + 3000000
+    let until = now() + first_ping_window
     let buffer: [u8; 1025] = [0; 1025]
     while true {
         let instant = now()
@@ -96,7 +101,9 @@ fn measure(p: std.ffi.MutPtr<u8>, t: Trial, mut s: Samples) -> str needs { DTLS,
     let buffer: [u8; 1025] = [0; 1025]
     let next = 0u64
     let end = due(t, ticks(t))
-    let until = end + 1500000
+    // A queued ping can also arrive late with its original, low index.
+    // Cover the sender's startup window plus the normal return-path grace.
+    let until = end + first_ping_window + 1500000
     let start = now()
     while true {
         let elapsed = now() - start
