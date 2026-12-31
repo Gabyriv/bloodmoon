@@ -6,9 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-struct Sun { uint64_t now; uint32_t warmup; int fault; };
+struct Sun { uint64_t now; uint32_t warmup, height; int fault; };
 enum { STALL = 1, POINTERS, LOST, FLUSH, FINAL_WRITE };
 
+int32_t sun_console(void) { return 1; }
 int32_t sun_list(void) {
     // Give the Python decoder the actual marker cells from the C generator.
     uint32_t tile[16][256];
@@ -21,17 +22,19 @@ int32_t sun_list(void) {
 }
 
 Sun *sun_open(Settings o) {
-    assert(o.pattern_height == 2160 && !o.display && o.fps == 120 && o.mbps == 7 && o.hevc && !o.save);
+    assert((o.pattern_height == 2160 || o.pattern_height == 1080) && !o.display);
+    assert(o.fps == 120 && o.mbps == 7 && o.hevc && !o.save);
     Sun *s = calloc(1, sizeof(*s));
     assert(s);
     s->now = 10000000000ULL;
     s->warmup = o.warmup;
+    s->height = o.pattern_height;
     const char *fault = getenv("SUN_TEST_FAULT");
     s->fault = fault ? atoi(fault) : 0;
     return s;
 }
 
-Mode sun_mode(Sun *s) { (void)s; return (Mode){3840, 2160, 0, 0}; }
+Mode sun_mode(Sun *s) { return (Mode){s->height * 16 / 9, s->height, 0, 0}; }
 uint64_t sun_time(Sun *s) { return s->now; }
 int32_t sun_wait(Sun *s, uint64_t until) {
     assert(until > s->now);

@@ -9,8 +9,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify import check_report, read_id
 
 
-def run(*args, fault=0, code=0):
-    result = subprocess.run([*sys.argv[1:], *args], capture_output=True, timeout=40,
+def run(*args, fault=0, code=0, keys=b""):
+    result = subprocess.run([*sys.argv[1:], *args], capture_output=True, timeout=40, input=keys,
                             env={**os.environ, "SUN_TEST_FAULT": str(fault)})
     assert result.returncode == code, (result.returncode, result.stderr[:400])
     return result
@@ -23,6 +23,16 @@ def reject(fn, *args):
         return
     raise AssertionError("expected validation failure")
 
+
+# Only the fixture models an interactive Store launch with piped input.
+for keys in (b"", b"\r\n", b"desktop 1\n", b"1 --save\n"):
+    assert b"Running the pattern" not in run(keys=keys).stdout
+for keys, size in [(b"1\r\n", b"3840 x 2160"), (b"2\n", b"1920 x 1080")]:
+    quick = run(keys=keys).stdout.split(b"Running the pattern")[-1]
+    assert size in quick and b"600 of 600 frames" in quick and b"120.0 fps" in quick
+    assert b"Press Enter to close" in quick
+assert b"could not finish" in run(keys=b"1\n", fault=3, code=1).stdout
+print("PASS interactive cancellation, pattern selection, reporting and failure")
 
 cells = run("list").stdout.splitlines()
 assert len(cells) == 7200

@@ -16,6 +16,7 @@ typedef struct {
     uint32_t bytes, idr;
 } Frame;
 
+int32_t sun_console(void);
 int32_t sun_list(void);
 Sun *sun_open(Settings settings);
 Mode sun_mode(Sun *s);

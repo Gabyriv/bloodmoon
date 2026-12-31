@@ -1,4 +1,5 @@
 """Build Bloodsun on Windows or cross-build on macOS with LLVM-MinGW."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
@@ -57,9 +58,15 @@ def cross_build():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--msix", action="store_true", help="also build a Microsoft Store submission")
+    args = parser.parse_args()
     prepare()
     if os.name == "nt":
         run(BLOOD, "build", "--release", "-o", EXE)
     else:
         cross_build()
     print(hashlib.sha256(EXE.read_bytes()).hexdigest(), EXE)
+    if args.msix:
+        from store.package import pack
+        pack(EXE, BLOOD)
