@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location $PSScriptRoot
 try {
-    python build.py
+    python -B build.py --msix
     blood check
     blood lint
     blood test

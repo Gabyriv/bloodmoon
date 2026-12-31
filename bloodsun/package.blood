@@ -4,7 +4,7 @@ Package {
     toolchain: "0.0.22"
     src: "src"
     ffi: Ffi {
-        symbols: ["sun_list", "sun_open", "sun_mode", "sun_time", "sun_wait", "sun_frame", "sun_finish", "sun_close"]
+        symbols: ["sun_console", "sun_list", "sun_open", "sun_mode", "sun_time", "sun_wait", "sun_frame", "sun_finish", "sun_close"]
         macos: Link { c_sources: ["native/unsupported.c"] }
         linux: Link { c_sources: ["native/unsupported.c"] }
         windows: Link {

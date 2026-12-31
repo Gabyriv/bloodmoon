@@ -5,7 +5,27 @@ desktop capture and hardware encoding on one machine. It never starts a
 service, opens a network connection, changes display settings, launches a
 game, forwards input or records audio. The Mac player still uses Sunshine.
 
-## First run on Windows
+## Microsoft Store build
+
+The packaged app requires x64 Windows 10 version 1809 or later and an NVIDIA
+GPU with a compatible encoder. Once installed from the Store, open **Bloodsun**
+from Start. Type `1` for 4K or `2` for 1080p and press Enter. Press Enter
+alone to cancel. Both choices run a five-second HEVC pattern test at a
+requested 120 fps and 7 Mbps. Neither captures your desktop or saves video.
+
+For detailed output, open a new PowerShell window and use the installed
+command alias from a writable folder.
+
+```powershell
+bloodsun --help
+bloodsun pattern 4k --seconds 5 --frames > pattern.json
+```
+
+To use the Store version, omit the `.\` prefix in the standalone examples
+below. That prefix selects a local copy in the current directory. See the
+[privacy policy](PRIVACY.md) and [Store packaging notes](store/README.md).
+
+## Standalone build on Windows
 
 Use Windows 10 version 1803 or newer on x64, a Direct3D 11 NVIDIA adapter
 with NVENC, and a WDDM driver supporting NVENC API 12.1 or later. Use

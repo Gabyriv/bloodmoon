@@ -15,6 +15,7 @@ struct Frame {
 }
 
 extern service Host {
+    fn console() -> i32 = "sun_console";
     fn list() -> i32 = "sun_list";
     fn open(settings: Settings) -> Option<std.ffi.MutPtr<u8>> = "sun_open";
     fn mode(h: std.ffi.MutPtr<u8>) -> Mode = "sun_mode";
@@ -25,9 +26,20 @@ extern service Host {
     fn close(h: std.ffi.MutPtr<u8>) = "sun_close";
 }
 
-const usage: str = "Usage\n  bloodsun list\n  bloodsun pattern 1080p|4k [OPTIONS]\n  bloodsun desktop DISPLAY_NUMBER [OPTIONS]\n\n  --seconds 1-60   --fps 60|120   --mbps 1-150   --codec hevc|h264\n  --warmup   Prime the encoder with eight unrecorded pattern frames.\n  --save     Create bloodsun.hevc or bloodsun.h264 in the current directory.\n  --frames   Include a timing record for every encoded frame in the JSON report.\n  --trace    Emit sizes for Bloodpact only for a complete native 4K120 run.\n\nDefaults to five seconds of HEVC at 120 fps and 7 Mbps. No file or network output by default.\n"
+const usage: str = "Bloodsun  /  NVIDIA encoder test\n\nQuick start\n  bloodsun pattern 4k --seconds 5\n  Encode a generated image at 120 fps using HEVC at 7 Mbps.\n\nCommands\n  bloodsun pattern 1080p|4k [OPTIONS]   Use a generated image\n  bloodsun list                         List NVIDIA displays\n  bloodsun desktop N [OPTIONS]          Capture display N\n\nOptions\n  --fps 60|120    --seconds 1-60        Set frame rate and duration\n  --codec hevc|h264    --mbps 1-150     Set video format and bitrate\n  --warmup                              Prime a pattern test with 8 frames\n  --frames                              Include per-frame timing in JSON\n  --trace                               Report sizes for a full 4K120 run\n  --save                                Write bloodsun.hevc or bloodsun.h264\n\nOnly the desktop command reads your screen. Only --save writes video.\n"
 
-fn run(t: Trial) -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
+fn print_result(summary: Summary) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let rate = summary.encoded_millifps
+    std.sys.Stdio.write_out("\n  Frame size   ${summary.width} x ${summary.height}\n")?
+    std.sys.Stdio.write_out("  Encoded      ${summary.encoded} of ${summary.slots} frames\n")?
+    std.sys.Stdio.write_out("  Frame rate   ${rate / 1000}.${rate % 1000 / 100} fps\n")?
+    std.sys.Stdio.write_out("  Timing       ${summary.skipped_slots} skipped, ${summary.late_slots} late\n")?
+    if summary.present_to_bitstream_us is .Some(times) {
+        std.sys.Stdio.write_out("  Encode path  ${times.p99} us at the 99th percentile\n")?
+    }
+}
+
+fn run(t: Trial, interactive: bool) -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
     let .Some(h) = Host.open(t.settings) else { return 1 }
     defer Host.close(h)
     let m = Host.mode(h)
@@ -76,7 +88,9 @@ fn run(t: Trial) -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
         return 1
     }
     if Host.finish(h) == 0 { return 1 }
-    if t.trace {
+    if interactive {
+        print_result(summary)?
+    } else if t.trace {
         std.sys.Stdio.eprintln(std.json.encode(summary))
         std.sys.Stdio.write_out(csv(sample.sizes))?
     } else {
@@ -86,6 +100,26 @@ fn run(t: Trial) -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
     if sample.sizes.is_empty() { 1 } else { 0 }
 }
 
+// The Start menu has no arguments. Offer only generated patterns here.
+// Desktop selection and file writes still require explicit CLI arguments.
+fn quick_test() -> u8 needs { Host, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("\n  Bloodsun  /  NVIDIA encoder test\n\n  Measure a five-second HEVC encode at 120 fps and 7 Mbps.\n  This test uses a generated image. It never reads your desktop.\n\n  1    4K       3840 x 2160\n  2    1080p    1920 x 1080\n\n  For advanced options, run bloodsun --help in PowerShell.\n\n  Type 1 or 2 and press Enter. Press Enter alone to exit.  ")?
+    let input = std.bytes.Bytes.new()
+    if std.sys.Stdio.read_in(mut input)? == 0 { return 0 }
+    let answer = try { input.to_str()? } catch { std.Malformed { .. } => return 2 }
+    let height: u32 = match answer.trim() {
+        "1" => 2160, "2" => 1080, _ => return 0,
+    }
+    std.sys.Stdio.write_out("\n  Running the pattern test...\n")?
+    let code = run(Trial { settings: Settings { pattern_height: height } }, true)?
+    if code != 0 {
+        std.sys.Stdio.write_out("\n  The test could not finish. Check for an NVIDIA GPU with HEVC\n  encoding support and a driver that supports NVENC API 12.1.\n")?
+    }
+    std.sys.Stdio.write_out("\n  Press Enter to close.  ")?
+    let _ = std.sys.Stdio.read_in(mut input)?
+    code
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -93,6 +127,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
         return 0
     }
     provide { Host } {
+        if args.is_empty() && Host.console() == 1 { return quick_test()? }
         if args.len() == 1 && args[0] == "list" {
             return if Host.list() == 1 { 0 } else { 1 }
         }
@@ -100,6 +135,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError
             std.sys.Stdio.eprintln(usage)
             return 2
         }
-        run(t)?
+        run(t, false)?
     }
 }

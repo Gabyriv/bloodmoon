@@ -1,8 +1,22 @@
 #include "gpu.h"
 #include "pattern.h"
+#include <appmodel.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+// Only packaged, interactive launches get a prompt. A pipe or redirected
+// file must never start a trial or cause a script to wait for input.
+int32_t sun_console(void) {
+    UINT32 size = 0;
+    if (GetCurrentPackageFullName(&size, NULL) != ERROR_INSUFFICIENT_BUFFER) return 0;
+    if (!GetStdHandle(STD_INPUT_HANDLE) && !GetStdHandle(STD_OUTPUT_HANDLE)) {
+        if (!AllocConsole()) return 0;
+    }
+    DWORD mode;
+    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) &&
+           GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode);
+}
 
 // The GDI display number belongs to the selected output, even on PCs with
 // multiple adapters. Never choose a different monitor if a number disappears.

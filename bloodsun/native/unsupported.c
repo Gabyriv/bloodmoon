@@ -2,6 +2,7 @@
 // software rendering, a local desktop or synthetic results for Windows NVENC.
 #include "host.h"
 #include <stdio.h>
+int32_t sun_console(void) { return 0; }
 int32_t sun_list(void) {
     fprintf(stderr, "Bloodsun capture requires Windows x64 and an NVIDIA GPU.\n");
     return 0;
