@@ -19,7 +19,8 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="Bloodsun" Executable="bloodsun.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="Bloodsun" Executable="bloodsun.exe" EntryPoint="Windows.FullTrustApplication"
+                 desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements DisplayName="Bloodsun" Description="Measure NVIDIA video encoding performance on this PC."
                           Square44x44Logo="Assets\Square44x44Logo.png"
                           Square150x150Logo="Assets\Square150x150Logo.png" BackgroundColor="transparent" />

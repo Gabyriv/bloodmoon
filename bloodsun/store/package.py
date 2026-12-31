@@ -11,6 +11,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 FAMILY = "gabyrivm.Bloodsun_wx6hbzqn25k68"
+DESKTOP4 = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/4}"
 ASSETS = {"StoreLogo": 50, "Square44x44Logo": 44, "Square150x150Logo": 150}
 
 
@@ -44,8 +45,13 @@ def stage(folder, exe, compiler):
             identity.get("ProcessorArchitecture") != "x64"):
         raise ValueError("Unexpected Partner Center identity or architecture")
     app = root.find("{*}Applications/{*}Application")
-    alias = app.find(".//{*}ExecutionAlias")
-    if app.get("Executable") != exe.name or alias.get("Alias") != exe.name:
+    console = app.find(".//{*}AppExecutionAlias")
+    # Mirror the Windows MakeAppx console check on cross-platform builds.
+    if (console is None or console.get(DESKTOP4 + "Subsystem") != "console" or
+            app.get(DESKTOP4 + "SupportsMultipleInstances") != "true"):
+        raise ValueError("Expected a console alias and desktop4:SupportsMultipleInstances=true on Application")
+    alias = console.find("{*}ExecutionAlias")
+    if app.get("Executable") != exe.name or alias is None or alias.get("Alias") != exe.name:
         raise ValueError("The Start menu and the CLI alias must launch bloodsun.exe")
     data = exe.read_bytes()
     pe = struct.unpack_from("<I", data, 60)[0]
